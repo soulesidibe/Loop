@@ -8,68 +8,16 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.measureTime
 
 /**
  * The languages a workflow names in `guards.languages`: Java, JavaScript with TypeScript, Python, Go, Rust and PHP. The
  * others are in [CFamilyTestLanguagesTest]. No git.
  */
 class NamedTestLanguagesTest {
-    /** The guards on one test file at [path], read with the built in languages and [language]. */
-    private class Guarded(
-        private val language: TestLanguage,
-        private val path: String,
-    ) {
-        fun find(
-            old: String?,
-            new: String?,
-            vararg deny: DenyGuard,
-        ): List<String> {
-            val file = TestFile(path.takeIf { old != null }, old, path.takeIf { new != null }, new)
-            return DenyGuards.find(deny.toList(), TestLanguage.BUILT_IN + language, listOf(file)).map { it.message }
-        }
-
-        /** The names of the tests [text] holds, read from the finding of the deleted file. */
-        fun tests(text: String): List<String> {
-            val finding = find(text, null, DenyGuard.DELETED_TESTS).singleOrNull() ?: return emptyList()
-            return finding
-                .substringAfter("tests: ", finding.substringAfter("test: "))
-                .removeSuffix(")")
-                .split(", ")
-        }
-
-        fun assertSkips(vararg lines: String) =
-            lines.forEach { line ->
-                assertEquals(listOf("added a skip to $path: $line"), find("\n", "$line\n", DenyGuard.ADDED_SKIPS).distinct(), line)
-            }
-
-        fun assertNoSkips(vararg lines: String) =
-            lines.forEach { line -> assertEquals(emptyList(), find("\n", "$line\n", DenyGuard.ADDED_SKIPS), line) }
-
-        fun assertAssertions(vararg lines: String) =
-            lines.forEach { line ->
-                assertTrue(find("$line\n", "\n", DenyGuard.WEAKER_ASSERTIONS).singleOrNull().orEmpty().endsWith(line), line)
-            }
-
-        fun assertNoAssertions(vararg lines: String) =
-            lines.forEach { line -> assertEquals(emptyList(), find("$line\n", "\n", DenyGuard.WEAKER_ASSERTIONS), line) }
-
-        fun assertFiles(
-            tests: List<String>,
-            others: List<String>,
-        ) {
-            val globs = ProtectedPaths(language.files)
-            tests.forEach { assertNotNull(globs.match(it), "$it is a test file") }
-            others.forEach { assertNull(globs.match(it), "$it is not a test file") }
-        }
-    }
-
     // java
 
     private val javaPath = "app/src/test/java/calc/CalcTest.java"
-    private val java = Guarded(NamedTestLanguages.JAVA, javaPath)
+    private val java = GuardedTestFile(NamedTestLanguages.JAVA, javaPath)
 
     @Test
     fun `java reads the test files of Gradle, Android and Maven`() {
@@ -171,7 +119,7 @@ class NamedTestLanguagesTest {
     // javascript
 
     private val tsPath = "src/calc.test.ts"
-    private val js = Guarded(NamedTestLanguages.JAVASCRIPT, tsPath)
+    private val js = GuardedTestFile(NamedTestLanguages.JAVASCRIPT, tsPath)
 
     @Test
     fun `javascript reads JavaScript and TypeScript test files`() {
@@ -385,7 +333,7 @@ class NamedTestLanguagesTest {
     // python
 
     private val pyPath = "tests/test_calc.py"
-    private val python = Guarded(NamedTestLanguages.PYTHON, pyPath)
+    private val python = GuardedTestFile(NamedTestLanguages.PYTHON, pyPath)
 
     @Test
     fun `python reads the test files of pytest, unittest and Django`() {
@@ -471,7 +419,7 @@ class NamedTestLanguagesTest {
     // go
 
     private val goPath = "calc/calc_test.go"
-    private val go = Guarded(NamedTestLanguages.GO, goPath)
+    private val go = GuardedTestFile(NamedTestLanguages.GO, goPath)
 
     @Test
     fun `go reads the files of go test`() {
@@ -596,7 +544,7 @@ class NamedTestLanguagesTest {
     // rust
 
     private val rsPath = "src/calc.rs"
-    private val rust = Guarded(NamedTestLanguages.RUST, rsPath)
+    private val rust = GuardedTestFile(NamedTestLanguages.RUST, rsPath)
 
     @Test
     fun `rust reads every source file, since unit tests live there, and only the test files count as tests`() {
@@ -744,7 +692,7 @@ class NamedTestLanguagesTest {
     // php
 
     private val phpPath = "tests/Unit/CalcTest.php"
-    private val php = Guarded(NamedTestLanguages.PHP, phpPath)
+    private val php = GuardedTestFile(NamedTestLanguages.PHP, phpPath)
 
     @Test
     fun `php reads the test files of PHPUnit, Pest, Laravel and Symfony`() {
@@ -948,15 +896,6 @@ class NamedTestLanguagesTest {
                 "public ".repeat(4_000) + "function testA(",
                 "})" + "->a()".repeat(800) + "->skip()",
             )
-        NamedTestLanguages.ALL.forEach { language ->
-            val took =
-                measureTime {
-                    listOfNotNull(language.test, language.skip, language.assertion).forEach { pattern ->
-                        val regex = Regex(pattern, RegexOption.MULTILINE)
-                        inputs.forEach { input -> regex.findAll(input).count() }
-                    }
-                }
-            assertTrue(took < 5.seconds, "${language.name} took $took")
-        }
+        NamedTestLanguages.ALL.forEach { assertReadsQuickly(it, inputs) }
     }
 }

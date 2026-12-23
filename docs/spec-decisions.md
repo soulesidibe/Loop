@@ -4650,12 +4650,12 @@ guards:
 - **More files count as tests.** `diff_size` and the merge risk facts use the same globs, except for Rust, C and C++. So the test files of a named language do not count in `auto_merge.max_diff_lines`.
 - **Rust source still counts.** Rust unit tests are inside the source files, so the guards read every `.rs` file. For `diff_size` and the merge risk facts, only `**/tests/**/*.rs`, `**/tests.rs`, `**/*_test.rs` and `**/*_tests.rs` are test files. Without this rule, no Rust change would count in the size limit.
 - **In PHP, `#` also starts a comment,** but `#[` starts an attribute.
-- **`c` and `cpp` share the `.h` files.** Both languages read test headers, and both have the same patterns. So the order of the two names in the list changes nothing.
+- **`c` and `cpp` share the `.h` files.** Both languages read test headers, and both have the same patterns. The guards read languages with the same patterns as one language. So the order of the two names changes nothing. A test can also move between a `.c`, a `.h` and a `.cpp` file.
 - **`test_*` files in C and C++ still count.** A name such as `test_mode.c` can be a source file. So the guards read these files, but `diff_size` and the merge risk facts count them as source. In a test folder, the same name is a test file.
 - **The line that runs a test is a test, in C and CppUnit.** Without `RUN_TEST(test_adds);`, the function `test_adds` compiles but does not run. So when an agent removes that line, `deleted_tests` names `test_adds`. A Unity test with such a line counts two times, one for the function and one for the line.
 - **`DISABLED_` is not part of the name.** An added prefix is a skip, not a deleted test. An agent can remove the prefix, and the guards refute nothing.
-- **`#if 0` is a skip.** An added line `#if 0` in a C or C++ test file, or `#if false` in a C# test file, always turns off the code below it. So Loop refutes it as an added skip.
-- **`csharp`, `c` and `cpp` read past strings and comments.** They do not read a test, a skip or an assertion inside a string, a raw string, or a comment at the end of a line.
+- **`#if 0` is a skip.** The line `#if 0` turns off the C or C++ code below it. In C#, the line is `#if false`. When an agent adds such a line to a test file, Loop refutes the line as an added skip.
+- **`csharp`, `c` and `cpp` read past strings and comments.** They do not read a test, a skip or an assertion inside a string, a raw string or a comment. This is also true for a string or a comment of several lines.
 - **More files count as source.** The merge risk facts now also read `mjs`, `cjs`, `mts`, `cts`, `cxx`, `hh` and `hxx` files as source, in every workflow. They already read `cs`, `c`, `h`, `cc`, `cpp`, `hpp`, `m` and `mm`. When such a file changes and no test changes, `verification` is at least `partial`.
 
 **Known limits,** beside those of the deny guards:
@@ -4671,11 +4671,9 @@ guards:
 - `php` does not see `@test` in a comment, except when the function name starts with `test` or `it_`. It does not see a condition in Pest, such as `->skip(PHP_OS === 'Linux')`.
 - `csharp` does not see an assertion with no class name, such as `Equal(4, sum)` after `using static Xunit.Assert;`. It does not see a skip attribute that a project defines, or `Assume.That(...)`.
 - `csharp`, `c` and `cpp` see `#if 0` and `#if false`, but not another condition that is never true, such as `#ifdef NEVER`. They do not see a test that moves into an `#if 0` block that already exists.
-- `csharp`, `c` and `cpp` read `skip` and `assertion` one line at a time. So a line inside a raw string of several lines reads as code there. `test` reads the whole file and does not have this limit.
 - `c` and `cpp` do not see a test or a skip that a macro of the project writes. They do not know Qt Test, CppUTest or Microsoft's CppUnitTest. They do not see the filters of a test runner.
 - `c` and `cpp` do not see that a whole suite is not registered any more, such as a removed `CPPUNIT_TEST_SUITE_REGISTRATION(...)` or `suite_add_tcase(...)`.
 - `c` and `cpp` take a source file with a test name as a test file, such as `self_test.c`. Its lines do not count in `diff_size`.
-- A test that moves from a `.c` file to a `.cpp` file reads as deleted, because two languages read the two files.
 - Loop does not read Objective-C tests, in `.m` and `.mm` files.
 
 A comparison with Python's own parser on 2026-12-22 used the 779 test files of Python 3.14. The `python` patterns find every one of the 28,968 tests and 88,772 assertion lines that the parser finds. The `rust` patterns find all 779 tests in the 70 source files of the `rubydex` gem. For `go` and `php`, the tests of Loop use only written examples.

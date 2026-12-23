@@ -585,6 +585,9 @@ data class LineComment(
  * [testFiles] are the globs of the files that hold nothing but tests, whose lines `diff_size` and the merge risk facts
  * leave out. They are [files], unless the language keeps tests inside its source files, or in files whose name a source
  * file can have too, which must still count.
+ *
+ * [quoted] matches a comment or a string, whole. One that spans several lines is taken out before the lines are read, so
+ * nothing in it reads as code and no comment starts in it. Null for a language that is read line by line.
  */
 data class TestLanguage(
     val name: String,
@@ -595,6 +598,7 @@ data class TestLanguage(
     val lineComments: List<LineComment> = emptyList(),
     val blockComment: Pair<String, String>? = null,
     val testFiles: List<String> = files,
+    val quoted: String? = null,
 ) {
     companion object {
         /**

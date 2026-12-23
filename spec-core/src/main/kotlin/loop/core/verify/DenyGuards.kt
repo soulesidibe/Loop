@@ -170,17 +170,22 @@ object DenyGuards {
 
     /**
      * A file and the reader of each of its sides, the first language whose globs match that side's path, and the
-     * code lines of each side, comments blanked, read once.
+     * code lines of each side, comments blanked, read once. Languages with the same patterns, C and C++, share the first
+     * one's reader, so what moves between their files is not lost.
      */
     private class Sides(
         val file: TestFile,
         readers: List<Reader>,
     ) {
-        val oldReader: Reader? = file.oldPath?.let { path -> readers.firstOrNull { it.covers(path) } }
-        val newReader: Reader? =
-            file.newPath?.takeIf { file.newText != null }?.let { path -> readers.firstOrNull { it.covers(path) } }
+        val oldReader: Reader? = file.oldPath?.let { readerOf(it, readers) }
+        val newReader: Reader? = file.newPath?.takeIf { file.newText != null }?.let { readerOf(it, readers) }
         val oldLines: List<String> by lazy { oldReader?.code(file.oldText.orEmpty()).orEmpty() }
         val newLines: List<String> by lazy { newReader?.code(file.newText.orEmpty()).orEmpty() }
+
+        private fun readerOf(
+            path: String,
+            readers: List<Reader>,
+        ): Reader? = readers.firstOrNull { it.covers(path) }?.let { found -> readers.first { it.readsAs(found) } }
     }
 
     /** One language, its patterns compiled, and how it drops comments before matching. */
@@ -189,11 +194,16 @@ object DenyGuards {
         private val clock: Deadline,
     ) {
         private val files = ProtectedPaths(language.files)
+        private val quoted: Regex? = language.quoted?.let { Regex(it) }
         val test: Regex? = language.test?.let { Regex(it, RegexOption.MULTILINE) }
         val skip: Regex? = language.skip?.let { Regex(it, RegexOption.MULTILINE) }
         val assertion: Regex? = language.assertion?.let { Regex(it, RegexOption.MULTILINE) }
 
         fun covers(path: String): Boolean = files.match(path) != null
+
+        /** True when the two languages differ only by their name and their files. */
+        fun readsAs(other: Reader): Boolean =
+            language == other.language.copy(name = language.name, files = language.files, testFiles = language.testFiles)
 
         /**
          * The names of the tests in the code [lines], in order: the first group that matched, else the whole match.
@@ -222,12 +232,13 @@ object DenyGuards {
 
         /**
          * The lines of [text] with its comment lines blanked: a line that starts with the line comment marker, and a
-         * block comment that starts a line, up to the line that closes it.
+         * block comment that starts a line, up to the line that closes it. What [TestLanguage.quoted] finds over several
+         * lines is out before that.
          */
         fun code(text: String): List<String> {
             val block = language.blockComment
             var inBlock = false
-            return text.lines().map { raw ->
+            return unquoted(text).lines().map { raw ->
                 clock.check()
                 val trimmed = raw.trim()
                 when {
@@ -253,6 +264,16 @@ object DenyGuards {
                     }
                     else -> raw
                 }
+            }
+        }
+
+        /** [text] with each string of several lines empty and each comment of several lines gone, their line ends kept. */
+        private fun unquoted(text: String): String {
+            val quoted = quoted ?: return text
+            return quoted.replace(clock.watch(text)) { match ->
+                val ends = match.value.count { it == '\n' }
+                val comment = language.blockComment?.let { match.value.startsWith(it.first) } ?: false
+                if (ends == 0) match.value else (if (comment) "" else "\"\"") + "\n".repeat(ends)
             }
         }
     }

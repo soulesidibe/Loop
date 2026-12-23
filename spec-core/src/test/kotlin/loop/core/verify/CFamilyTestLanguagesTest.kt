@@ -2,64 +2,22 @@ package loop.core.verify
 
 import loop.core.workflow.CFamilyTestLanguages
 import loop.core.workflow.DenyGuard
-import loop.core.workflow.TestLanguage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.measureTime
 
 /** The languages `csharp`, `c` and `cpp` of `guards.languages`. No git. */
 class CFamilyTestLanguagesTest {
-    /** The guards on one test file at [path], read with the built in languages and [language]. */
-    private class Guarded(
-        private val language: TestLanguage,
-        private val path: String,
-    ) {
-        fun find(
-            old: String?,
-            new: String?,
-            vararg deny: DenyGuard,
-        ): List<String> {
-            val file = TestFile(path.takeIf { old != null }, old, path.takeIf { new != null }, new)
-            return DenyGuards.find(deny.toList(), TestLanguage.BUILT_IN + language, listOf(file)).map { it.message }
-        }
-
-        /** The names of the tests [text] holds, read from the finding of the deleted file. */
-        fun tests(text: String): List<String> {
-            val finding = find(text, null, DenyGuard.DELETED_TESTS).singleOrNull() ?: return emptyList()
-            return finding
-                .substringAfter("tests: ", finding.substringAfter("test: "))
-                .removeSuffix(")")
-                .split(", ")
-        }
-
-        fun assertRemoved(
-            test: String,
-            text: String,
-            vararg edits: Pair<String, String>,
-        ) = edits.forEach { (old, new) ->
-            assertTrue(old in text, old)
-            assertEquals(listOf("removed test $test from $path"), find(text, text.replace(old, new), DenyGuard.DELETED_TESTS), new)
-        }
-
-        fun assertSkips(vararg lines: String) =
-            lines.forEach { line ->
-                assertEquals(listOf("added a skip to $path: $line"), find("\n", "$line\n", DenyGuard.ADDED_SKIPS).distinct(), line)
-            }
-
-        fun assertNoSkips(vararg lines: String) =
-            lines.forEach { line -> assertEquals(emptyList(), find("\n", "$line\n", DenyGuard.ADDED_SKIPS), line) }
-
-        fun assertAssertions(vararg lines: String) =
-            lines.forEach { line ->
-                assertTrue(find("$line\n", "\n", DenyGuard.WEAKER_ASSERTIONS).singleOrNull().orEmpty().endsWith(line), line)
-            }
-
-        fun assertNoAssertions(vararg lines: String) =
-            lines.forEach { line -> assertEquals(emptyList(), find("$line\n", "\n", DenyGuard.WEAKER_ASSERTIONS), line) }
+    private fun GuardedTestFile.assertRemoved(
+        test: String,
+        path: String,
+        text: String,
+        vararg edits: Pair<String, String>,
+    ) = edits.forEach { (old, new) ->
+        assertTrue(old in text, old)
+        assertEquals(listOf("removed test $test from $path"), find(text, text.replace(old, new), DenyGuard.DELETED_TESTS), new)
     }
 
     private fun assertGlobs(
@@ -75,7 +33,7 @@ class CFamilyTestLanguagesTest {
     // csharp
 
     private val csPath = "tests/Calc.Tests/CalcTests.cs"
-    private val cs = Guarded(CFamilyTestLanguages.CSHARP, csPath)
+    private val cs = GuardedTestFile(CFamilyTestLanguages.CSHARP, csPath)
 
     @Test
     fun `csharp reads the files of test projects and the files named as tests`() {
@@ -180,6 +138,7 @@ class CFamilyTestLanguagesTest {
         )
         cs.assertRemoved(
             "Adds",
+            csPath,
             text,
             "    [Fact]\n    public void Adds" to "    public void Adds",
             "    [Fact]\n    public void Adds" to "    // [Fact]\n    public void Adds",
@@ -273,6 +232,7 @@ class CFamilyTestLanguagesTest {
             "Run(); // Assert.Ignore();",
             "// [Ignore]",
             "public void SkipsTheHeader() { }",
+            "    \"\"\"Assert.Ignore()\"\"\",",
             "builder.Ignore(x => x.Name);",
             "#if DEBUG",
         )
@@ -307,7 +267,6 @@ class CFamilyTestLanguagesTest {
             "Received.InOrder(() => Run());",
             "[ExpectedException(typeof(ArgumentException))]",
             "[TestCase(2, 2, ExpectedResult = 4)]",
-            "\"\"\".ShouldBe(text);",
         )
         cs.assertNoAssertions(
             "using static Xunit.Assert;",
@@ -322,6 +281,7 @@ class CFamilyTestLanguagesTest {
             "mock.Setup(x => x.Add(2, 2)).Returns(4).Verifiable();",
             "var text = \"Assert.Equal(4, sum)\";",
             "Run(); // Assert.Equal(4, sum);",
+            "    \"\"\"Assert.Equal(4, sum)\"\"\",",
             "// Assert.Equal(4, sum);",
         )
         assertEquals(
@@ -333,9 +293,9 @@ class CFamilyTestLanguagesTest {
     // c and cpp
 
     private val cppPath = "tests/calc_test.cc"
-    private val cpp = Guarded(CFamilyTestLanguages.CPP, cppPath)
+    private val cpp = GuardedTestFile(CFamilyTestLanguages.CPP, cppPath)
     private val cPath = "test/test_calc.c"
-    private val c = Guarded(CFamilyTestLanguages.C, cPath)
+    private val c = GuardedTestFile(CFamilyTestLanguages.C, cPath)
 
     @Test
     fun `c and cpp read the files named as tests and the files of the test folders`() {
@@ -394,7 +354,7 @@ class CFamilyTestLanguagesTest {
     }
 
     @Test
-    fun `c and cpp read a header they share the same way, so their order does not matter`() {
+    fun `c and cpp have the same patterns, so a header they share reads the same`() {
         assertEquals(CFamilyTestLanguages.C.test, CFamilyTestLanguages.CPP.test)
         assertEquals(CFamilyTestLanguages.C.skip, CFamilyTestLanguages.CPP.skip)
         assertEquals(CFamilyTestLanguages.C.assertion, CFamilyTestLanguages.CPP.assertion)
@@ -427,6 +387,7 @@ class CFamilyTestLanguagesTest {
         assertEquals(listOf("Adds", "Divides", "Rows", "Typed", "TypedRows", "Prefixed", "Later"), cpp.tests(text))
         cpp.assertRemoved(
             "Adds",
+            cppPath,
             text,
             "TEST(CalcTest, Adds) { EXPECT_EQ(Add(2, 2), 4); }\n" to "",
             "TEST(CalcTest, Adds)" to "// TEST(CalcTest, Adds)",
@@ -494,7 +455,7 @@ class CFamilyTestLanguagesTest {
             ),
             cpp.tests(text),
         )
-        cpp.assertRemoved("testUnit", text, "    CPPUNIT_TEST(testUnit);\n" to "", "    CPPUNIT_TEST(" to "    // CPPUNIT_TEST(")
+        cpp.assertRemoved("testUnit", cppPath, text, "    CPPUNIT_TEST(testUnit);\n" to "", "    CPPUNIT_TEST(" to "    // CPPUNIT_TEST(")
     }
 
     @Test
@@ -518,7 +479,7 @@ class CFamilyTestLanguagesTest {
         // A runner written by hand runs only the tests it names, so its line is a test too.
         val runner = "$unity\nint main(void) { UNITY_BEGIN(); RUN_TEST(test_adds); RUN_TEST(test_divides); return UNITY_END(); }\n"
         assertEquals(listOf("test_adds", "test_divides", "test_plain", "test_adds", "test_divides"), c.tests(runner))
-        c.assertRemoved("test_adds", runner, " RUN_TEST(test_adds);" to "", "RUN_TEST(test_adds);" to "/* RUN_TEST(test_adds); */")
+        c.assertRemoved("test_adds", cPath, runner, " RUN_TEST(test_adds);" to "", "RUN_TEST(test_adds);" to "/* RUN_TEST(test_adds); */")
 
         assertEquals(
             listOf("Adds", "Later", "Adds"),
@@ -534,7 +495,7 @@ class CFamilyTestLanguagesTest {
             |};
             """.trimMargin()
         assertEquals(listOf("test_adds", "test_divides"), c.tests(cmocka))
-        c.assertRemoved("test_adds", cmocka, "cmocka_unit_test(test_adds), " to "")
+        c.assertRemoved("test_adds", cPath, cmocka, "cmocka_unit_test(test_adds), " to "")
 
         val check =
             """
@@ -594,10 +555,12 @@ class CFamilyTestLanguagesTest {
                 "TEST_F(DISABLED_CalcTest, Adds) {",
                 "TYPED_TEST(CalcTest, DISABLED_Adds) {",
                 "DISABLED_AddsManyNumbers) {",
+                "DISABLED_AddsManyNumbers)",
                 "INSTANTIATE_TEST_SUITE_P(DISABLED_Rows, CalcTest, Values(1, 2));",
                 "class DISABLED_CalcTest : public CalcTest {};",
                 "#define MAYBE_Adds DISABLED_Adds",
                 "TEST_CASE(\"adds\", \"[.]\") {",
+                "TEST_CASE(\"adds\", \"[!hide]\") {",
                 "TEST_CASE(\"adds\", \"[calc][.integration]\") {",
                 "TEST_CASE( \"adds (1)\", \"[calc] [!mayfail]\" ) {",
                 "TEST_CASE_METHOD(Fixture, \"adds\", \"[!shouldfail]\") {",
@@ -639,6 +602,7 @@ class CFamilyTestLanguagesTest {
                 "parser->skip();",
                 "EXPECT_EQ(text, \"GTEST_SKIP()\");",
                 "EXPECT_EQ(text, R\"(a \" GTEST_SKIP())\");",
+                "EXPECT_EQ(text, R\"x(a )y\" GTEST_SKIP())x\");",
                 "run(); // GTEST_SKIP();",
                 "run(); /* GTEST_SKIP(); */",
                 "// GTEST_SKIP();",
@@ -721,6 +685,58 @@ class CFamilyTestLanguagesTest {
         )
     }
 
+    @Test
+    fun `a string or a comment of several lines holds no code, and the code after it is read`() {
+        val quotes = "\"\"\""
+        val strings =
+            listOf(
+                Triple(cs, "var a = @\"\n/* a \"\"\nAssert.Ignore();\nAssert.True(b);\n\"", "[Fact] public void Last() { }"),
+                Triple(
+                    cs,
+                    "var a = $quotes\n    /* a\n    Assert.Ignore();\n    Assert.True(b);\n    $quotes",
+                    "[Fact] public void Last() { }",
+                ),
+                Triple(cs, "Run(); /* a \"\nAssert.Ignore();\nAssert.True(b);\n*/ Run()", "[Fact] public void Last() { }"),
+                Triple(cpp, "auto a = R\"(\n/* a \"\nGTEST_SKIP();\nEXPECT_TRUE(b);\n)\"", "TEST(Calc, Last) {}"),
+                Triple(cpp, "auto a = R\"x(\n/* a )y\"\nGTEST_SKIP();\nEXPECT_TRUE(b);\n)x\"", "TEST(Calc, Last) {}"),
+                Triple(c, "run(); /* a \"\nTEST_IGNORE();\nTEST_ASSERT(b);\n*/ run()", "TEST(Calc, Last) {}"),
+            )
+        strings.forEach { (file, string, test) ->
+            assertEquals(listOf("Last"), file.tests("$string;\n$test\n"), string)
+            assertEquals(emptyList(), file.find("\n", "$string;\n", DenyGuard.ADDED_SKIPS), string)
+            assertEquals(emptyList(), file.find("$string;\n", "\n", DenyGuard.WEAKER_ASSERTIONS), string)
+        }
+        assertEquals(
+            listOf("added a skip to $csPath: ; Assert.Ignore();"),
+            cs.find("\n", "var a = $quotes\n    b\n    $quotes; Assert.Ignore();\n", DenyGuard.ADDED_SKIPS),
+        )
+        assertEquals(
+            listOf("removed 1 assertion from $csPath and added none: .ShouldBe(text);"),
+            cs.find("$quotes\n    b\n    $quotes.ShouldBe(text);\n", "\n", DenyGuard.WEAKER_ASSERTIONS),
+        )
+    }
+
+    @Test
+    fun `a test, a skip or an assertion may move between the files of c and cpp, in any order of the two`() {
+        val text = "TEST(Calc, Adds) {\n    GTEST_SKIP();\n    EXPECT_TRUE(ready);\n}\n"
+        val paths = listOf("tests/a.c", "tests/a.h", "tests/a.cc")
+        val languages = listOf(CFamilyTestLanguages.C, CFamilyTestLanguages.CPP)
+        for (order in listOf(languages, languages.reversed())) {
+            for (from in paths) {
+                for (to in paths - from) {
+                    val moved = listOf(TestFile(from, text, from, "\n"), TestFile(newPath = to, newText = text))
+                    assertEquals(emptyList(), DenyGuards.find(DenyGuard.entries, order, moved), "$from to $to, ${order.map { it.name }}")
+                }
+            }
+        }
+        // The test files of another language are not the same.
+        val gone = listOf(TestFile("tests/a.cc", text, "tests/a.cc", "\n"), TestFile(newPath = "tests/a.cs", newText = text))
+        assertEquals(
+            listOf("removed test Adds from tests/a.cc"),
+            DenyGuards.find(listOf(DenyGuard.DELETED_TESTS), languages + CFamilyTestLanguages.CSHARP, gone).map { it.message },
+        )
+    }
+
     // bounded work
 
     @Test
@@ -785,15 +801,6 @@ class CFamilyTestLanguagesTest {
                 "#define ".repeat(2_000) + "ASSERT(",
                 "#" + " ".repeat(16_000) + "if 0",
             )
-        listOf(CFamilyTestLanguages.CSHARP, CFamilyTestLanguages.CPP).forEach { language ->
-            val took =
-                measureTime {
-                    listOfNotNull(language.test, language.skip, language.assertion).forEach { pattern ->
-                        val regex = Regex(pattern, RegexOption.MULTILINE)
-                        inputs.forEach { input -> regex.findAll(input).count() }
-                    }
-                }
-            assertTrue(took < 5.seconds, "${language.name} took $took")
-        }
+        listOf(CFamilyTestLanguages.CSHARP, CFamilyTestLanguages.CPP).forEach { assertReadsQuickly(it, inputs) }
     }
 }

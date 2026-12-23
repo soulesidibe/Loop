@@ -36,8 +36,9 @@ object CFamilyTestLanguages {
     private const val CS_QUOTED = """$CS_VERBATIM|$STRING|$CHARACTER"""
     private const val CS_SKIPPED = """$COMMENT|$CS_VERBATIM|$CS_RAW|$STRING|$CHARACTER"""
 
-    /** The same on a line read alone, where quotes that start the line close a raw string opened above. */
-    private const val CS_LINE_SKIPPED = """^"{3,}+|$CS_SKIPPED"""
+    /** The same for [TestLanguage.quoted], a raw string closed by as many quotes as open it. */
+    private const val CS_WHOLE =
+        """$COMMENT|$CS_VERBATIM|("{3,}+)(?:(?!\1)[\s\S])*+"*+|$STRING|$CHARACTER"""
 
     /** Type arguments, two levels nested. */
     private const val CS_TYPES = """(?:<(?:[^<>;{}]++|<(?:[^<>;{}]++|<[^<>;{}]*+>)*+>)*+>\s*+)?+"""
@@ -132,42 +133,50 @@ object CFamilyTestLanguages {
                     "**/test/**/*.cs",
                 ),
             test = inCode(CS_TEST, CS_SKIPPED),
-            skip = inCode(CS_SKIP, CS_LINE_SKIPPED),
-            assertion = inCode(CS_ASSERTION, CS_LINE_SKIPPED),
+            skip = inCode(CS_SKIP, CS_SKIPPED),
+            assertion = inCode(CS_ASSERTION, CS_SKIPPED),
             lineComments = listOf(LineComment("//")),
             blockComment = "/*" to "*/",
+            quoted = CS_WHOLE,
         )
 
     // c and cpp
 
-    /** `R"(...)"` and `R"name(...)name"`, the second closed by any name. */
-    private const val RAW_NAME = """[^()\\\s"]{1,16}+"""
-    private const val RAW_START = """(?:u8|[uUL])?+R""""
-    private const val RAW =
-        """$RAW_START\((?:(?!\)")[\s\S])*+(?:\)")?+|$RAW_START$RAW_NAME\((?:(?!\)$RAW_NAME")[\s\S])*+(?:\)$RAW_NAME")?+"""
+    /** `R"(...)"` and `R"name(...)name"`, the second closed by any name, see [CPP_WHOLE]. */
+    private const val CPP_RAW_NAME = """[^()\\\s"]{1,16}+"""
+    private const val CPP_RAW_START = """(?:u8|[uUL])?+R""""
+    private const val CPP_RAW =
+        """$CPP_RAW_START\((?:(?!\)")[\s\S])*+(?:\)")?+|$CPP_RAW_START$CPP_RAW_NAME\((?:(?!\)$CPP_RAW_NAME")[\s\S])*+(?:\)$CPP_RAW_NAME")?+"""
 
-    private const val SKIPPED = """$COMMENT|$RAW|$STRING|$CHARACTER"""
+    private const val CPP_SKIPPED = """$COMMENT|$CPP_RAW|$STRING|$CHARACTER"""
+
+    /**
+     * The same, a raw string closed by its own name. That takes a capturing group, so the pattern of the tests, whose
+     * first group is a name, cannot use it.
+     */
+    private const val CPP_WHOLE =
+        """$COMMENT|(?<!\w)$CPP_RAW_START([^()\\\s"]{0,16}+)\((?:(?!\)\1")[\s\S])*+(?:\)\1")?+|$STRING|$CHARACTER"""
 
     /** The text that names a test, as a group. */
-    private const val TEXT =
-        """(?:"((?:\\[\s\S]|[^"\\\n])++)"|$RAW_START\(((?:(?!\)")[\s\S])++)\)"|""" +
-            """$RAW_START$RAW_NAME\(((?:(?!\)$RAW_NAME")[\s\S])++)\)$RAW_NAME")"""
+    private const val CPP_TEXT =
+        """(?:"((?:\\[\s\S]|[^"\\\n])++)"|$CPP_RAW_START\(((?:(?!\)")[\s\S])++)\)"|""" +
+            """$CPP_RAW_START$CPP_RAW_NAME\(((?:(?!\)$CPP_RAW_NAME")[\s\S])++)\)$CPP_RAW_NAME")"""
 
     /** The macros of Catch2 and doctest that take the text of a test, up to it, the fixture of some of them before it. */
-    private const val TEXT_CASE =
+    private const val CPP_TEXT_CASE =
         """(?:(?:CATCH|DOCTEST|TEMPLATE|PRODUCT|LIST|METHOD_AS)_)*+(?:TEST_CASE|SCENARIO)(?:_\w++)?+\s*+\(\s*+""" +
             """(?:(?:[\w:]++\s*+(?:<[^<>;]*+>\s*+)?+|\([^()]*+\)\s*+),\s*+)?+"""
 
     /** The macros of GoogleTest and of Unity's fixtures up to the arguments. */
-    private const val NAMED_CASE = """(?:GTEST_|TYPED_|IGNORE_)?+TEST(?:_F|_P)?+\s*+\(\s*+"""
+    private const val CPP_NAMED_CASE = """(?:GTEST_|TYPED_|IGNORE_)?+TEST(?:_F|_P)?+\s*+\(\s*+"""
 
-    private val TEST =
+    private val CPP_TEST =
         listOf(
             // A test that GoogleTest does not run keeps its name, so the prefix is a skip and not another test.
-            """^[ \t]*+$NAMED_CASE(?:[\w:]++\s*+,\s*+)?+(?:DISABLED_|MAYBE_)?+(\w++)\s*+\)(?!\s*+;)""",
-            """^[ \t]*+$TEXT_CASE$TEXT""",
+            """^[ \t]*+$CPP_NAMED_CASE(?:[\w:]++\s*+,\s*+)?+(?:DISABLED_|MAYBE_)?+(\w++)\s*+\)(?!\s*+;)""",
+            """^[ \t]*+$CPP_TEXT_CASE$CPP_TEXT""",
             """^[ \t]*+(?:CATCH_|DOCTEST_)?+(TEST_CASE)\s*+\(\s*+\)""",
-            """(?<!\w)(?:CATCH_|DOCTEST_)?+(?:(?:DYNAMIC_)?+SECTION|SUBCASE|(?:AND_)?+(?:GIVEN|WHEN|THEN))\s*+\(\s*+$TEXT""",
+            """(?<!\w)(?:CATCH_|DOCTEST_)?+(?:(?:DYNAMIC_)?+SECTION|SUBCASE|(?:AND_)?+(?:GIVEN|WHEN|THEN))\s*+\(\s*+$CPP_TEXT""",
             """^[ \t]*+BOOST_(?:(?:AUTO|FIXTURE|DATA)_TEST_CASE(?:_TEMPLATE)?+\s*+\(|DATA_TEST_CASE_F\s*+\(\s*+[\w:]++\s*+,)\s*+(\w++)""",
             // Criterion. A body follows, unlike after a call of a function with the same name.
             """^[ \t]*+Test\s*+\(\s*+\w++\s*+,\s*+(\w++)\s*+(?:,(?:[^()]|\([^()]*+\))*+)?+\)\s*+\{""",
@@ -183,20 +192,20 @@ object CFamilyTestLanguages {
         ).joinToString("|")
 
     /** The tags of Catch2 that hide a test, or that let it fail. */
-    private const val HIDDEN = """\[(?:\.|!mayfail]|!shouldfail]|hide])"""
+    private const val CPP_HIDDEN = """\[(?:\.|!mayfail]|!shouldfail]|!?+hide])"""
 
-    private val SKIP =
+    private val CPP_SKIP =
         listOf(
             """(?<!\w)(?<!#define )(?:GTEST_SKIP\w*+|TEST_IGNORE(?:_MESSAGE)?+|IGNORE_TEST|(?:CATCH_)?+SKIP|cr_skip\w*+|""" +
                 """cmocka_set_(?:skip|test)_filter)\s*+\(""",
             """(?<![\w.>:])(?<!void )skip\s*+\(\s*+\)\s*+;""",
-            """(?<!\w)$NAMED_CASE(?:(?!DISABLED_)[\w:]++\s*+,\s*+)?+DISABLED_""",
+            """(?<!\w)$CPP_NAMED_CASE(?:(?!DISABLED_)[\w:]++\s*+,\s*+)?+DISABLED_""",
             """(?<!\w)INSTANTIATE_(?:TYPED_)?+TEST_(?:SUITE|CASE)_P\s*+\(\s*+DISABLED_""",
             """(?<!\w)(?:class|struct|using)\s++DISABLED_\w""",
             """^#\s*+define\s++\w++\s++DISABLED_\w""",
-            """^DISABLED_\w++\s*+\)\s*+\{""",
-            """(?<!\w)$TEXT_CASE(?:(?:$RAW|$STRING)\s*+)++,\s*+"(?:(?!$HIDDEN)[^"\\\n])*+$HIDDEN""",
-            """^"(?:\s*+(?!$HIDDEN)\[[^\[\]"\n]*+])*+\s*+$HIDDEN[^"\n]*+"\s*+[,)]""",
+            """^DISABLED_\w++\s*+\)\s*+(?:\{|$)""",
+            """(?<!\w)$CPP_TEXT_CASE(?:(?:$CPP_RAW|$STRING)\s*+)++,\s*+"(?:(?!$CPP_HIDDEN)[^"\\\n])*+$CPP_HIDDEN""",
+            """^"(?:\s*+(?!$CPP_HIDDEN)\[[^\[\]"\n]*+])*+\s*+$CPP_HIDDEN[^"\n]*+"\s*+[,)]""",
             // The decorators of doctest and Boost.Test, not a product.
             """(?:^|(?<=[,)"]\s{0,8}))\*\s*+(?:\w++\s*+::\s*+)*+(?:disabled\s*+\(|enable_if\s*+<\s*+false\b|""" +
                 """expected_failures\s*+\(|(?:skip|may_fail|should_fail)\s*+\((?!\s*+false\b))""",
@@ -205,13 +214,13 @@ object CFamilyTestLanguages {
         ).joinToString("|")
 
     /** The last words of an assertion macro or function and its parenthesis: `CHECK_EQUAL(` of `BOOST_CHECK_EQUAL(`. */
-    private const val ASSERTS =
+    private const val CPP_ASSERTS =
         """(?:(?:assert|ASSERT)(?![a-z])\w*+|EXPECT(?![A-Z])\w*+|(?:CHECK|REQUIRE)(?![A-Z]|_NOFAIL)\w*+|""" +
             """FAIL(?:_CHECK|_MESSAGE)?+|ADD_FAILURE(?:_AT)?+)\s*+\("""
 
-    private val ASSERTION =
+    private val CPP_ASSERTION =
         listOf(
-            """(?<!\w)(?<!#define )(?<!void )(?=\w++\s*+\()_*+(?:(?!$ASSERTS)[A-Za-z0-9]++_++)*+$ASSERTS""",
+            """(?<!\w)(?<!#define )(?<!void )(?=\w++\s*+\()_*+(?:(?!$CPP_ASSERTS)[A-Za-z0-9]++_++)*+$CPP_ASSERTS""",
             """(?<!\w)BOOST_(?:ERROR|TEST(?:_(?:EQ|NE|LT|LE|GT|GE|NOT|ALL_\w++|CSTR_\w++|THROWS|NO_THROW|TRAIT_\w++))?+)\s*+\(""",
             """(?<![\w.>])(?<!void )(?:(?:cr_)?+expect(?:_\w++)?+|check_expected\w*+|ck_abort\w*+)\s*+\(""",
             """(?<![\w.>:])(?<!void )fail(?:_msg|_unless|_if)?+\s*+\(""",
@@ -238,7 +247,7 @@ object CFamilyTestLanguages {
         ).flatMap { file -> extensions.map { "$file.$it" } }
 
     /**
-     * C and C++ read each other's frameworks, so a header they share reads the same whichever comes first. `test_mode.c`
+     * C and C++ read each other's frameworks, so the guards read both as one language. `test_mode.c`
      * can be a source file, so the guards read `test_*` but only the other files are the [TestLanguage.testFiles].
      */
     private fun language(
@@ -247,12 +256,13 @@ object CFamilyTestLanguages {
     ) = TestLanguage(
         name = name,
         files = testFiles(extensions) + extensions.map { "**/test_*.$it" },
-        test = inCode(TEST, SKIPPED),
-        skip = inCode(SKIP, SKIPPED),
-        assertion = inCode(ASSERTION, SKIPPED),
+        test = inCode(CPP_TEST, CPP_SKIPPED),
+        skip = inCode(CPP_SKIP, CPP_WHOLE),
+        assertion = inCode(CPP_ASSERTION, CPP_WHOLE),
         lineComments = listOf(LineComment("//")),
         blockComment = "/*" to "*/",
         testFiles = testFiles(extensions),
+        quoted = CPP_WHOLE,
     )
 
     /** C with Unity, CMocka, Check and Criterion, and with a plain `assert` in functions named as tests. */
