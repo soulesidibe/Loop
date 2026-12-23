@@ -4618,7 +4618,7 @@ Five defaults of `loop init` did not work on some projects. Existing workflows d
 - **`github.com` stays closed.** The owner decided on 2026-12-20 to keep the GitHub hosts off the allow list (Loop-551). So `loop init` does not open `github.com` for a Swift package. It writes the setting in a comment and names it in its last lines.
 - **The prompt.** The starter prompt prints `loop.verify_findings`. Before, a new attempt did not see why the last one failed, or the reason of a `loop send-back`.
 
-The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt` and `cli/src/test/kotlin/loop/cli/InitCheckSeatbeltTest.kt`. The second file runs the checks that `loop init` wrote under a real `sandbox-exec`. It covers npm with and without a lock file, and Swift with and without a remote dependency.
+The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt`, in the `starter` folder next to it, with one file for each project type, and in `cli/src/test/kotlin/loop/cli/InitCheckSeatbeltTest.kt`. The last file runs the checks that `loop init` wrote under a real `sandbox-exec`. It covers npm with and without a lock file, and Swift with and without a remote dependency.
 
 ### The languages a workflow names in `guards.languages` (extension)
 
