@@ -233,7 +233,7 @@ class NetworkProfileSeatbeltTest {
         // which the profile denies. On macOS 27 the JVM reaches 127.0.0.1 as well, so only a run on macOS 26, the seatbelt
         // CI job's on macos-26-intel, shows that ::1 is what makes the difference.
         val source = workspace.resolve("ProxyProbe.java").also { it.writeText(PROXY_PROBE) }
-        val options = NetworkProxyEnv.gradleOptions(proxy.port, SECRET).joinToString(" ")
+        val options = NetworkProxyEnv.jvmOptions(proxy.port, SECRET).joinToString(" ")
         val jvmEnv = env + ("JAVA_HOME" to System.getProperty("java.home"))
         val java = "\"${'$'}JAVA_HOME/bin/java\" $options '$source'"
         // The macOS 26 failure: a connection to the proxy's port denied. Another denial in the log (Loop-319) is not this one.

@@ -8,6 +8,7 @@ import loop.cli.Host
 import loop.cli.InitCommand
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.io.path.readText
@@ -65,15 +66,43 @@ internal class ProjectFolder(
                     (holding == null || holding(runCatching { file.readText() }.getOrDefault("")))
             }.map { it.toPath() }
 
+    /**
+     * The folders under the home folder that the tool [name] of the `PATH` needs, as YAML values: [Host.toolFolders] and
+     * the whole [Host.installFolder] of [mark]. Empty for a tool that is not there or is outside the home folder.
+     */
+    fun installation(
+        name: String,
+        mark: String,
+    ): List<String> {
+        val path = tool(name) ?: return emptyList()
+        return (host.toolFolders(path) + listOfNotNull(host.installFolder(path, mark))).distinct().map(::yamlValue)
+    }
+
     private companion object {
         const val MAX_DEPTH = 6
         val SKIPPED = setOf("node_modules", "vendor", "venv", "env", "build", "dist", "out", "target", "__pycache__")
     }
 }
 
+/** Whether [path], as a build file of the project's top folder names it, is outside that folder. */
+internal fun leavesProject(path: String): Boolean =
+    runCatching { Path.of(path).normalize() }.getOrNull()?.let { it.isAbsolute || it.startsWith("..") } == true
+
 /** The folders of the executable [tool] under the home folder, as `~/...`: its own and its real file's. */
 internal fun Host.toolFolders(tool: Path): List<String> =
     listOfNotNull(tool.parent, runCatching { tool.toRealPath().parent }.getOrNull()).mapNotNull(::underHome)
+
+/**
+ * The folder [tool] is installed in, as `~/...`, when its real file is `<folder>/bin/<tool>` under the home folder and one
+ * of [marks] is beside that `bin`. The marks keep a script in `~/.local/bin` from opening all of `~/.local`.
+ */
+internal fun Host.installFolder(
+    tool: Path,
+    vararg marks: String,
+): String? {
+    val bin = runCatching { tool.toRealPath().parent }.getOrNull()?.takeIf { it.name == "bin" } ?: return null
+    return bin.parent?.takeIf { folder -> marks.any { folder.resolve(it).exists() } }?.let(::underHome)
+}
 
 /** [folder] as `~/...` when it is under the home folder, else null. The home may be reached through a link. */
 internal fun Host.underHome(folder: Path): String? {

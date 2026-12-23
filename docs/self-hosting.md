@@ -263,9 +263,10 @@ Some variables, as examples only. Check each against the tool's own docs before 
 | uv | `UV_CACHE_DIR` | `~/.uv-loop/cache` |
 | Composer | `COMPOSER_HOME` | `~/.composer-loop` |
 | Cargo | `CARGO_HOME` | `~/.cargo-loop` |
-| Maven | `MAVEN_OPTS` | `-Dmaven.repo.local=/Users/you/.m2-loop/repository` |
+| Maven | `MAVEN_USER_HOME` | `~/.m2-loop` |
+| Go | `GOPATH` and `GOCACHE` | `~/.go-loop` and `~/.go-loop/build` |
 
-Only a value that starts with `~/` is resolved, so the Maven one needs the whole path. See [the decisions](spec-decisions.md#sandboxenv-one-environment-for-every-sandboxed-process-extension-m5-39).
+Maven itself uses `MAVEN_USER_HOME` only in its wrapper. When `sandbox.env` sets this variable, Loop also puts the local repository of Maven in the folder that it names. To choose another folder, set `-Dmaven.repo.local` in a `MAVEN_OPTS` of `sandbox.env`. When `sandbox.env` sets `MAVEN_USER_HOME` or `MAVEN_OPTS`, Loop also gives Maven the network proxy of the attempt. See [the decisions](spec-decisions.md#sandboxenv-one-environment-for-every-sandboxed-process-extension-m5-39).
 
 #### The Gradle distribution
 
