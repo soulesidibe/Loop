@@ -3,6 +3,7 @@ package loop.cli.starter
 import loop.cli.Host
 import loop.cli.InitCommand
 import java.nio.file.Path
+import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.io.path.readText
@@ -27,6 +28,18 @@ internal class ProjectFolder(
 /** The folders of the executable [tool] under the home folder, as `~/...`: its own and its real file's. */
 internal fun Host.toolFolders(tool: Path): List<String> =
     listOfNotNull(tool.parent, runCatching { tool.toRealPath().parent }.getOrNull()).mapNotNull(::underHome)
+
+/**
+ * The folder [tool] is installed in, as `~/...`, when its real file is `<folder>/bin/<tool>` under the home folder and one
+ * of [marks] is beside that `bin`. The marks keep a script in `~/.local/bin` from opening all of `~/.local`.
+ */
+internal fun Host.installFolder(
+    tool: Path,
+    vararg marks: String,
+): String? {
+    val bin = runCatching { tool.toRealPath().parent }.getOrNull()?.takeIf { it.name == "bin" } ?: return null
+    return bin.parent?.takeIf { folder -> marks.any { folder.resolve(it).exists() } }?.let(::underHome)
+}
 
 /** [folder] as `~/...` when it is under the home folder, else null. The home may be reached through a link. */
 internal fun Host.underHome(folder: Path): String? {

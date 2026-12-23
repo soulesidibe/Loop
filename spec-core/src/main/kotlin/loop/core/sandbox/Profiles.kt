@@ -1232,6 +1232,7 @@ object Profiles {
      * The variables of `sandbox.env` (m5-39) go over [env] first, so the workflow's copy of a folder wins over one the
      * process would inherit, and Loop's own apply on top of them as on top of [env]: a `GRADLE_OPTS` of `sandbox.env`
      * keeps the registry and the proxy options appended, a `GRADLE_DAEMON_BIND_ADDRESS` of it wins over `::1`.
+     * A workflow that names Maven's variables there gets those of [MavenEnv] too, and with a proxy a settings file in [temp].
      * Unchanged without a sandbox or under `kind: none`. The agent's environment gets it in the first runner slice in the
      * sandbox (m5-19), every check's in m5-23, every sandboxed hook's in m5-24.
      */
@@ -1249,7 +1250,8 @@ object Profiles {
         val gradleOpts = given[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $loops" } ?: loops
         return given + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
             (CLANG_MODULE_CACHE to (given[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString())) +
-            (GRADLE_BIND_ADDRESS to (given[GRADLE_BIND_ADDRESS] ?: IPV6_LOOPBACK))
+            (GRADLE_BIND_ADDRESS to (given[GRADLE_BIND_ADDRESS] ?: IPV6_LOOPBACK)) +
+            MavenEnv.of(sandbox.env.keys, given, temp)
     }
 
     /**
