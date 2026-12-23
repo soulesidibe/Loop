@@ -261,6 +261,46 @@ class DenyGuardsTest {
         assertTrue("assertEquals(4, add(2, 2))" in finding, finding)
     }
 
+    private val coVerifyLines =
+        listOf(
+            "coVerify { repository.save(4) }",
+            "coVerify(exactly = 1) { repository.save(4) }",
+            "coVerifyAll { repository.save(4) }",
+            "coVerifyOrder {",
+            "coVerifySequence {",
+        )
+
+    @Test
+    fun `the coVerify calls of MockK are assertions, like verify`() {
+        val kotlin = GuardedTestFile(TestLanguage.KOTLIN, kotlinPath)
+
+        kotlin.assertAssertions("verify { calc.add(2, 2) }", "verify(exactly = 1) { calc.add(2, 2) }", *coVerifyLines.toTypedArray())
+        kotlin.assertNoAssertions(
+            "import io.mockk.coVerify",
+            "import io.mockk.coVerifyOrder",
+            "// coVerify { repository.save(4) }",
+            "val coVerify = 4",
+            "coEvery { repository.save(4) } returns Unit",
+            "discoVerify(4)",
+            "coverage(4)",
+        )
+    }
+
+    @Test
+    fun `removing only a coVerify line is weaker_assertions, replacing another assertion with one is not`() {
+        val only = listOf(DenyGuard.WEAKER_ASSERTIONS)
+        val verify = "verify { repository.save(4) }"
+        coVerifyLines.forEach { line ->
+            val withLine = calcTest.replace("        assertEquals(0, divide(0, 2))\n", "        $line\n")
+            assertEquals(
+                listOf("weaker_assertions: removed 1 assertion from $kotlinPath and added none: $line"),
+                find(modified(kotlinPath, withLine, withLine.replace("        $line\n", "")), deny = only),
+            )
+            assertEquals(emptyList(), find(modified(kotlinPath, withLine.replace(line, verify), withLine), deny = only), line)
+            assertEquals(emptyList(), find(modified(kotlinPath, withLine, withLine.replace(line, verify)), deny = only), line)
+        }
+    }
+
     // configured languages
 
     @Test
