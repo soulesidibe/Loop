@@ -280,10 +280,12 @@ val rootWorkflow = layout.projectDirectory.file("../WORKFLOW.md")
 val githubRecordedDir = layout.projectDirectory.dir("../plugins/tracker-github/src/test/resources/github/recorded")
 
 // Repository files the cli tests find beside WORKFLOW.md (bl-207): the plugin profiles (PluginProfileDocsTest), the
-// research example (SourcesCheckExampleTest, ResearchKindRunTest), and the prompt copy and the root .gitignore
-// (OwnWorkflowTest). A nested .gitignore that git check-ignore would also read must be added here.
+// research example (SourcesCheckExampleTest, ResearchKindRunTest), the custom language page (CustomLanguageDocsTest),
+// and the prompt copy and the root .gitignore (OwnWorkflowTest). A nested .gitignore that git check-ignore would also
+// read must be added here.
 val pluginDocsDir = layout.projectDirectory.dir("../docs/plugins")
 val researchExampleDir = layout.projectDirectory.dir("../docs/examples/research")
+val customLanguagePage = layout.projectDirectory.file("../docs/custom-language.md")
 val ownTemplate = layout.projectDirectory.file("../spec-core/src/test/resources/prompt/own-template.md")
 val rootGitignore = layout.projectDirectory.file("../.gitignore")
 
@@ -345,6 +347,10 @@ tasks.test {
     inputs
         .dir(researchExampleDir)
         .withPropertyName("researchExample")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs
+        .file(customLanguagePage)
+        .withPropertyName("customLanguagePage")
         .withPathSensitivity(PathSensitivity.RELATIVE)
     inputs
         .file(ownTemplate)

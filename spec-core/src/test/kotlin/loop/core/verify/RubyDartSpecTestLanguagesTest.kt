@@ -6,8 +6,6 @@ import loop.core.workflow.TestLanguage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.measureTime
 
 /** Ruby and Dart, and the Kotest and Quick specs, which a workflow names in `guards.languages`. No git. */
 class RubyDartSpecTestLanguagesTest {
@@ -758,15 +756,6 @@ class RubyDartSpecTestLanguagesTest {
                 "a should ".repeat(450) + "{",
                 "xit".repeat(1_300) + "(",
             )
-        val took =
-            measureTime {
-                RubyDartSpecTestLanguages.ALL.forEach { language ->
-                    val patterns = listOfNotNull(language.test, language.skip, language.assertion)
-                    patterns.map { Regex(it, RegexOption.MULTILINE) }.forEach { regex ->
-                        inputs.forEach { input -> regex.findAll(input).count() }
-                    }
-                }
-            }
-        assertTrue(took < 5.seconds, "took $took")
+        RubyDartSpecTestLanguages.ALL.forEach { assertReadsQuickly(it, inputs) }
     }
 }

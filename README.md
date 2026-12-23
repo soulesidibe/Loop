@@ -104,7 +104,7 @@ When the agent hands off, Loop runs the checks of the issue's kind itself. You s
 - **Command checks,** such as your build and tests, run in the workspace and pass on exit 0.
 - **Acceptance commands** come from the acceptance criteria of the issue. Loop reads them and freezes them at the first dispatch of the issue. A criterion with no command is a judgment call. Loop lists it for you and never counts it as passed. By default, a judgment call does not stop an auto merge. With `delivery.auto_merge.judgment_calls: wait`, the result waits for your approval.
 - **The diff policy** refutes a change to a protected path.
-- **The test guards** of the diff policy refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For others, name the language in `guards.languages`: `java`, `javascript` (TypeScript included), `python`, `go`, `rust`, `php`, `ruby` or `dart`. The names `kotest` and `quick` add the specs of Kotest and Quick to the Kotlin and Swift tests. You write the patterns for any other language. `loop doctor` then shows how many tests your patterns find. The guards read text, so they can miss some changes.
+- **The test guards** of the diff policy refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For other tests, name the language in `guards.languages`. Loop knows `java`, `javascript` (TypeScript included), `python`, `go`, `rust`, `php`, `ruby`, `dart`, `csharp`, `c` and `cpp`. The names `kotest` and `quick` add the specs of Kotest and Quick to the Kotlin and Swift tests. For any other language, you write the patterns, see [Set up a language that Loop does not know](docs/custom-language.md). `loop doctor` then shows how many tests your patterns find. The guards read text, so they can miss some changes.
 - **Holdout checks** are outside every workspace, in `~/.loop/holdout/`. The agent never sees them. A failure tells the agent only that a hidden check failed.
 
 Every attempt ends with a verdict:
@@ -290,6 +290,8 @@ loop init
   - **Swift package:** `swift test`, see [Swift packages](#swift-packages).
   - **Other projects:** a placeholder. Xcode projects get it, and a project whose tests `loop init` cannot find. You also get it when `loop init` finds no build file.
 
+  You can type the command of any other tool. When `loop init` does not know this tool, it asks two more questions on macOS: the hosts of its packages, and the variable that names its cache. An empty answer skips a question. See [Set up a language that Loop does not know](docs/custom-language.md).
+
   The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
 - **The delivery:** human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. `loop init` never turns on auto merge. The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch.
 
@@ -302,6 +304,7 @@ At the end, `loop init` runs `loop doctor` on the new file. Then it prints what 
 - On macOS, when the token is not stored yet: `loop keychain set github-token` (after `loop keychain init` the first time).
 - On Linux: the variable to export.
 - When the check is the placeholder: the check command to set.
+- When `loop init` does not know the tool: the parts that are not set up yet.
 
 With the `github` tracker, Loop needs a GitHub token. Make a fine grained token at <https://github.com/settings/personal-access-tokens/new>. Limit it to the repository, with Issues read and write. For pull request delivery, also give it Contents read and write, Pull requests read and write, and Actions read. Then store it on macOS:
 
@@ -472,7 +475,7 @@ For more:
 | `loop keychain set <service> [WORKFLOW.md]` | Read a token from standard input and store it in Loop's keychain file, for `keychain:<service>` references in `WORKFLOW.md`. At a terminal, it first says which fine grained GitHub token to make. Then it names the keys of the workflow (`./WORKFLOW.md` by default) that already reference the service, or prints an example line. |
 | `loop keychain list` | Print the service of each item in Loop's keychain file, one per line, sorted, never a value. |
 | `loop keychain remove <service>` | Delete every item of a service from Loop's keychain file. |
-| `loop init [--yes] [--force]` | Write a commented starter `WORKFLOW.md` in the current folder, then run `loop doctor` on it. It asks for the tracker, the runner, the check command and the delivery, with defaults read from the folder. `--yes` takes all the defaults. Never writes auto merge; refuses to replace an existing `WORKFLOW.md` without `--force`. |
+| `loop init [--yes] [--force]` | Write a commented starter `WORKFLOW.md` in the current folder, then run `loop doctor` on it. It asks for the tracker, the runner, the check command and the delivery, with defaults read from the folder. For a tool that it does not know, it also asks for the package hosts and the cache. `--yes` takes all the defaults. Never writes auto merge; refuses to replace an existing `WORKFLOW.md` without `--force`. |
 | `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow, the free disk and `caffeinate`. For the workflow, it runs the startup checks of `loop run` and one read only request per tracker. For a `github` tracker, it also checks that each label of its `required_labels` exists on the repository. With `guards.deny`, it shows how many tests the test guards find for each language. It prints `ok`, `warn` or `fail` per check, with the fix. Changes nothing; exits 1 when a check fails. |
 | `loop install --repo=<dir> <dest>` | Install this build outside the source repository (hidden from `loop --help`, driven by `./gradlew installLoop`). |
 
@@ -505,6 +508,7 @@ Agent processes use `loop tool` (`move`, `comment`, `mcp`) internally, inside at
 ### Using Loop
 
 - [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md): setting up Seatbelt sandboxing, `loop sign-in`, `loop keychain`, network allow lists, and mid-run approvals.
+- [`docs/custom-language.md`](docs/custom-language.md): setting up a language or a build tool that Loop does not know.
 - [`docs/github-app.md`](docs/github-app.md): Loop posting as a GitHub App of your own, made with `loop github-app create`. GitHub then notifies you of its comments and pull requests.
 - [`docs/plugins/`](docs/plugins/README.md): index and configuration profiles for every tracker, runner, sandbox provider, resource provider, and exporter.
 - [`docs/operator-mcp.md`](docs/operator-mcp.md): seeing what Loop is doing from Claude Code, Codex or Cursor with `loop operator mcp`, on the Mac that runs Loop.

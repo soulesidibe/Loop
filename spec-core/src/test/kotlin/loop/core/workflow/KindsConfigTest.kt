@@ -497,6 +497,10 @@ class KindsConfigTest {
             TestLanguage.BUILT_IN + listOf(NamedTestLanguages.GO, NamedTestLanguages.RUST, NamedTestLanguages.PHP),
             languages("        languages: [go, rust, PHP]\n"),
         )
+        assertEquals(
+            TestLanguage.BUILT_IN + listOf(CFamilyTestLanguages.CPP, CFamilyTestLanguages.C, CFamilyTestLanguages.CSHARP),
+            languages("        languages: [cpp, c, CSharp]\n"),
+        )
         assertEquals(TestLanguage.BUILT_IN + NamedTestLanguages.JAVASCRIPT, languages("        languages: [kotlin, javascript]\n"))
         // A map stays the user's own language, whatever its name.
         val own = TestLanguage(name = "java", files = listOf("checks/**/*.java"), test = "check")
@@ -546,7 +550,7 @@ class KindsConfigTest {
         assertEquals("$languages[0] must be a name or a map", guards("{ deny: [added_skips], languages: [[python]] }"))
         assertEquals(
             "$languages[0] \"cobol\" is not a language Loop knows, use one of kotlin, swift, java, javascript, python, go, rust, php, " +
-                "ruby, dart, kotest, quick, " +
+                "ruby, dart, kotest, quick, csharp, c, cpp, " +
                 "where javascript reads TypeScript too, or describe it in a map",
             guards("{ deny: [added_skips], languages: [cobol] }"),
         )

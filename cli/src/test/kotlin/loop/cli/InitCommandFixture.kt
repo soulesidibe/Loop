@@ -108,6 +108,8 @@ internal abstract class InitCommandFixture {
         doctor: ((Host) -> CliktCommand)? = null,
         gitTimeout: kotlin.time.Duration = 10.seconds,
         toolPaths: Map<String, Path> = emptyMap(),
+        /** Whether a person types the answers at a terminal, where init asks more about a tool it does not know. */
+        terminal: Boolean = false,
     ): CliktCommandTestResult {
         val host = host(osName, env, security)
         val command =
@@ -117,7 +119,7 @@ internal abstract class InitCommandFixture {
                 doctor = doctor?.let { { it(host) } } ?: { FakeDoctor() },
                 gitTimeout = gitTimeout,
             )
-        return command.test(args.toList(), stdin = stdin)
+        return command.test(args.toList(), stdin = stdin, inputInteractive = terminal)
     }
 
     protected val workflow: Path get() = project.resolve("WORKFLOW.md")
