@@ -74,8 +74,41 @@ internal class TestLanguageFinderTest : InitCommandFixture() {
                 perLanguage = Duration.ZERO,
             )
 
-        assertEquals(listOf("kotlin", "go"), found.languages.map { it.name })
+        assertEquals(listOf("kotest", "go"), found.languages.map { it.name })
         assertTrue(found.languages.all { it.stopped })
+    }
+
+    @Test
+    fun `when both counts stop before the first test, quick is taken, which also reads what swift reads`() {
+        val found = find("Tests/ATests/ATests.swift" to "func testAdds() {}\n", perLanguage = Duration.ZERO)
+
+        assertEquals(listOf("quick" to 0), found.shown())
+    }
+
+    @Test
+    fun `the tests of vendored libraries are not counted, nor their files for the likely language`() {
+        val go = "func TestA(t *testing.T) {}\n"
+        val found =
+            find(
+                "vendor/example.com/lib/a_test.go" to go,
+                "web/node_modules/lib/a.test.js" to "test('a', () => {})\n",
+                "third_party/googletest/a_test.go" to go,
+                "ios/Pods/Lib/Tests/ATests.swift" to "func testAdds() {}\n",
+                "Carthage/Checkouts/Lib/Tests/ATests.swift" to "func testAdds() {}\n",
+                "main.py" to "pass\n",
+            )
+
+        assertEquals(emptyList(), found.shown())
+        assertEquals("python", found.likely)
+    }
+
+    @Test
+    fun `the tests in a folder that a project uses for its own code are counted`() {
+        val folders = listOf("packages/a", "build/a", "external/a", "env/a", "pods/a", "my_vendor/a")
+
+        val found = find(*folders.map { "$it/a_test.go" to "func TestA(t *testing.T) {}\n" }.toTypedArray())
+
+        assertEquals(listOf("go" to folders.size), found.shown())
     }
 
     @Test

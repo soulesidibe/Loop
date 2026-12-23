@@ -270,6 +270,10 @@ class InitCommand(
         steps += choices.check.nextSteps
         if (choices.check.custom) steps += CustomTool.nextSteps(choices.check, isMac(host), found.tests.languages.isNotEmpty())
         if (isMac(host) && !signedIn) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
+        if (isMac(host)) {
+            steps += "Write an issue with a section \"## Acceptance criteria\". Give each criterion a command, such as: " +
+                "- [ ] `test -f hello.txt` passes"
+        }
         steps +=
             if (choices.tracker == StarterTracker.GITHUB) {
                 // Loop-518: a new repository has no ready-for-agent label, and Loop never creates it.
@@ -365,7 +369,8 @@ internal class StarterFound(
             val isTop = top != null && top == runCatching { folder.toRealPath() }.getOrNull()
             val hasCommit = isTop && git.run("rev-parse", "--verify", "--quiet", "HEAD") != null
             val remote = if (isTop) remoteOf(git) else null
-            val baseBranch = if (isTop) baseBranchOf(git, remote) else null
+            val fetchedBranch = if (isTop) fetchedBranchOf(git, remote) else null
+            val currentBranch = if (isTop) git.run("symbolic-ref", "--quiet", "--short", "HEAD") else null
             val tests =
                 if (isTop && InitCommand.isMac(host)) {
                     TestLanguageFinder(WorkspaceGit(host.rawEnv, git.executable, gitTimeout)).find(folder)
@@ -378,42 +383,48 @@ internal class StarterFound(
                 cli = StarterRunner.entries.associateWith { tool(it.cli) },
                 check = checkOf(ProjectFolder(folder, host, tool)),
                 gitVersion = git.run("version"),
-                baseBranch = baseBranch,
+                baseBranch = fetchedBranch ?: currentBranch,
                 remote = remote,
-                guardsBase = baseBranch?.let { guardsBaseOf(git, remote, it) },
+                guardsBase = if (isTop) guardsBaseOf(git, remote, fetchedBranch) ?: currentBranch else null,
                 tests = tests,
             )
         }
 
-        /** [branch], or its fetched copy when only that one exists: the user never checked the default branch out. */
+        /**
+         * The name that git resolves here for the [fetched] default branch of [remote]: its own, or its fetched copy when
+         * only that one exists, since the user never checked it out. With nothing fetched, the local `main` or `master`,
+         * since a feature branch may be checked out, or null.
+         */
         private fun guardsBaseOf(
             git: GitReader,
             remote: String?,
-            branch: String,
-        ): String {
-            val exists = { ref: String -> git.run("rev-parse", "--verify", "--quiet", ref) != null }
-            val fetched = "$remote/$branch"
-            return if (!exists("refs/heads/$branch") && exists("refs/remotes/$fetched")) fetched else branch
+            fetched: String?,
+        ): String? {
+            if (fetched == null) return MAIN_BRANCHES.firstOrNull { git.exists("refs/heads/$it") }
+            val copy = "$remote/$fetched"
+            return if (!git.exists("refs/heads/$fetched") && git.exists("refs/remotes/$copy")) copy else fetched
         }
 
         /**
          * The default branch of [remote] as the last clone or `git remote set-head` recorded it, else its fetched `main`
-         * or `master`, else the current branch, since a feature branch may be checked out; null on a detached `HEAD`.
+         * or `master`, or null.
          */
-        private fun baseBranchOf(
+        private fun fetchedBranchOf(
             git: GitReader,
             remote: String?,
-        ): String? {
-            val fetched =
-                remote?.let { "refs/remotes/$it/" }?.let { refs ->
-                    git
-                        .run("symbolic-ref", "--quiet", "${refs}HEAD")
-                        ?.takeIf { it.startsWith(refs) }
-                        ?.removePrefix(refs)
-                        ?: listOf("main", "master").firstOrNull { git.run("rev-parse", "--verify", "--quiet", "$refs$it") != null }
-                }
-            return fetched ?: git.run("symbolic-ref", "--quiet", "--short", "HEAD")
-        }
+        ): String? =
+            remote?.let { "refs/remotes/$it/" }?.let { refs ->
+                git
+                    .run("symbolic-ref", "--quiet", "${refs}HEAD")
+                    ?.takeIf { it.startsWith(refs) }
+                    ?.removePrefix(refs)
+                    ?: MAIN_BRANCHES.firstOrNull { git.exists("$refs$it") }
+            }
+
+        private fun GitReader.exists(ref: String): Boolean = run("rev-parse", "--verify", "--quiet", ref) != null
+
+        /** The usual names of a default branch, in the order Loop tries them. */
+        private val MAIN_BRANCHES = listOf("main", "master")
 
         /** `origin`, else the first remote, or null. */
         private fun remoteOf(git: GitReader): String? {
@@ -716,7 +727,11 @@ internal class StarterWorkflow(
 
     private fun guardsBase(): List<String> =
         found.guardsBase?.let { listOf("base: ${yamlWord(it)}") }
-            ?: listOf("# Loop could not tell your main branch, so it compares a result with main. Name another one here:", "#base: main")
+            ?: listOf(
+                "# Loop could not tell your main branch. Before the first run, remove the # of the next line and name the branch.",
+                "# Without a name Loop takes main, and every issue stops when this repository has no main.",
+                "#base: main",
+            )
 
     /**
      * `deny` and `languages` for the tests that init found. With none they are a comment: the deny guards pass when they

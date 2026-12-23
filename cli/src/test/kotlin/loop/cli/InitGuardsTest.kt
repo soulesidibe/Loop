@@ -145,6 +145,7 @@ internal class InitGuardsTest : InitCommandFixture() {
     fun `with no base branch known the guards name none, and the file loads`() {
         gitRepository("git@github.com:acme/widgets.git")
         keychainFileExists()
+        repo.git("branch", "-m", "trunk")
         repo.git("checkout", "--quiet", "--detach")
 
         init(stdin = "\n\n\npull-request\n")
@@ -152,9 +153,73 @@ internal class InitGuardsTest : InitCommandFixture() {
         assertFalse(Regex("(?m)^ +base:").containsMatchIn(written()), written())
         assertContains(
             written(),
-            "        # Loop could not tell your main branch, so it compares a result with main. Name another one here:\n        #base: main\n",
+            """
+            |        # Loop could not tell your main branch. Before the first run, remove the # of the next line and name the branch.
+            |        # Without a name Loop takes main, and every issue stops when this repository has no main.
+            |        #base: main
+            |
+            """.trimMargin(),
         )
         assertEquals("main", code().guards?.base)
+    }
+
+    @Test
+    fun `with nothing fetched the guards take the local main before the current branch, and the pull request does not`() {
+        gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
+        repo.git("checkout", "--quiet", "-b", "add-loop")
+
+        init(stdin = "\n\n\npull-request\n")
+
+        assertEquals("main", code().guards?.base)
+        assertEquals("add-loop", code().delivery.pullRequest?.base)
+    }
+
+    @Test
+    fun `with nothing fetched and no main the guards take the local master, then the current branch`() {
+        gitRepository()
+        repo.git("branch", "-m", "master")
+        repo.git("checkout", "--quiet", "-b", "add-loop")
+
+        init("--yes")
+        assertEquals("master", code().guards?.base)
+
+        repo.git("branch", "--quiet", "-m", "master", "trunk")
+        init("--force", "--yes")
+        assertEquals("add-loop", code().guards?.base)
+    }
+
+    @Test
+    fun `on a detached HEAD the guards take the local main`() {
+        gitRepository()
+        repo.git("checkout", "--quiet", "--detach")
+
+        init("--yes")
+
+        assertContains(verifyBlock(), "        base: main\n")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `the tests of a vendored library do not turn the test guards on`() {
+        val text = initOn("go.mod" to GO_MOD, "vendor/example.com/lib/add_test.go" to GO_TEST)
+
+        assertContains(text, "        #deny:")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `the last lines show the section that an issue needs on macOS, and not on Linux`() {
+        gitRepository()
+        val section =
+            "Write an issue with a section \"## Acceptance criteria\". Give each criterion a command, such as: " +
+                "- [ ] `test -f hello.txt` passes"
+
+        val mac = init("--yes").stdout.trimEnd().lines()
+        val linux = init("--force", "--yes", osName = LINUX).stdout
+
+        assertEquals(listOf(section, "Then label an issue ready-for-agent and run loop run --once."), mac.takeLast(2))
+        assertFalse("Acceptance criteria" in linux, linux)
     }
 
     @Test

@@ -293,7 +293,7 @@ internal class CustomToolTest : InitCommandFixture() {
 
     @Test
     fun `the guards name the base branch, and on Linux the example does when it is not main`() {
-        repo.git("checkout", "-b", "trunk")
+        repo.git("branch", "-m", "trunk")
 
         typed("zig build test", "", "")
         assertContains(written(), "        base: trunk\n")

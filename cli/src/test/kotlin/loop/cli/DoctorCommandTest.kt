@@ -1016,6 +1016,103 @@ class DoctorCommandTest {
         assertContains(line, "not a git repository")
     }
 
+    /** A project whose guards name [base], in a repository with a commit on `main`, and clone workspaces. */
+    private fun withBase(
+        base: String?,
+        vararg kinds: String = arrayOf("code"),
+        delivery: String = "",
+        git: String = "clone",
+    ) {
+        fixture.writeWorkflow(
+            git = git,
+            extra =
+                "kinds:\n" +
+                    kinds.joinToString("\n") { kind ->
+                        guardedKind(kind, null, deny = null) + (base?.let { "\n        base: $it" } ?: "") + delivery
+                    },
+        )
+        project("a.txt" to "a\n")
+        commit()
+        git("branch", "-M", "main")
+    }
+
+    private fun commit() = git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one")
+
+    @Test
+    fun `a guards base that is a commit of the project gets no line`() {
+        withBase("main")
+
+        assertEquals(emptyList(), doctor().guardLines())
+    }
+
+    @Test
+    fun `a guards base that the project does not have warns with the branch to name, exit 0`() {
+        withBase("master")
+
+        val result = doctor(machine = machine(gitVersion = "git version 2.50.0"))
+
+        assertEquals(0, result.statusCode, result.output)
+        val folder = fixture.projectDir.toRealPath()
+        assertEquals(
+            listOf(
+                "warn  guards: the base master is not a commit of $folder, so diff_policy cannot run and every issue parks " +
+                    "after the agent worked. Fix: set kinds.code.verify.guards.base to a branch of this repository, such as main.",
+            ),
+            result.guardLines(),
+        )
+    }
+
+    @Test
+    fun `with no guards base written the line is on main, which the guards take, and names the branch that is there`() {
+        withBase(null, "code", "docs")
+        git("branch", "-M", "trunk")
+
+        val line = doctor().guardLines().single()
+
+        assertTrue(line.startsWith("warn  guards: the base main is not a commit of "), line)
+        assertTrue(
+            line.endsWith(
+                "Fix: set kinds.code.verify.guards.base and kinds.docs.verify.guards.base to a branch of this repository, such as trunk.",
+            ),
+            line,
+        )
+    }
+
+    @Test
+    fun `a pull request delivery, whose fetched base the checks take, gets no line on the guards base`() {
+        withBase(
+            "master",
+            delivery =
+                """
+                |
+                |    delivery:
+                |      pull_request:
+                |        repo: acme/widgets
+                |        token: keychain:$service
+                |        allow_classic_token: true
+                """.trimMargin(),
+        )
+
+        val result = doctor()
+
+        assertEquals(emptyList(), result.guardLines(), result.output)
+    }
+
+    @Test
+    fun `workspaces that hooks make get no line on the guards base, which their own git resolves`() {
+        withBase("master", git = "hooks")
+
+        assertEquals(emptyList(), doctor().guardLines())
+    }
+
+    @Test
+    fun `a repository with no commit gets no line on the guards base`() {
+        fixture.writeWorkflow(git = "clone", extra = "kinds:\n" + guardedKind("code", null, deny = null))
+        project("a.txt" to "a\n")
+
+        assertEquals(emptyList(), doctor().guardLines())
+    }
+
     @Test
     fun `a keychain reference in a tracker provider gets a secret line`() {
         keychainFileExists()

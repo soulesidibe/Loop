@@ -31,7 +31,8 @@ internal class ProjectTests(
 
 /**
  * Finds the languages for `guards.languages` by their tests, not by the type of the project: a Go service can have
- * JavaScript tests. The count is the one of `loop doctor` ([TestCounts]), so the doctor confirms what init writes.
+ * JavaScript tests. The count is the one of `loop doctor` ([TestCounts]), so the doctor confirms what init writes. Only
+ * the tests of [VENDORED] libraries are left out here: they are no reason to turn the guards on.
  */
 internal class TestLanguageFinder(
     private val git: WorkspaceGit,
@@ -46,12 +47,13 @@ internal class TestLanguageFinder(
             } catch (e: IOException) {
                 return ProjectTests.NONE
             }
-        val files = tracked.paths.groupingBy(::extension).eachCount()
+        val paths = tracked.paths.filterNot(::vendored)
+        val files = paths.groupingBy(::extension).eachCount()
         val present = KNOWN.filter { language -> language.extensions().any(files::containsKey) }
         if (present.isEmpty()) return ProjectTests.NONE
         // Most files of a big repository are of no language here: without them, no glob is tried on them.
         val extensions = present.flatMap { it.extensions() }.toSet()
-        val readable = TestCounts.Tracked(tracked.root, tracked.paths.filter { extension(it) in extensions })
+        val readable = TestCounts.Tracked(tracked.root, paths.filter { extension(it) in extensions })
         val (replacing, own) = present.partition { it.replaces != null }
         val start = System.nanoTime()
         val counts = TestCounts.count(own, readable, total, perLanguage, start)
@@ -67,7 +69,8 @@ internal class TestLanguageFinder(
         )
     }
 
-    private fun TestCount.beats(other: TestCount): Boolean = tests > other.tests || (hasTests() && !other.hasTests())
+    /** On no test in both, the replacement: it also reads all that the [other] reads, so a stopped count loses nothing. */
+    private fun TestCount.beats(other: TestCount): Boolean = tests > other.tests || (other.tests == 0 && hasTests())
 
     /** Whether it found a test, or had no time to look in all the test files. */
     private fun TestCount.hasTests(): Boolean = tests > 0 || (stoppedAfter != null && files > 0)
@@ -81,6 +84,15 @@ internal class TestLanguageFinder(
 
         /** Every language that `guards.languages` takes by name. */
         private val KNOWN = TestLanguage.BUILT_IN + NamedTestLanguages.ALL
+
+        /**
+         * The folders that only package managers and copies of other projects use. Unlike the lists of [ProjectFolder] and
+         * [filesNamed], it has no name that a project also uses for its own code, such as `packages`, `build` or `external`,
+         * and the case counts, since `pods` can be such a name.
+         */
+        private val VENDORED = setOf("node_modules", "bower_components", "vendor", "third_party", "Pods", "Carthage")
+
+        private fun vendored(path: String): Boolean = path.split('/').dropLast(1).any { it in VENDORED }
 
         private fun extension(path: String): String = path.substringAfterLast('/').substringAfterLast('.', "")
 
