@@ -12,7 +12,7 @@ internal fun assertReadsQuickly(
 ) {
     val took =
         measureTime {
-            listOfNotNull(language.test, language.skip, language.assertion, language.quoted).forEach { pattern ->
+            listOfNotNull(language.test, language.skip, language.assertion, language.stringsAndComments).forEach { pattern ->
                 val regex = Regex(pattern, RegexOption.MULTILINE)
                 inputs.forEach { input -> regex.findAll(input).count() }
             }

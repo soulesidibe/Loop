@@ -588,8 +588,9 @@ data class LineComment(
  * leave out. They are [files], unless the language keeps tests inside its source files, or in files whose name a source
  * file can have too, which must still count.
  *
- * [quoted] matches a comment or a string, whole. One that spans several lines is taken out before the lines are read, so
- * nothing in it reads as code and no comment starts in it. Null for a language that is read line by line.
+ * [stringsAndComments] matches a comment or a string, whole, and its second group is what a raw string holds. It reads
+ * the file before the lines are read: what spans several lines is taken out, so nothing in it reads as code, and a raw
+ * string on one line keeps no quote that could seem to end it. Null for a language that is read line by line.
  *
  * [replaces] names the built in language whose tests this one reads too. The first language whose globs match a file
  * reads it alone, so when a workflow names this one, it takes the place of the built in one.
@@ -604,8 +605,11 @@ data class TestLanguage(
     val blockComment: Pair<String, String>? = null,
     val testFiles: List<String> = files,
     val replaces: String? = null,
-    val quoted: String? = null,
+    val stringsAndComments: String? = null,
 ) {
+    /** True when [other] has the same patterns, whatever its name and its files are, as C and C++ do. */
+    fun readsLike(other: TestLanguage): Boolean = this == other.copy(name = name, files = files, testFiles = testFiles)
+
     companion object {
         /**
          * An annotation's arguments, one level of parentheses nested. Every repeated group of the built in patterns

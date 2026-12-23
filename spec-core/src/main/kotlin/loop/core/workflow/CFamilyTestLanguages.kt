@@ -9,7 +9,7 @@ package loop.core.workflow
  */
 object CFamilyTestLanguages {
     private const val COMMENT = """//[^\n]*+|/\*(?:(?!\*/)[\s\S])*+(?:\*/)?+"""
-    private const val STRING = """"(?:\\[\s\S]|[^"\\\n])*+""""
+    private const val STRING = """"(?:\\(?:\r\n|[\s\S])|[^"\\\n])*+""""
     private const val CHARACTER = """'(?:\\.[^'\n]{0,9}+|[^'\\\n])'"""
 
     /**
@@ -36,9 +36,9 @@ object CFamilyTestLanguages {
     private const val CS_QUOTED = """$CS_VERBATIM|$STRING|$CHARACTER"""
     private const val CS_SKIPPED = """$COMMENT|$CS_VERBATIM|$CS_RAW|$STRING|$CHARACTER"""
 
-    /** The same for [TestLanguage.quoted], a raw string closed by as many quotes as open it. */
+    /** The same for [TestLanguage.stringsAndComments], a raw string closed by as many quotes as open it. */
     private const val CS_WHOLE =
-        """$COMMENT|$CS_VERBATIM|("{3,}+)(?:(?!\1)[\s\S])*+"*+|$STRING|$CHARACTER"""
+        """$COMMENT|$CS_VERBATIM|("{3,}+)((?:(?!\1)[\s\S])*+)"*+|$STRING|$CHARACTER"""
 
     /** Type arguments, two levels nested. */
     private const val CS_TYPES = """(?:<(?:[^<>;{}]++|<(?:[^<>;{}]++|<[^<>;{}]*+>)*+>)*+>\s*+)?+"""
@@ -119,7 +119,7 @@ object CFamilyTestLanguages {
             """(?<=[(,]\s{0,8})ExpectedResult\s*+=(?!=)""",
         ).joinToString("|")
 
-    /** C# with xUnit, NUnit, MSTest and TUnit, and the assertions of FluentAssertions, Shouldly, Moq and NSubstitute. */
+    /** C# with xUnit, NUnit, MSTest and TUnit, and the assertions of FluentAssertions, Shouldly, Moq, NSubstitute and FakeItEasy. */
     val CSHARP =
         TestLanguage(
             name = "csharp",
@@ -137,12 +137,12 @@ object CFamilyTestLanguages {
             assertion = inCode(CS_ASSERTION, CS_SKIPPED),
             lineComments = listOf(LineComment("//")),
             blockComment = "/*" to "*/",
-            quoted = CS_WHOLE,
+            stringsAndComments = CS_WHOLE,
         )
 
     // c and cpp
 
-    /** `R"(...)"` and `R"name(...)name"`, the second closed by any name, see [CPP_WHOLE]. */
+    /** `R"(...)"` and `R"name(...)name"`, the second closed by any name: [CPP_WHOLE] leaves no other quote in one. */
     private const val CPP_RAW_NAME = """[^()\\\s"]{1,16}+"""
     private const val CPP_RAW_START = """(?:u8|[uUL])?+R""""
     private const val CPP_RAW =
@@ -151,11 +151,11 @@ object CFamilyTestLanguages {
     private const val CPP_SKIPPED = """$COMMENT|$CPP_RAW|$STRING|$CHARACTER"""
 
     /**
-     * The same, a raw string closed by its own name. That takes a capturing group, so the pattern of the tests, whose
-     * first group is a name, cannot use it.
+     * The same for [TestLanguage.stringsAndComments], a raw string closed by its own name. That takes a capturing group,
+     * so the pattern of the tests, whose first group is a name, cannot do it.
      */
     private const val CPP_WHOLE =
-        """$COMMENT|(?<!\w)$CPP_RAW_START([^()\\\s"]{0,16}+)\((?:(?!\)\1")[\s\S])*+(?:\)\1")?+|$STRING|$CHARACTER"""
+        """$COMMENT|(?<!\w)$CPP_RAW_START([^()\\\s"]{0,16}+)\(((?:(?!\)\1")[\s\S])*+)(?:\)\1")?+|$STRING|$CHARACTER"""
 
     /** The text that names a test, as a group. */
     private const val CPP_TEXT =
@@ -257,12 +257,12 @@ object CFamilyTestLanguages {
         name = name,
         files = testFiles(extensions) + extensions.map { "**/test_*.$it" },
         test = inCode(CPP_TEST, CPP_SKIPPED),
-        skip = inCode(CPP_SKIP, CPP_WHOLE),
-        assertion = inCode(CPP_ASSERTION, CPP_WHOLE),
+        skip = inCode(CPP_SKIP, CPP_SKIPPED),
+        assertion = inCode(CPP_ASSERTION, CPP_SKIPPED),
         lineComments = listOf(LineComment("//")),
         blockComment = "/*" to "*/",
         testFiles = testFiles(extensions),
-        quoted = CPP_WHOLE,
+        stringsAndComments = CPP_WHOLE,
     )
 
     /** C with Unity, CMocka, Check and Criterion, and with a plain `assert` in functions named as tests. */

@@ -11,7 +11,7 @@ import kotlin.test.assertNull
 
 /**
  * The languages a workflow names in `guards.languages`: Java, JavaScript with TypeScript, Python, Go, Rust and PHP. The
- * others are in [CFamilyTestLanguagesTest]. No git.
+ * others are in [CFamilyTestLanguagesTest] and [RubyDartSpecTestLanguagesTest]. No git.
  */
 class NamedTestLanguagesTest {
     // java

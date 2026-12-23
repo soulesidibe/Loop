@@ -4,8 +4,7 @@ import loop.core.workflow.CFamilyTestLanguages
 import loop.core.workflow.DenyGuard
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** The languages `csharp`, `c` and `cpp` of `guards.languages`. No git. */
@@ -20,16 +19,6 @@ class CFamilyTestLanguagesTest {
         assertEquals(listOf("removed test $test from $path"), find(text, text.replace(old, new), DenyGuard.DELETED_TESTS), new)
     }
 
-    private fun assertGlobs(
-        globs: List<String>,
-        tests: List<String>,
-        others: List<String>,
-    ) {
-        val paths = ProtectedPaths(globs)
-        tests.forEach { assertNotNull(paths.match(it), "$it is a test file") }
-        others.forEach { assertNull(paths.match(it), "$it is not a test file") }
-    }
-
     // csharp
 
     private val csPath = "tests/Calc.Tests/CalcTests.cs"
@@ -37,8 +26,7 @@ class CFamilyTestLanguagesTest {
 
     @Test
     fun `csharp reads the files of test projects and the files named as tests`() {
-        assertGlobs(
-            CFamilyTestLanguages.CSHARP.files,
+        cs.assertFiles(
             tests =
                 listOf(
                     csPath,
@@ -200,6 +188,8 @@ class CFamilyTestLanguagesTest {
             "[TestCase(1, IgnoreReason = \"flaky\")]",
             "[TestFixture(Explicit = true)]",
             "[Platform(Exclude = \"Linux\")]",
+            "[TestMethod, OSCondition(OperatingSystems.Windows)]",
+            "[CICondition(ConditionMode.Exclude)]",
             "Assert.Ignore(\"flaky\");",
             "Assert.Ignore();",
             "if (slow) Assert.Inconclusive(\"flaky\");",
@@ -264,6 +254,9 @@ class CFamilyTestLanguagesTest {
             "calc.Received(1).Add(2, 2);",
             "calc.DidNotReceive().Add(2, 2);",
             "calc.ReceivedWithAnyArgs().Add(default, default);",
+            "A.CallTo(() => calc.Add(2, 2)).MustHaveHappenedOnceExactly();",
+            "call.MustNotHaveHappened();",
+            "Expect(sum, Is.EqualTo(4));",
             "Received.InOrder(() => Run());",
             "[ExpectedException(typeof(ArgumentException))]",
             "[TestCase(2, 2, ExpectedResult = 4)]",
@@ -299,8 +292,7 @@ class CFamilyTestLanguagesTest {
 
     @Test
     fun `c and cpp read the files named as tests and the files of the test folders`() {
-        assertGlobs(
-            CFamilyTestLanguages.C.files,
+        c.assertFiles(
             tests =
                 listOf(
                     cPath,
@@ -322,8 +314,7 @@ class CFamilyTestLanguagesTest {
                     "testing/a.c",
                 ),
         )
-        assertGlobs(
-            CFamilyTestLanguages.CPP.files,
+        cpp.assertFiles(
             tests =
                 listOf(
                     cppPath,
@@ -344,8 +335,7 @@ class CFamilyTestLanguagesTest {
     @Test
     fun `a file with the test prefix is read but still counts in the size of a diff, since it can be source`() {
         listOf(CFamilyTestLanguages.C, CFamilyTestLanguages.CPP).forEach { language ->
-            assertGlobs(
-                language.testFiles,
+            GuardedTestFile(language.copy(files = language.testFiles), cPath).assertFiles(
                 tests = listOf("tests/test_calc.h", "tests/rows.h", "src/calc_test.h"),
                 others = listOf("src/test_mode.c", "src/test_mode.cpp", "src/test_mode.h", "src/calc.c", "src/calc.cpp"),
             )
@@ -355,9 +345,8 @@ class CFamilyTestLanguagesTest {
 
     @Test
     fun `c and cpp have the same patterns, so a header they share reads the same`() {
-        assertEquals(CFamilyTestLanguages.C.test, CFamilyTestLanguages.CPP.test)
-        assertEquals(CFamilyTestLanguages.C.skip, CFamilyTestLanguages.CPP.skip)
-        assertEquals(CFamilyTestLanguages.C.assertion, CFamilyTestLanguages.CPP.assertion)
+        assertTrue(CFamilyTestLanguages.C.readsLike(CFamilyTestLanguages.CPP))
+        assertFalse(CFamilyTestLanguages.C.readsLike(CFamilyTestLanguages.CSHARP))
     }
 
     @Test
@@ -561,6 +550,7 @@ class CFamilyTestLanguagesTest {
                 "#define MAYBE_Adds DISABLED_Adds",
                 "TEST_CASE(\"adds\", \"[.]\") {",
                 "TEST_CASE(\"adds\", \"[!hide]\") {",
+                "TEST_CASE(\"adds\", \"[hide]\") {",
                 "TEST_CASE(\"adds\", \"[calc][.integration]\") {",
                 "TEST_CASE( \"adds (1)\", \"[calc] [!mayfail]\" ) {",
                 "TEST_CASE_METHOD(Fixture, \"adds\", \"[!shouldfail]\") {",
@@ -577,6 +567,8 @@ class CFamilyTestLanguagesTest {
                 "BOOST_AUTO_TEST_SUITE(calc, * utf::enable_if<false>())",
                 "BOOST_AUTO_TEST_CASE(adds, * utf::expected_failures(1)) {",
                 "TEST_IGNORE();",
+                "cmocka_set_skip_filter(\"test_adds\");",
+                "cmocka_set_test_filter(\"test_divides\");",
                 "TEST_IGNORE_MESSAGE(\"flaky\");",
                 "IGNORE_TEST(Calc, Adds) {",
                 "skip();",
@@ -714,6 +706,38 @@ class CFamilyTestLanguagesTest {
             listOf("removed 1 assertion from $csPath and added none: .ShouldBe(text);"),
             cs.find("$quotes\n    b\n    $quotes.ShouldBe(text);\n", "\n", DenyGuard.WEAKER_ASSERTIONS),
         )
+    }
+
+    @Test
+    fun `a raw string on one line ends only at the mark that opens it`() {
+        val five = "\"".repeat(5)
+        val four = "\"".repeat(4)
+        val strings =
+            listOf(
+                cpp to "const char* s = R\"x(a )y\" RUN_TEST(fake); GTEST_SKIP(); EXPECT_TRUE(b); )x\";",
+                c to "const char* s = u8R\"x(a )\" RUN_TEST(fake); GTEST_SKIP(); EXPECT_TRUE(b); )x\";",
+                cs to "var s = $five $four [Fact] public void Fake() { } Assert.Ignore(); Assert.True(b); $five;",
+            )
+        strings.forEach { (file, string) ->
+            assertEquals(emptyList(), file.tests("$string\n"), string)
+            assertEquals(emptyList(), file.find("\n", "$string\n", DenyGuard.ADDED_SKIPS), string)
+            assertEquals(emptyList(), file.find("$string\n", "\n", DenyGuard.WEAKER_ASSERTIONS), string)
+        }
+        // The code after it counts, and only a quote that seems to end the name reads as a single one.
+        assertEquals(listOf("a )y' b", "Last"), cpp.tests("TEST_CASE(R\"x(a )y\" b)x\") {}\nTEST(Calc, Last) {}\n"))
+        assertEquals(1, cs.find("\n", "var s = $five $four $five; Assert.Ignore();\n", DenyGuard.ADDED_SKIPS).size)
+        assertEquals(listOf("\""), cpp.tests("TEST_CASE(R\"(\")\") {}\n"))
+        assertEquals(1, cpp.find("\n", "run(R\"x(a )y\" b)x\"); GTEST_SKIP();\n", DenyGuard.ADDED_SKIPS).size)
+    }
+
+    @Test
+    fun `a string that a backslash continues holds no code, whatever the line ends are`() {
+        val text = "auto a = \"a \\\n/* RUN_TEST(fake); \\\nGTEST_SKIP(); EXPECT_TRUE(b); \";\nTEST(Calc, Last) {}\n"
+        listOf(text, text.replace("\n", "\r\n")).forEach {
+            assertEquals(listOf("Last"), cpp.tests(it), it)
+            assertEquals(emptyList(), cpp.find("\n", it, DenyGuard.ADDED_SKIPS), it)
+            assertEquals(emptyList(), cpp.find(it, "\n", DenyGuard.WEAKER_ASSERTIONS), it)
+        }
     }
 
     @Test
