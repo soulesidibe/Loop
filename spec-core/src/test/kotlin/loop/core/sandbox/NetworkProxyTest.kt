@@ -330,7 +330,7 @@ class NetworkProxyTest {
 
     @Test
     fun `no listener outlives close, however busy the virtual threads are`() {
-        // A virtual thread in accept() keeps the port open after close() until it runs again, so a busy scheduler shows it.
+        // A thread waiting in accept() can keep the port open after close() until it wakes up, which a busy machine delays.
         val proxy = proxy(allow = listOf("registry.example.com"))
         val port = proxy.port
         assertTrue(tunnel(proxy, "registry.example.com:443").startsWith("HTTP/1.1 200"))
@@ -358,6 +358,21 @@ class NetworkProxyTest {
             }
 
         assertEquals(emptyList(), open, "still listening on port $port")
+    }
+
+    @Test
+    fun `closing on an interrupted thread still stops both listeners, and keeps the interrupt`() {
+        val proxy = proxy(allow = listOf("registry.example.com"))
+        val port = proxy.port
+
+        Thread.currentThread().interrupt()
+        proxy.close()
+
+        assertTrue(Thread.interrupted(), "the interrupt is lost")
+        for (address in listOf(loopback, NetworkProxy.IPV6_LOOPBACK)) {
+            val connect = runCatching { clientSocket(address).use { it.connect(InetSocketAddress(address, port), TIMEOUT_MS) } }
+            assertTrue(connect.isFailure, "something still listens on $address:$port")
+        }
     }
 
     @Test
