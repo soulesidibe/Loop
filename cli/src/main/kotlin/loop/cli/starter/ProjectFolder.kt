@@ -125,9 +125,6 @@ internal fun yamlComment(text: String): String = LINE_BREAK_OR_CONTROL.replace(t
 /** [text] as one word of a shell. */
 internal fun shellWord(text: String): String = if (SHELL_WORD.matches(text)) text else "'${text.replace("'", "'\\''")}'"
 
-/** [text] for a shell string in double quotes. */
-internal fun shellEscaped(text: String): String = SHELL_SPECIAL.replace(text) { "\\${it.value}" }
-
 /** The JSON object of a file at the top, or null when there is none. Comments are allowed, as in `deno.jsonc`. */
 internal fun ProjectFolder.json(name: String): JsonObject? =
     runCatching { LENIENT.parseToJsonElement(text(name).orEmpty()) as? JsonObject }.getOrNull()
@@ -148,6 +145,5 @@ private val LENIENT =
 private val LINE_BREAK_OR_CONTROL = Regex("[\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]")
 
 private val SHELL_WORD = Regex("[A-Za-z0-9_./=-]+")
-private val SHELL_SPECIAL = Regex("[\\\\\"$`]")
 
 private val PLAIN_PATH = Regex("~?/[A-Za-z0-9_./~+-]*")

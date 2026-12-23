@@ -412,6 +412,7 @@ The tool comes from the lock file. With no lock file, it is pip:
 - **What the check cannot install:** when the check would leave out test packages, you get the placeholder. A comment gives the reason.
 - **The group or the extra of pytest:** a tool does not always install the group or the extra that has pytest. Then the check names the group or the extra, such as `--with test`.
 - **tox and nox:** a project that names pytest only there gets the placeholder. These tools download their packages in each run, and a check can have no network.
+- **The version of Python:** with pip, the check uses the first `python3` on the `PATH` of `loop run`. Start `loop run` with the same `PATH` as `loop init`, because `loop init` opens the folders of the `python3` that it finds.
 - **The Python itself:** the sandbox does not let uv download one. Install a missing one yourself with `uv python install`.
 - **Hosts:** the sandbox opens `pypi.org:443` and `files.pythonhosted.org:443`.
 
@@ -502,7 +503,7 @@ A `Gemfile` alone does not make a Ruby project, because many mobile apps have on
 
 With a `Gemfile.lock` in git, Bundler installs the locked gems and never changes the file. The file must name the platform of your Mac. If it does not, the check fails with a message that gives a `bundle lock --add-platform` command. Run this command. Then commit the file.
 
-On macOS, the gems and the settings of Bundler are in `~/.bundle-loop`. The open hosts are `rubygems.org:443` and `index.rubygems.org:443`. macOS puts its own Ruby 2.6 first in a check. So the command starts with the folder of the `ruby` that `loop init` found. Run `loop init` with the Ruby of the project first on your `PATH`.
+On macOS, the gems and the settings of Bundler are in `~/.bundle-loop`. The open hosts are `rubygems.org:443` and `index.rubygems.org:443`. The check uses the first `ruby` on the `PATH` of `loop run`. Put the Ruby of the project first, because the Ruby 2.6 of macOS is too old for many gems. Start `loop run` with the same `PATH` as `loop init`, because `loop init` opens the folders of the `ruby` that it finds.
 
 If your Rails tests use PostgreSQL or MySQL, start the server first. Then set `host: 127.0.0.1` in `config/database.yml`, because the sandbox closes the socket of the server.
 
