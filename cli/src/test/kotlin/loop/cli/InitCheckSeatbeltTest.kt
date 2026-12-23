@@ -100,6 +100,7 @@ class InitCheckSeatbeltTest {
             initThenCheck(
                 "python-app",
                 { it.endsWith(UNITTEST) },
+                "requirements.txt" to "# nothing yet\n",
                 "widgets.py" to "TWO = 2\n",
                 "test_widgets.py" to
                     "import sys, unittest, widgets\n\n\nclass WidgetsTest(unittest.TestCase):\n" +
@@ -262,7 +263,10 @@ class InitCheckSeatbeltTest {
     private companion object {
         const val NPM_INSTALL = "npm install --no-package-lock --prefer-offline && npm test"
         const val NPM_CI = "npm ci --prefer-offline && npm test"
-        const val UNITTEST = "python3 -m venv .venv && echo '*' > .venv/.gitignore && .venv/bin/python -m unittest discover"
+        const val UNITTEST =
+            "python3 -m venv .venv && echo '*' > .venv/.gitignore && " +
+                ".venv/bin/pip wheel -r requirements.txt; .venv/bin/pip install --no-index -r requirements.txt && " +
+                ".venv/bin/python -m unittest discover"
         const val SWIFT_TEST = "swift test --disable-sandbox"
         const val TIMEOUT_MS = 240_000L
         const val MAX_SHOWN = 2_000

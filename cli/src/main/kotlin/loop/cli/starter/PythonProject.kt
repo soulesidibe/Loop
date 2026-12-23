@@ -444,7 +444,9 @@ private class PythonFiles(
         val problem =
             when {
                 !namesPytest || listed -> null
-                group != null -> "pytest is in the dependency group $group, which pip installs since 25.1 with --group $group. Set the check command, such as"
+                group != null ->
+                    "pytest is in the dependency group $group, which pip installs since 25.1 with --group $group. " +
+                        "Set the check command, such as"
                 PIPFILE in folder.names || poetryTable() != null || toolGroup() != null ->
                     "There is no lock file to install from. Make one with the tool of the project, commit it, then set the check command, such as"
                 automation != null ->
@@ -475,8 +477,8 @@ private class PythonFiles(
         val PYTEST_LOCKED = Regex("""(?m)^name = "pytest"$|"pytest"\s*:\s*\{""")
         val PYTEST_FILES = setOf("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml")
         val PYTEST_SECTION = Regex("""(?m)^\[pytest]""")
-        val PYTEST_IMPORT = Regex("""(?m)^\s*(?:import|from)\s+pytest\b""")
-        val UNITTEST = Regex("""(?m)^\s*(?:import|from)\s+unittest\b""")
+        val PYTEST_IMPORT = Regex("""(?m)^\s*(?:import\s+(?:[\w.]+\s*,\s*)*|from\s+)pytest\b""")
+        val UNITTEST = Regex("""(?m)^\s*(?:import\s+(?:[\w.]+\s*,\s*)*|from\s+)unittest\b""")
         val TEST = Regex("""test_.+\.py|.+_test\.py""")
 
         /** The files unittest finds. */

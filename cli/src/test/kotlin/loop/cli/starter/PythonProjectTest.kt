@@ -114,6 +114,16 @@ internal class PythonProjectTest : InitCommandFixture() {
     }
 
     @Test
+    fun `a test tool is found among the modules of one import`() {
+        val lines = "class One(unittest.TestCase):\n    pass\n"
+        val uv = arrayOf("uv.lock" to lock, "pyproject.toml" to project1)
+        assertEquals("uv run --locked python -m unittest discover", check(*uv, "test_one.py" to "import os.path, unittest\n$lines"))
+        assertEquals("uv run --locked python -m unittest discover", check(*uv, "test_one.py" to "from unittest import mock\n"))
+        assertEquals("uv run --locked pytest", check(*uv, "test_one.py" to "import os, pytest\n"))
+        assertEquals(null, check(*uv, "test_one.py" to "from widgets import unittest\n"))
+    }
+
+    @Test
     fun `unittest is the test tool when a test file uses it and nothing names pytest`() {
         val uv = arrayOf("uv.lock" to "", "pyproject.toml" to project1)
         assertEquals("uv run --locked python -m unittest discover -s tests", check(*uv, "tests/test_one.py" to unittest))
