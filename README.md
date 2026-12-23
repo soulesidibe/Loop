@@ -391,7 +391,7 @@ On macOS, `loop init` also adds these lines to the `sandbox:` block:
 | `~/.cargo/bin` in `sandbox.read_home`, and `RUSTUP_HOME` with its folder, when you use rustup | `cargo` and the toolchains are in these folders. |
 | `index.crates.io:443` and `static.crates.io:443` in `sandbox.network.allow` | The crates come from these hosts. |
 
-The sandboxed processes cannot install a Rust toolchain. If the project names one that you do not have, `loop init` tells you to install it. If a crate comes from a git host such as `github.com`, `loop init` tells you, and writes a comment in the `sandbox:` block. A `path` outside the repository gives the placeholder, as for Go.
+The sandboxed processes cannot install a Rust toolchain. If the project names one that you do not have, `loop init` tells you to install it. If a crate comes from a git host such as `github.com`, `loop init` tells you, and writes a comment in the `sandbox:` block. The check then starts with `HOME=$TMPDIR`, because cargo stops when it cannot read your `~/.gitconfig`. A `path` outside the repository gives the placeholder, as for Go.
 
 #### Swift packages
 

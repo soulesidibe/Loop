@@ -18,9 +18,11 @@ internal object RustProject : ProjectType {
         val lock = folder.text(LOCK)
         val outside = OUTSIDE_PATH.containsMatchIn(manifest)
         val nextest = folder.path.resolve(NEXTEST_CONFIG).exists()
-        val command = command(manifest, locked = lock != null, nextest = nextest && folder.tool("cargo-nextest") != null)
         val rustup = rustupHome(folder)
         val closed = gitHosts(lock, manifest)
+        // With a crate from git, cargo reads ~/.gitconfig and stops when the sandbox closes it, even for a crate it has.
+        val cargo = if (closed.isNotEmpty() && folder.sandboxed) "HOME=\$TMPDIR cargo" else "cargo"
+        val command = command(cargo, manifest, locked = lock != null, nextest = nextest && folder.tool("cargo-nextest") != null)
         return StarterCheck(
             command.takeIf { !outside },
             comment =
@@ -45,7 +47,7 @@ internal object RustProject : ProjectType {
                 } else {
                     emptyList()
                 },
-            runsTool = StarterCheck.startsWith("cargo"),
+            runsTool = { "cargo" in it.split(' ') },
         )
     }
 
@@ -55,6 +57,7 @@ internal object RustProject : ProjectType {
      * gets the crates of every platform, which that first try needs.
      */
     private fun command(
+        cargo: String,
         manifest: String,
         locked: Boolean,
         nextest: Boolean,
@@ -64,11 +67,11 @@ internal object RustProject : ProjectType {
             WORKSPACE.containsMatchIn(manifest) && PACKAGE.containsMatchIn(manifest) && !DEFAULT_MEMBERS.containsMatchIn(manifest)
         val test =
             listOfNotNull(
-                if (nextest) "cargo nextest run" else "cargo test",
+                if (nextest) "$cargo nextest run" else "$cargo test",
                 "--workspace".takeIf { everyMember },
                 "--locked".takeIf { locked },
             ).joinToString(" ")
-        return if (locked) test else "{ cargo generate-lockfile --offline || cargo fetch; } && $test"
+        return if (locked) test else "{ $cargo generate-lockfile --offline || $cargo fetch; } && $test"
     }
 
     private fun sandbox(

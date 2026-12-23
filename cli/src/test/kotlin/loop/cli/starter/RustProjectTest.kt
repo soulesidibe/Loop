@@ -143,10 +143,16 @@ internal class RustProjectTest : InitCommandFixture() {
             assertContains(sandboxBlock(), "  # - github.com:443\n")
             assertFalse("      - github.com:443\n" in written(), "github.com stays closed")
             assertContains(result.stdout, "come from github.com, which the sandbox blocks")
+            // Cargo's git stops on the ~/.gitconfig the sandbox closes, even for a crate it has.
+            assertContains(written(), "HOME=\$TMPDIR cargo test")
+            assertFalse(Regex("(?<!TMPDIR )cargo (test|fetch|generate)").containsMatchIn(written().substringAfter("run: ").lines().first()))
             assertLoads(MAC)
         }
+        val linux = init("--force", "--yes", osName = LINUX)
+        assertFalse("github.com" in linux.stdout || "TMPDIR" in written(), "nothing closes the home folder there")
         cargo()
         assertFalse("github.com" in init("--force", "--yes").stdout)
+        assertFalse("TMPDIR" in written())
     }
 
     @Test
@@ -185,6 +191,7 @@ internal class RustProjectTest : InitCommandFixture() {
         val returned = answered("Cargo.toml", "\n\n")
         val check = "{ cargo generate-lockfile --offline || cargo fetch; } && cargo test"
 
+        assertEquals(returned, answered("Cargo.toml", "\n$check\n"))
         assertEquals(returned.replace(check, "cargo test --all-features"), answered("Cargo.toml", "\ncargo test --all-features\n"))
         assertFalse("CARGO_HOME" in answered("Cargo.toml", "\nmake test\n"))
     }
