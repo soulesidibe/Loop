@@ -189,7 +189,7 @@ object DenyGuards {
     }
 
     /** One language, its patterns compiled, and how it drops comments before matching. */
-    private class Reader(
+    internal class Reader(
         val language: TestLanguage,
         private val clock: Deadline,
     ) {
@@ -279,7 +279,7 @@ object DenyGuards {
     }
 
     /** The end of a pass's [budget]; [watch] makes a regular expression stop there, in the middle of a match. */
-    private class Deadline(
+    internal class Deadline(
         private val budget: Duration,
         start: Long,
     ) {
