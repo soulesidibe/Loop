@@ -624,7 +624,7 @@ data class TestLanguage(
                         """(?:@[\w.:]++$ARGS\s*+|(?:public|internal|private|protected|override|open|final|suspend)\s++)*+""" +
                         """fun\s+(`[^`\n]+`|\w+)""",
                 skip = """@(?:[\w.]+\.)?(?:Disabled\w*|Ignore)\b""",
-                assertion = """\b(?:assert\w*|fail|(?:co)?verify\w*)\s*+(?:<(?:[^<>\n]++|<[^<>\n]*+>)*+>\s*+)?+[({]|\bshould[A-Z]\w*+""",
+                assertion = """\b(?:assert\w*|fail|(?:coV|v)erify\w*)\s*+(?:<(?:[^<>\n]++|<[^<>\n]*+>)*+>\s*+)?+[({]|\bshould[A-Z]\w*+""",
                 lineComments = listOf(LineComment("//")),
                 blockComment = "/*" to "*/",
             )
