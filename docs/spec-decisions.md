@@ -4626,7 +4626,7 @@ The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt`, in the `star
 
 **For all of them:**
 
-- **A cache of its own for each tool.** The sandboxed processes never write in the cache that you use, so an agent cannot change the packages of your other projects. A check after an attempt has no network. It uses the packages that the attempt put in this cache.
+- **A cache of its own for each tool.** The sandboxed processes never write in the cache that you use. So an agent cannot change the packages of your other projects. A check after an attempt has no network. It uses the packages that the attempt put in this cache.
 - **`github.com` stays closed**, as for [Swift packages](#the-base-branch-and-the-default-checks-of-loop-init-fix). `loop init` finds dependencies from GitHub in CMake's `FetchContent`, in a `Gemfile` and in a `pubspec.yaml`. It then writes the setting in a comment and names it in its last lines.
 - **A placeholder when a test run proves nothing.** `dotnet test` passes on a solution with no test project. `loop init` also writes the placeholder when it finds several solutions, vcpkg or Conan, a Dart workspace, or generated code that is not in git. The comment gives an example command.
 - **No type for Meson, Make and Autotools.** They keep the placeholder.
@@ -4635,6 +4635,8 @@ The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt`, in the `star
 
 - **`-m:1` on macOS.** MSBuild talks to its other processes through sockets at `/tmp/MSBuild<pid>`. The sandbox denies them, and the build stops for minutes. With one process, there are no sockets. `UseSharedCompilation: "false"` does the same for the compiler server.
 - **`DOTNET_SYSTEM_NET_DISABLEIPV6: "1"`.** .NET writes the address of the proxy of Loop as `::ffff:127.0.0.1`. Seatbelt does not accept this form as the local machine, so the restore finds no network.
+- **Microsoft.Testing.Platform gets the placeholder on macOS.** In this mode, `dotnet test` makes a socket in `/tmp`, and no setting moves it. `dotnet run` runs one test project without this socket, so the comment gives this command. It is not the check, because it does not run a test project that an agent adds.
+- **The certificates.** .NET reads them through the keychain service of macOS. An agent can use this service, but a check cannot. So the packages come in the attempt, and the check finds them in the cache.
 
 **CMake:**
 
@@ -4645,7 +4647,7 @@ The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt`, in the `star
 
 - **A `Gemfile` alone is not a Ruby project.** Xcode and Android projects often have one for their release tool. These types also come first in the list.
 - **The `PATH` in the check.** Loop runs a check in a login shell. On macOS, `/etc/profile` then puts `/usr/bin` first, and the check runs the Ruby 2.6 of macOS. So the command puts the folder of the `ruby` that `loop init` found in front.
-- **The frozen lock file.** `BUNDLE_FROZEN=true` stops Bundler when `Gemfile.lock` does not agree with the `Gemfile`. Without it, Bundler changes the file, and the result has a change that nobody asked for.
+- **The frozen lock file.** `BUNDLE_FROZEN=true` stops Bundler when `Gemfile.lock` does not agree with the `Gemfile`. Without it, Bundler changes the file, and the result has a change that nobody asked for. The check also fails when the lock file does not name the platform of the Mac.
 
 **Dart and Flutter:**
 

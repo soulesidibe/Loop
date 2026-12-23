@@ -36,7 +36,7 @@ internal class DotNetProjectTest : InitCommandFixture() {
     }
 
     @Test
-    fun `a solution is tested with one MSBuild process, since the sandbox closes the pipes between several`() {
+    fun `a solution is tested with one MSBuild process, since the sandbox closes the sockets between several`() {
         gitRepository()
         tests()
         listOf("Widgets.slnx", "Widgets.sln").forEach { name ->
@@ -75,6 +75,29 @@ internal class DotNetProjectTest : InitCommandFixture() {
         file("test/Widgets.Tests/packages.lock.json", "{}\n")
 
         assertEquals("dotnet restore --locked-mode -m:1 && dotnet test --no-restore -m:1", check())
+        assertEquals("dotnet restore --locked-mode && dotnet test --no-restore", check(LINUX))
+    }
+
+    @Test
+    fun `with Microsoft Testing Platform the check is a placeholder under the sandbox, which closes the socket of dotnet test`() {
+        gitRepository()
+        solution()
+        tests()
+        file("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""")
+        val run = "dotnet run --no-build --project test/Widgets.Tests/Widgets.Tests.csproj"
+        assertContains(PLACEHOLDER, check())
+        assertContains(written(), "# With Microsoft.Testing.Platform, dotnet test needs a socket in /tmp")
+        assertContains(written(), "# dotnet build -m:1 && $run\n")
+        assertContains(sandboxBlock(), "NUGET_PACKAGES")
+        assertEquals("dotnet test", check(LINUX))
+
+        file("Tool.csproj", "<Project />")
+        assertEquals("dotnet test --solution Widgets.slnx", check(LINUX))
+
+        project.resolve("Tool.csproj").deleteExisting()
+        file("test/Widgets.Tests/packages.lock.json", "{}\n")
+        assertContains(PLACEHOLDER, check())
+        assertContains(written(), "# dotnet restore --locked-mode -m:1 && dotnet build --no-restore -m:1 && $run\n")
         assertEquals("dotnet restore --locked-mode && dotnet test --no-restore", check(LINUX))
     }
 
