@@ -144,7 +144,9 @@ class MergeRiskTest {
         val extensions = (TestLanguage.BUILT_IN + NamedTestLanguages.ALL).flatMap { it.files }.map { it.substringAfterLast('.') }.toSet()
 
         assertEquals(emptySet(), extensions.filter { it != "*" && '/' !in it }.toSet() - MergeRisk.SOURCE_EXTENSIONS)
-        assertEquals(2, facts(DiffEntry("src/app.mjs", 3, 1)).floors.getValue(VERIFICATION).points)
+        listOf("mjs", "cxx", "hh", "hxx").forEach {
+            assertEquals(2, facts(DiffEntry("src/app.$it", 3, 1)).floors.getValue(VERIFICATION).points, it)
+        }
     }
 
     @Test

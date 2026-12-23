@@ -1,5 +1,6 @@
 package loop.core.verify
 
+import loop.core.workflow.CFamilyTestLanguages
 import loop.core.workflow.DenyGuard
 import loop.core.workflow.NamedTestLanguages
 import loop.core.workflow.TestLanguage
@@ -7,11 +8,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.measureTime
 
-/** The languages a workflow names in `guards.languages`: Java, JavaScript with TypeScript, Python, Go, Rust and PHP. No git. */
+/**
+ * The languages a workflow names in `guards.languages`: Java, JavaScript with TypeScript, Python, Go, Rust and PHP. The
+ * others are in [CFamilyTestLanguagesTest] and [RubyDartSpecTestLanguagesTest]. No git.
+ */
 class NamedTestLanguagesTest {
     // java
 
@@ -568,7 +569,8 @@ class NamedTestLanguagesTest {
 
     @Test
     fun `every other language counts the files it reads as tests`() {
-        (TestLanguage.BUILT_IN + NamedTestLanguages.ALL - NamedTestLanguages.RUST).forEach { assertEquals(it.files, it.testFiles, it.name) }
+        val split = setOf(NamedTestLanguages.RUST, CFamilyTestLanguages.C, CFamilyTestLanguages.CPP)
+        (TestLanguage.BUILT_IN + NamedTestLanguages.ALL - split).forEach { assertEquals(it.files, it.testFiles, it.name) }
     }
 
     @Test
@@ -894,15 +896,6 @@ class NamedTestLanguagesTest {
                 "public ".repeat(4_000) + "function testA(",
                 "})" + "->a()".repeat(800) + "->skip()",
             )
-        val took =
-            measureTime {
-                NamedTestLanguages.ALL.forEach { language ->
-                    listOfNotNull(language.test, language.skip, language.assertion).forEach { pattern ->
-                        val regex = Regex(pattern, RegexOption.MULTILINE)
-                        inputs.forEach { input -> regex.findAll(input).count() }
-                    }
-                }
-            }
-        assertTrue(took < 5.seconds, "took $took")
+        NamedTestLanguages.ALL.forEach { assertReadsQuickly(it, inputs) }
     }
 }
