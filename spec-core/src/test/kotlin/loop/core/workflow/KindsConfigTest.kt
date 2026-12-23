@@ -500,6 +500,28 @@ class KindsConfigTest {
     }
 
     @Test
+    fun `kotest and quick take the place of kotlin and swift, whose tests they read too, and only when named`() {
+        fun languages(list: String) =
+            kinds(
+                "kinds:\n  code:\n    verify:\n      checks:\n        - { type: diff_policy }\n" +
+                    "      guards:\n        deny: [added_skips]\n        languages: $list\n",
+            )!!.code.guards!!.languages
+
+        val kotest = RubyDartSpecTestLanguages.KOTEST
+        val quick = RubyDartSpecTestLanguages.QUICK
+        assertEquals(listOf(kotest, TestLanguage.SWIFT), languages("[kotest]"))
+        assertEquals(listOf(kotest, quick, RubyDartSpecTestLanguages.RUBY), languages("[ruby, Quick, kotest]"))
+        assertEquals(listOf(kotest, TestLanguage.SWIFT), languages("[kotlin, kotest]"))
+        assertEquals(TestLanguage.BUILT_IN + RubyDartSpecTestLanguages.DART, languages("[dart]"))
+        // The user's own kotlin reads its files first, and kotest the others.
+        val own = TestLanguage(name = "kotlin", files = listOf("checks/**/*.kt"), test = "check")
+        assertEquals(
+            listOf(own, TestLanguage.SWIFT, kotest),
+            languages("[kotest, { name: kotlin, files: [\"checks/**/*.kt\"], test: check }]"),
+        )
+    }
+
+    @Test
     fun `deny guard and language shapes that cannot run as meant are config errors (m2-13)`() {
         fun guards(body: String) =
             error("kinds:\n  code:\n    verify:\n      checks:\n        - { type: diff_policy }\n      guards: $body")
@@ -517,6 +539,7 @@ class KindsConfigTest {
         assertEquals("$languages[0] must be a name or a map", guards("{ deny: [added_skips], languages: [[python]] }"))
         assertEquals(
             "$languages[0] \"cobol\" is not a language Loop knows, use one of kotlin, swift, java, javascript, python, go, rust, php, " +
+                "ruby, dart, kotest, quick, " +
                 "where javascript reads TypeScript too, or describe it in a map",
             guards("{ deny: [added_skips], languages: [cobol] }"),
         )

@@ -244,5 +244,5 @@ object NamedTestLanguages {
         )
 
     /** The languages read only when a workflow names them. */
-    val ALL: List<TestLanguage> = listOf(JAVA, JAVASCRIPT, PYTHON, GO, RUST, PHP)
+    val ALL: List<TestLanguage> = listOf(JAVA, JAVASCRIPT, PYTHON, GO, RUST, PHP) + RubyDartSpecTestLanguages.ALL
 }

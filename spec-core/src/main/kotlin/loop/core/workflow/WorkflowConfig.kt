@@ -584,6 +584,9 @@ data class LineComment(
  *
  * [testFiles] are the globs of the files that hold nothing but tests, whose lines `diff_size` and the merge risk facts
  * leave out. They are [files], unless the language keeps tests inside its source files, which must still count.
+ *
+ * [replaces] names the built in language whose tests this one reads too. The first language whose globs match a file
+ * reads it alone, so when a workflow names this one, it takes the place of the built in one.
  */
 data class TestLanguage(
     val name: String,
@@ -594,6 +597,7 @@ data class TestLanguage(
     val lineComments: List<LineComment> = emptyList(),
     val blockComment: Pair<String, String>? = null,
     val testFiles: List<String> = files,
+    val replaces: String? = null,
 ) {
     companion object {
         /**
