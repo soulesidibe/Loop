@@ -4671,6 +4671,45 @@ The tests are in the `starter` folder, one file for each project type. `InitChec
 
 Tests: `spec-core/src/test/kotlin/loop/core/sandbox/MavenEnvTest.kt`, and `MavenProjectTest.kt`, `GoProjectTest.kt` and `RustProjectTest.kt` in `cli/src/test/kotlin/loop/cli/starter/`.
 
+### .NET, CMake, Ruby, Dart and Flutter in `loop init` (extension)
+
+`loop init` gives these projects a check command and a sandbox setup. Before, they got the placeholder. Existing workflows do not change. The [README](../README.md#net-projects) has the commands. This section has the reasons.
+
+**For all of them:**
+
+- **A cache of its own for each tool.** The sandboxed processes never write in the cache that you use. So an agent cannot change the packages of your other projects. A check after an attempt has no network. It uses the packages that the attempt put in this cache.
+- **`github.com` stays closed**, as for [Swift packages](#the-base-branch-and-the-default-checks-of-loop-init-fix). `loop init` finds dependencies from GitHub in CMake's `FetchContent`, in a `Gemfile` and in a `pubspec.yaml`. It then writes the setting in a comment and names it in its last lines.
+- **A placeholder when a test run proves nothing.** `dotnet test` passes on a solution with no test project. `loop init` also writes the placeholder when it finds several solutions, vcpkg or Conan, a Dart workspace, or generated code that is not in git. The comment gives an example command.
+- **No type for Meson, Make and Autotools.** They keep the placeholder.
+
+**.NET:**
+
+- **`-m:1` on macOS.** MSBuild talks to its other processes through sockets at `/tmp/MSBuild<pid>`. The sandbox denies them, and the build stops for minutes. With one process, there are no sockets. `UseSharedCompilation: "false"` does the same for the compiler server.
+- **`DOTNET_SYSTEM_NET_DISABLEIPV6: "1"`.** .NET writes the address of the proxy of Loop as `::ffff:127.0.0.1`. Seatbelt does not accept this form as the local machine, so the restore finds no network.
+- **Microsoft.Testing.Platform gets the placeholder on macOS.** In this mode, `dotnet test` makes a socket in `/tmp`, and no setting moves it. `dotnet run` runs one test project without this socket, so the comment gives this command. It is not the check, because it does not run a test project that an agent adds.
+- **The certificates.** .NET reads them through the keychain service of macOS. An agent can use this service, but a check cannot. So the packages come in the attempt, and the check finds them in the cache.
+
+**CMake:**
+
+- **Git must ignore the build folder.** Loop refuses a result that leaves files that git does not track. When `.gitignore` does not name `build`, the check uses `build-loop` and writes a `.gitignore` in it.
+- **`--no-tests=error`.** Without it, `ctest` passes when it finds no test.
+
+**Ruby:**
+
+- **A `Gemfile` alone is not a Ruby project.** Xcode and Android projects often have one for their release tool. These types also come first in the list.
+- **The `PATH` in the check.** Loop runs a check in a login shell. On macOS, `/etc/profile` then puts `/usr/bin` first, and the check runs the Ruby 2.6 of macOS. So the command puts the folder of the `ruby` that `loop init` found in front. This part is older than [the fix of the `PATH`](#the-path-of-a-sandboxed-check-fix), which now keeps the order for every tool.
+- **The frozen lock file.** `BUNDLE_FROZEN=true` stops Bundler when `Gemfile.lock` does not agree with the `Gemfile`. Without it, Bundler changes the file, and the result has a change that nobody asked for. The check also fails when the lock file does not name the platform of the Mac.
+
+**Dart and Flutter:**
+
+- **The pub cache is the home folder of the check.** Dart writes in `~/.dart-tool` and Flutter in `~/.config`. Both stop when they cannot. No variable moves these folders for both tools, so the command sets `HOME`.
+- **No folder of the Flutter SDK is open for writing.** The stamps in `bin/cache` name what Flutter downloads next, and `engine.realm` names the bucket. An agent that writes them chooses what your own `flutter` downloads, with no sandbox. `read_only` on these files does not help, because `bin/flutter` stops when it cannot write them.
+- **The check starts the program behind `bin/flutter`.** Only the script writes these files. `FLUTTER_ALREADY_LOCKED` stops the lock file of the program itself. Flutter sets this variable for each `flutter` that it starts. The paths are internal to the SDK. When a new Flutter moves them, the check fails and does not pass by accident.
+- **No copy of the SDK.** A copy for Loop also protects your SDK. But you must make it, and make it again after each update of Flutter.
+- **`~/.pub-cache/hosted` is open for reading.** Flutter looks for the packages of its own tool there at each start. When it finds none, it tries to repair its SDK. An old version of pub kept its sign-in in `~/.pub-cache`. So the sandbox opens only the folder `hosted`.
+
+The tests are in the `starter` folder of `cli/src/test/kotlin/loop/cli/`, with one file for each project type. These tests start none of the tools. We ran the real tools under `sandbox-exec` once, on an Intel Mac with macOS 26. Each project ran with the network of an attempt, and then in a new copy with no network.
+
 ### The PATH of a sandboxed check (fix)
 
 A check starts in a login shell (`sh -lc`). On macOS, `/etc/profile` then runs `path_helper`, which puts `/usr/local/bin`, `/usr/bin` and `/bin` before all other folders. The sandbox closes `~/.profile`, so nothing put the order back. The check ran the `ruby`, `python3` or `git` of macOS, although the user has another one first on the `PATH`. On a Mac with Apple silicon, the tools in `/opt/homebrew/bin` also came last.

@@ -1,0 +1,131 @@
+package loop.cli.starter
+
+import kotlin.io.path.name
+
+/**
+ * A .NET project: a solution or a project file at the top. MSBuild talks to its other processes through sockets in `/tmp`,
+ * which the sandbox closes, so on macOS the check keeps it to one. `dotnet test` passes when no project has tests, so then
+ * the check is a placeholder.
+ */
+internal object DotNetProject : ProjectType {
+    override fun check(folder: ProjectFolder): StarterCheck? {
+        val solutions =
+            folder.names
+                .filter { it.endsWith(".slnx") || it.endsWith(".sln") }
+                // A solution can hold C and C++ projects alone.
+                .filter { PROJECT_FILE.containsMatchIn(folder.path.resolve(it).projectText()) }
+                .sorted()
+        val projects = folder.names.filter(::isProject).sorted()
+        val builds = solutions + projects
+        if (builds.isEmpty()) return null
+
+        val target = solutions.ifEmpty { projects }.first()
+        val clear = solutions.size == 1 || builds.size == 1
+        val tests =
+            folder
+                .filesNamed { isProject(it) || it.endsWith(".props") || it.endsWith(".targets") }
+                .filter { TESTS.containsMatchIn(XML_COMMENT.replace(it.projectText(), "")) }
+        val platform = folder.text("global.json")?.let(TESTING_PLATFORM::containsMatchIn) == true
+        val test = tests.filter { isProject(it.name) }.minOrNull()?.let { "${folder.path.relativize(it)}" }
+        val command = command(folder, target.takeIf { builds.size > 1 }, platform, test)
+        return StarterCheck(
+            command.takeIf { clear && tests.isNotEmpty() && !(platform && folder.sandboxed) },
+            comment =
+                when {
+                    !clear ->
+                        listOf(
+                            "The top folder has several build files: ${builds.joinToString()}.",
+                            "Set the check command, such as",
+                            command,
+                        )
+                    tests.isEmpty() ->
+                        listOf(
+                            "No project here has tests, and dotnet test passes with none. Add a test project, then set the check command:",
+                            command,
+                        )
+                    platform && folder.sandboxed ->
+                        listOf(
+                            "With Microsoft.Testing.Platform, dotnet test needs a socket in /tmp, which the sandbox closes. Run each test",
+                            "project instead, and add the new ones here. Set the check command, such as",
+                            command,
+                        )
+                    else -> emptyList()
+                },
+            sandbox = sandbox(folder),
+            runsTool = StarterCheck.startsWith("dotnet"),
+        )
+    }
+
+    private fun command(
+        folder: ProjectFolder,
+        target: String?,
+        platform: Boolean,
+        test: String?,
+    ): String {
+        val named = target?.let { " ${shellWord(it)}" }.orEmpty()
+        val one = if (folder.sandboxed) " -m:1" else ""
+        val locked = folder.filesNamed { it == "packages.lock.json" }.isNotEmpty()
+        val restore = "dotnet restore$named --locked-mode$one".takeIf { locked }
+        val noRestore = if (locked) " --no-restore" else ""
+        val tested =
+            when {
+                platform && folder.sandboxed ->
+                    "dotnet build$named$noRestore$one && dotnet run --no-build --project ${test?.let(::shellWord) ?: "<test project>"}"
+                platform && target != null -> "dotnet test ${if (isProject(target)) "--project" else "--solution"}$named$noRestore"
+                else -> "dotnet test$named$noRestore$one"
+            }
+        return listOfNotNull(restore, tested).joinToString(" && ")
+    }
+
+    private fun sandbox(folder: ProjectFolder): SandboxSetup {
+        val dotnet =
+            folder
+                .tool("dotnet")
+                ?.let(folder.host::toolFolders)
+                .orEmpty()
+                .distinct()
+        return SandboxSetup(
+            comment =
+                listOf(
+                    "The sandboxed processes get folders of their own for the packages and the settings of dotnet: the sandbox closes",
+                    "~/.nuget, which can hold passwords of package feeds.",
+                ),
+            env =
+                listOf(
+                    SandboxVariable("NUGET_PACKAGES", "~/.nuget-loop/packages"),
+                    SandboxVariable("DOTNET_CLI_HOME", "~/.dotnet-loop"),
+                    SandboxVariable("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+                    SandboxVariable("DOTNET_GENERATE_ASPNET_CERTIFICATE", "false", "The first run would make one in your keychain."),
+                    SandboxVariable(
+                        "DOTNET_SYSTEM_NET_DISABLEIPV6",
+                        "1",
+                        "With IPv6 on, dotnet names 127.0.0.1 in a form the sandbox does not know, and reaches neither the proxy nor its tests.",
+                    ),
+                    SandboxVariable("UseSharedCompilation", "false", "No compiler server stays after a build."),
+                ),
+            writable = listOf("~/.nuget-loop", "~/.dotnet-loop"),
+            readHome = dotnet.map(::yamlValue),
+            readHomeNames = listOf(".NET").filter { dotnet.isNotEmpty() },
+            hosts = listOf(SandboxHost("api.nuget.org:443")),
+        )
+    }
+
+    private fun isProject(name: String): Boolean = PROJECT_NAME.matches(name)
+
+    /** A project file, but not what an editor keeps beside it, as `Widgets.csproj.user`. */
+    private val PROJECT_NAME = Regex(""".+\.(?:cs|fs|vb)proj""")
+
+    /** A project file that a solution names. */
+    private val PROJECT_FILE = Regex("""\.(?:cs|fs|vb)proj\b""")
+
+    /** What a test project names: the SDK of the tests, or a framework that brings its own. */
+    private val TESTS =
+        Regex(
+            """["']Microsoft\.NET\.Test\.Sdk["']|<IsTestProject>\s*true|["']MSTest\.Sdk\b|["']xunit\.v3\b|["']TUnit["']""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    /** The test runner of `global.json`. */
+    private val TESTING_PLATFORM = Regex(""""runner"\s*:\s*"Microsoft\.Testing\.Platform"""")
+    private val XML_COMMENT = Regex("""<!--[\s\S]*?-->""")
+}

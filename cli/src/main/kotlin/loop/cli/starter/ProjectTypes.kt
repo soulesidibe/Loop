@@ -12,8 +12,12 @@ internal val PROJECT_TYPES: List<ProjectType> =
         RustProject,
         PythonProject,
         PhpProject,
+        DotNetProject,
         SwiftProject,
         XcodeProject,
+        RubyProject,
+        DartProject,
+        CMakeProject,
     )
 
 /**
