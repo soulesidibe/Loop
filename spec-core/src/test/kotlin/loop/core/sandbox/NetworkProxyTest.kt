@@ -15,6 +15,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
@@ -325,6 +326,62 @@ class NetworkProxyTest {
             val connect = runCatching { clientSocket(address).use { it.connect(InetSocketAddress(address, port), TIMEOUT_MS) } }
             assertTrue(connect.isFailure, "something still listens on $address:$port")
         }
+    }
+
+    @Test
+    fun `no listener outlives close, however busy the virtual threads are`() {
+        // A virtual thread in accept() keeps the port open after close() until it runs again, so a busy scheduler shows it.
+        val proxy = proxy(allow = listOf("registry.example.com"))
+        val port = proxy.port
+        assertTrue(tunnel(proxy, "registry.example.com:443").startsWith("HTTP/1.1 200"))
+        val carriers = Runtime.getRuntime().availableProcessors()
+        val busy = CountDownLatch(carriers)
+        val done = AtomicBoolean()
+        val spinners =
+            List(carriers) {
+                Thread.ofVirtual().start {
+                    busy.countDown()
+                    while (!done.get()) Thread.onSpinWait()
+                }
+            }
+
+        val open =
+            try {
+                assertTrue(busy.await(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS), "the virtual threads did not start")
+                proxy.close()
+                listOf(loopback, NetworkProxy.IPV6_LOOPBACK).filter { address ->
+                    runCatching { clientSocket(address).use { it.connect(InetSocketAddress(address, port), TIMEOUT_MS) } }.isSuccess
+                }
+            } finally {
+                done.set(true)
+                spinners.forEach { it.join() }
+            }
+
+        assertEquals(emptyList(), open, "still listening on port $port")
+    }
+
+    @Test
+    fun `a connection accepted while the proxy closes is not served`() {
+        lateinit var proxy: NetworkProxy
+        proxy =
+            NetworkProxy(
+                allow = listOf(HostPattern.parse("registry.example.com")!!),
+                secret = SECRET,
+                record = { _, _ -> },
+                upstream = fake,
+                // Read first thing once a connection is accepted, before the proxy holds it.
+                nanoTime = {
+                    proxy.close()
+                    now
+                },
+            ).also { proxies += it }
+        proxy.start()
+
+        val answer = runCatching { tunnel(proxy, "registry.example.com:443") }.getOrDefault("")
+
+        assertEquals("", answer)
+        assertEquals(emptyList(), connected.toList())
+        assertTrue(proxy.ranThroughout())
     }
 
     @Test

@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -257,7 +258,8 @@ class NetworkProxy(
         if (closed) close()
         started = true
         for (listener in listeners) {
-            Thread.ofVirtual().name("loop-network-proxy-$port").start { accept(listener) }
+            // Not a virtual thread: the JDK keeps the port of one waiting in accept() open after close(), until it runs again.
+            thread(isDaemon = true, name = "loop-network-proxy-$port") { accept(listener) }
         }
         return this
     }
@@ -381,6 +383,8 @@ class NetworkProxy(
             return
         }
         connections += socket
+        // Accepted as the proxy closed: [close] may have gone through the connections before this one was among them.
+        if (closed) runCatching { socket.close() }
         try {
             spawn {
                 try {
