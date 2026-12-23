@@ -5,69 +5,16 @@ import loop.core.workflow.RubyDartSpecTestLanguages
 import loop.core.workflow.TestLanguage
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTime
 
 /** Ruby and Dart, and the Kotest and Quick specs, which a workflow names in `guards.languages`. No git. */
 class RubyDartSpecTestLanguagesTest {
-    /** The guards on one test file at [path], read with [language], in place of the built in one it replaces. */
-    private class Guarded(
-        private val language: TestLanguage,
-        private val path: String,
-    ) {
-        private val languages = TestLanguage.BUILT_IN.filter { it.name != language.replaces } + language
-
-        fun find(
-            old: String?,
-            new: String?,
-            vararg deny: DenyGuard,
-        ): List<String> {
-            val file = TestFile(path.takeIf { old != null }, old, path.takeIf { new != null }, new)
-            return DenyGuards.find(deny.toList(), languages, listOf(file)).map { it.message }
-        }
-
-        /** The names of the tests [text] holds, read from the finding of the deleted file. */
-        fun tests(text: String): List<String> {
-            val finding = find(text, null, DenyGuard.DELETED_TESTS).singleOrNull() ?: return emptyList()
-            return finding
-                .substringAfter("tests: ", finding.substringAfter("test: "))
-                .removeSuffix(")")
-                .split(", ")
-        }
-
-        fun assertSkips(vararg lines: String) =
-            lines.forEach { line ->
-                assertEquals(listOf("added a skip to $path: $line"), find("\n", "$line\n", DenyGuard.ADDED_SKIPS).distinct(), line)
-            }
-
-        fun assertNoSkips(vararg lines: String) =
-            lines.forEach { line -> assertEquals(emptyList(), find("\n", "$line\n", DenyGuard.ADDED_SKIPS), line) }
-
-        fun assertAssertions(vararg lines: String) =
-            lines.forEach { line ->
-                assertTrue(find("$line\n", "\n", DenyGuard.WEAKER_ASSERTIONS).singleOrNull().orEmpty().endsWith(line), line)
-            }
-
-        fun assertNoAssertions(vararg lines: String) =
-            lines.forEach { line -> assertEquals(emptyList(), find("$line\n", "\n", DenyGuard.WEAKER_ASSERTIONS), line) }
-
-        fun assertFiles(
-            tests: List<String>,
-            others: List<String>,
-        ) {
-            val globs = ProtectedPaths(language.files)
-            tests.forEach { assertNotNull(globs.match(it), "$it is a test file") }
-            others.forEach { assertNull(globs.match(it), "$it is not a test file") }
-        }
-    }
-
     // ruby
 
     private val rbPath = "spec/calc_spec.rb"
-    private val ruby = Guarded(RubyDartSpecTestLanguages.RUBY, rbPath)
+    private val ruby = GuardedTestFile(RubyDartSpecTestLanguages.RUBY, rbPath)
 
     @Test
     fun `ruby reads the test files of RSpec, Minitest and Rails, not the source that has test in its name`() {
@@ -230,6 +177,7 @@ class RubyDartSpecTestLanguagesTest {
             "fdescribe '#add' do",
             "RSpec.fdescribe Calc do",
             "fcontext(\"when it is off\") do",
+            "fit(",
             "focus",
             "focus def test_adds",
             "it 'adds', skip: true do",
@@ -311,7 +259,7 @@ class RubyDartSpecTestLanguagesTest {
     // dart
 
     private val dartPath = "test/calc_test.dart"
-    private val dart = Guarded(RubyDartSpecTestLanguages.DART, dartPath)
+    private val dart = GuardedTestFile(RubyDartSpecTestLanguages.DART, dartPath)
 
     @Test
     fun `dart reads the test files of Dart and Flutter`() {
@@ -331,6 +279,7 @@ class RubyDartSpecTestLanguagesTest {
     @Test
     fun `dart finds the tests of package test, Flutter, bloc_test and the like`() {
         val q = "'''"
+        val d = "\"\"\""
         val text =
             """
             |void main() {
@@ -343,6 +292,9 @@ class RubyDartSpecTestLanguagesTest {
             |  );
             |  test('row ${'$'}{row['a']}', () {});
             |  test(${q}it's long$q, () {});
+            |  test(r${q}raw \d$q, () {});
+            |  test(r${d}raw "too" $d, () {});
+            |  testResponsive(r${q}raw helper$q, () {});
             |  test(row.name, () {});
             |  testWidgets('shows a button', (tester) async {});
             |  testGoldens('looks right', (tester) async {});
@@ -375,6 +327,9 @@ class RubyDartSpecTestLanguagesTest {
                 "wraps",
                 "row ${'$'}{row['a']}",
                 "it's long",
+                "raw \\d",
+                "raw \"too\" ",
+                "raw helper",
                 "row.name",
                 "shows a button",
                 "looks right",
@@ -427,6 +382,10 @@ class RubyDartSpecTestLanguagesTest {
             "rows.skip(2);",
             "test('has no skip: true', () {",
             "test('adds', () { // skip: true",
+            "}, // skip: slow",
+            "}, timeout: slow, // skip: isCi",
+            "skip: offset // ? true",
+            "test('''it's on, skip: true''', () {",
             "final json = {'skip': true};",
             "noskip: true,",
         )
@@ -458,7 +417,7 @@ class RubyDartSpecTestLanguagesTest {
     // kotest
 
     private val ktPath = "calc/src/test/kotlin/CalcSpec.kt"
-    private val kotest = Guarded(RubyDartSpecTestLanguages.KOTEST, ktPath)
+    private val kotest = GuardedTestFile(RubyDartSpecTestLanguages.KOTEST, ktPath)
 
     @Test
     fun `kotest reads the Kotlin test files, and the specs of a test folder`() {
@@ -558,6 +517,27 @@ class RubyDartSpecTestLanguagesTest {
     }
 
     @Test
+    fun `kotest refutes a prefix that turns a test off, wherever the lines break`() {
+        val specs =
+            listOf(
+                "test(\"adds\") {\n}\n",
+                "test(\n    \"adds\",\n) {\n}\n",
+                "expect(\"adds\") {\n}\n",
+                "expect(\n    \"adds\"\n) {\n}\n",
+                "expect(\"adds\")\n    .config(invocations = 2) {\n}\n",
+                "\"adds\" {\n}\n",
+                "\"adds\"\n    .config(invocations = 2) {\n}\n",
+            )
+        for (spec in specs) {
+            assertEquals(listOf("adds"), kotest.tests(spec), spec)
+            for (prefix in listOf("!", "f:")) {
+                val off = spec.replace("\"adds", "\"${prefix}adds")
+                assertTrue(kotest.find(spec, off, DenyGuard.DELETED_TESTS, DenyGuard.ADDED_SKIPS).isNotEmpty(), off)
+            }
+        }
+    }
+
+    @Test
     fun `kotest finds skips and assertions, those of JUnit too`() {
         kotest.assertSkips(
             "@Disabled(\"later\")",
@@ -569,6 +549,10 @@ class RubyDartSpecTestLanguagesTest {
             "xGiven(\"a\") {",
             "ftest(\"adds\") {",
             "fdescribe(\"a group\") {",
+            "ftest(",
+            "expect(\"!a sum\") {",
+            "expect(\"f:a sum\") {",
+            "expect(\"!a sum\").config(invocations = 2) {",
             "test(\"!adds\") {",
             "context(\"f:a group\") {",
             "\"!adds\" {",
@@ -589,6 +573,8 @@ class RubyDartSpecTestLanguagesTest {
             "test(\"has no .config(enabled = false)\") {",
             "val user = user.copy(enabled = false)",
             "\"!adds\" to 4,",
+            "expect(\"!a\") { mark + letter }",
+            "test(\"adds\").config( // enabled = false",
             "\"!adds\" shouldBe text",
             "text shouldBe \"xtest(\"",
             "graph.xit(\"adds\")",
@@ -617,7 +603,7 @@ class RubyDartSpecTestLanguagesTest {
     // quick
 
     private val swiftPath = "CalcTests/CalcSpec.swift"
-    private val quick = Guarded(RubyDartSpecTestLanguages.QUICK, swiftPath)
+    private val quick = GuardedTestFile(RubyDartSpecTestLanguages.QUICK, swiftPath)
 
     @Test
     fun `quick reads the Swift test files, and the specs of a spec folder`() {
@@ -693,6 +679,8 @@ class RubyDartSpecTestLanguagesTest {
             "fit(\"adds\") {",
             "fdescribe(\"a calc\") {",
             "fitBehavesLike(Edible.self)",
+            "fit(",
+            "pending(",
             "it(\"adds\", flags: [Filter.focused: true]) {",
             "throw XCTSkip(\"later\")",
             "@Test(.disabled(\"later\"))",

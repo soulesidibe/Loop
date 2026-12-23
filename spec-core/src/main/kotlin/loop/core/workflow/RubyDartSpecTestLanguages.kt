@@ -41,7 +41,7 @@ object RubyDartSpecTestLanguages {
     private const val RUBY_SKIP =
         """$RUBY_START(?:$RUBY_SKIP_CALL|should_eventually\b|focus(?=[ \t]*+(?:$|;|def\b|["']))|""" +
             """(?:RSpec\.)?+(?:x$RSPEC_CALL(?=[ \t]*+(?:["':{(]|do\b|[A-Z]))|""" +
-            """f$RSPEC_CALL(?=[ \t]*+(?:["':{]|\([ \t]*+["':A-Z]|do\b|[A-Z]))))|""" +
+            """f$RSPEC_CALL(?=[ \t]*+(?:["':{]|\([ \t]*+(?:["':A-Z]|$)|do\b|[A-Z]))))|""" +
             """\braise[ \t(]++(?:::)?+(?:Minitest::Skip|RSpec::Core::Pending)\b"""
 
     /** The metadata of an example or a group that turns it off or runs it alone: `skip: 'later'`, `:focus`. */
@@ -103,11 +103,13 @@ object RubyDartSpecTestLanguages {
     private const val DART_SINGLE = """(?:\\.|\$\{[^{}\n]*+}|[^'\\\n])*+"""
     private const val DART_DOUBLE = """(?:\\.|\$\{[^{}\n]*+}|[^"\\\n])*+"""
 
-    private const val DART_STRING = """(?<!\w)r(?:'[^'\n]*+'|"[^"\n]*+")|'$DART_SINGLE'|"$DART_DOUBLE""""
+    private const val DART_STRING =
+        """(?:(?<!\w)r)?+(?:'''(?:(?!''').)*+'''|"{3}(?:(?!"{3}).)*+"{3})|""" +
+            """(?<!\w)r(?:'[^'\n]*+'|"[^"\n]*+")|'$DART_SINGLE'|"$DART_DOUBLE""""
 
-    /** A string, its text a group: the name of a test. */
+    /** A string, its text a group: the name of a test. Three quotes come first, or `r''` would read as an empty name. */
     private const val DART_NAME =
-        """(?:r'([^'\n]*+)'|r"([^"\n]*+)"|r?+'''((?:(?!''')[\s\S])*+)'''|r?+"{3}((?:(?!"{3})[\s\S])*+)"{3}|""" +
+        """(?:r?+'''((?:(?!''')[\s\S])*+)'''|r?+"{3}((?:(?!"{3})[\s\S])*+)"{3}|r'([^'\n]*+)'|r"([^"\n]*+)"|""" +
             """'($DART_SINGLE)'|"($DART_DOUBLE)")"""
 
     /** The type parameters of a call, two levels nested. */
@@ -118,9 +120,9 @@ object RubyDartSpecTestLanguages {
 
     private const val DART_SKIP =
         """(?<![\w.$])(?:skip|solo)\s*+:\s*+(?:true\b|!|r?+['"]|$|(?:[a-zA-Z]\w*+\.)*+k?+[iI]s[A-Z]|""" +
-            """[^,;?'"\n]*+\?\s*+(?:['"]|true\b|false\b|null\b))|""" +
+            """(?:(?!//)[^,;?'"\n])*+\?\s*+(?:['"]|true\b|false\b|null\b))|""" +
             // Any condition, once the option follows the body of a test. A number is the `skip` of bloc_test, or a page's.
-            """^[})\]]++\s*+,(?:(?!\bskip\b|\bsolo\b)(?:$DART_STRING|[^\n]))*+(?:skip|solo)\s*+:\s*+(?!false\b|null\b|\d)\S|""" +
+            """^[})\]]++\s*+,(?:(?!\bskip\b|\bsolo\b|//)(?:$DART_STRING|\\.|[^\n]))*+(?:skip|solo)\s*+:\s*+(?!false\b|null\b|\d)\S|""" +
             """(?<![\w.$])Skip\s*+\(|(?<![\w.$])markTestSkipped\s*+\(|@(?:[sS]kipped|[sS]olo|[fF]ailing)Test\b"""
 
     private const val DART_ASSERTION =
@@ -157,6 +159,9 @@ object RubyDartSpecTestLanguages {
     /** The start of a Kotest name that turns the test off, or runs it alone. */
     private const val KOTEST_PREFIX = """(?:!|f:)"""
 
+    /** What follows a name that is a test on its own line: its config or its body. */
+    private const val KOTEST_BODY = """[ \t]*+(?:\.config\b|\{)"""
+
     /** `.config(...)` between the name of a test and its body, two levels of parentheses nested. */
     private const val KOTEST_CONFIG =
         """\s*+(?:\.config\s*+\((?:$KOTLIN_STRING|[^()"]|\((?:$KOTLIN_STRING|[^()"]|\((?:$KOTLIN_STRING|[^()"])*+\))*+\))*+\)\s*+)?+"""
@@ -168,12 +173,13 @@ object RubyDartSpecTestLanguages {
     private const val KOTEST_DISABLED = """(?<![\w.])enabled(?:If|OrReasonIf)?+\s*+=(?!=)\s*+(?!true\b)"""
 
     private const val KOTEST_SKIP =
-        """(?<![\w.])x(?:$KOTEST_CALL|expect)\s*+\(|(?<![\w.])f$KOTEST_CALL\s*+\(\s*+"|""" +
+        """(?<![\w.])x(?:$KOTEST_CALL|expect)\s*+\(|(?<![\w.])f$KOTEST_CALL\s*+\(\s*+(?:"|$)|""" +
             """(?<![\w.])$KOTEST_CALL`?+\s*+\(\s*+"$KOTEST_PREFIX|""" +
+            """(?<![\w.])expect\s*+\(\s*+"$KOTEST_PREFIX$KOTLIN_TEXT"\s*+\)\s*+(?:\.config\b|\{\s*+$)|""" +
             """^"$KOTEST_PREFIX$KOTLIN_TEXT"\s*+(?:\.config\b|(?:-\s*+|`?+(?:should|[wW]hen)`?+\s*+)?+\{)|""" +
             """\sx(?:should|[wW]hen)\s*+\{|""" +
             """(?:\.config|\b(?:Default)?+Test(?:Case)?+Config)\s*+\(""" +
-            """(?:(?!$KOTEST_DISABLED)(?:$KOTLIN_STRING|\((?:$KOTLIN_STRING|[^()\n])*+\)|[^()\n]))*+$KOTEST_DISABLED|""" +
+            """(?:(?!$KOTEST_DISABLED|//)(?:$KOTLIN_STRING|\((?:$KOTLIN_STRING|[^()\n])*+\)|[^()\n]))*+$KOTEST_DISABLED|""" +
             """@(?:[\w.]++\.)?+Ignored\b|@EnabledIf\s*+\(\s*+\w++::class|\bthrow\s++TestAbortedException\b"""
 
     private const val KOTEST_ASSERTION =
@@ -187,11 +193,13 @@ object RubyDartSpecTestLanguages {
             files = TestLanguage.KOTLIN.files + listOf("**/test/**/*Spec.kt", "**/tests/**/*Spec.kt"),
             test =
                 TestLanguage.KOTLIN.test + "|" +
-                    """(?<![\w.])$KOTEST_TEST\s*+\(\s*+(?:"$KOTEST_PREFIX?+($KOTLIN_TEXT)"(?:\s*+\+\s*+"$KOTLIN_TEXT")*+|([\w.]++))""" +
-                    """\s*+\)$KOTEST_CONFIG\{|""" +
+                    // The prefix is left out of the name only where the skip pattern, which reads one line, sees it.
+                    """(?<![\w.])$KOTEST_TEST\s*+(?:\((?:[ \t]*+"$KOTEST_PREFIX|\s*+")($KOTLIN_TEXT)"(?:\s*+\+\s*+"$KOTLIN_TEXT")*+|""" +
+                    """\(\s*+([\w.]++))\s*+(?:,\s*+)?+\)$KOTEST_CONFIG\{|""" +
                     // On one line it is the `expect` of kotlin.test, whose text is a value.
-                    """(?<![\w.])x?+expect\s*+\(\s*+"$KOTEST_PREFIX?+($KOTLIN_TEXT)"\s*+\)$KOTEST_CONFIG\{[ \t]*+$|""" +
-                    """^[ \t]*+"$KOTEST_PREFIX?+($KOTLIN_TEXT)"$KOTEST_CONFIG\{|""" +
+                    """(?<![\w.])x?+expect\s*+\((?:[ \t]*+"$KOTEST_PREFIX(?=$KOTLIN_TEXT"[ \t]*+\)$KOTEST_BODY)|\s*+")""" +
+                    """($KOTLIN_TEXT)"\s*+(?:,\s*+)?+\)$KOTEST_CONFIG\{[ \t]*+$|""" +
+                    """^[ \t]*+"(?:$KOTEST_PREFIX(?=$KOTLIN_TEXT"$KOTEST_BODY))?+($KOTLIN_TEXT)"$KOTEST_CONFIG\{|""" +
                     """(?<![\w.])(withData)\s*+[<({]""",
             skip = TestLanguage.KOTLIN.skip + "|" + outside(KOTLIN_STRING, "//", KOTEST_SKIP),
             assertion = TestLanguage.KOTLIN.assertion + "|" + outside(KOTLIN_STRING, "//", KOTEST_ASSERTION),
@@ -207,8 +215,8 @@ object RubyDartSpecTestLanguages {
     private const val SWIFT_STRING = """"$SWIFT_TEXT""""
 
     private const val QUICK_SKIP =
-        """(?<![\w.])x(?:it|describe|context|itBehavesLike)\s*+(?:<[^<>\n]*+>\s*+)?+\(|(?<![\w.])pending\s*+\(\s*+"|""" +
-            """(?<![\w.])f(?:it|describe|context|itBehavesLike)\s*+\(\s*+(?:"|\w++\.self\b)|""" +
+        """(?<![\w.])x(?:it|describe|context|itBehavesLike)\s*+(?:<[^<>\n]*+>\s*+)?+\(|(?<![\w.])pending\s*+\(\s*+(?:"|$)|""" +
+            """(?<![\w.])f(?:it|describe|context|itBehavesLike)\s*+\(\s*+(?:"|\w++\.self\b|$)|""" +
             """\bFilter\.(?:focused|pending)\s*+:\s*+true\b"""
 
     private const val QUICK_ASSERTION =
