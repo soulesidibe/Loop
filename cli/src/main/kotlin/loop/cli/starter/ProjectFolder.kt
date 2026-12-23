@@ -2,6 +2,7 @@ package loop.cli.starter
 
 import loop.cli.Host
 import loop.cli.InitCommand
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
@@ -22,6 +23,33 @@ internal class ProjectFolder(
 
     /** The text of the file [name], or null when it cannot be read. */
     fun text(name: String): String? = runCatching { path.resolve(name).readText() }.getOrNull()
+
+    /** The folders under the home folder that hold the executable [name] of the `PATH`, as YAML values, empty for none. */
+    fun toolFolders(name: String): List<String> = tool(name)?.let(host::toolFolders).orEmpty().map(::yamlValue)
+
+    /**
+     * Whether a file whose name is [matching] and whose text is [holding] is in the first [MAX_DEPTH] levels, outside the
+     * hidden folders and those of dependencies and outputs.
+     */
+    fun holdsFile(
+        holding: ((text: String) -> Boolean)? = null,
+        matching: (name: String) -> Boolean,
+    ): Boolean =
+        path
+            .toFile()
+            .walkTopDown()
+            .maxDepth(MAX_DEPTH)
+            .onEnter { it.toPath() == path || (!it.name.startsWith(".") && it.name !in SKIPPED && !Files.isSymbolicLink(it.toPath())) }
+            .any { file ->
+                matching(file.name) &&
+                    file.isFile &&
+                    (holding == null || holding(runCatching { file.readText() }.getOrDefault("")))
+            }
+
+    private companion object {
+        const val MAX_DEPTH = 6
+        val SKIPPED = setOf("node_modules", "vendor", "venv", "env", "build", "dist", "out", "target", "__pycache__")
+    }
 }
 
 /** The folders of the executable [tool] under the home folder, as `~/...`: its own and its real file's. */

@@ -158,6 +158,23 @@ internal abstract class InitCommandFixture {
     /** Loop-552: the `sandbox:` block of the written workflow, up to the `agent:` key. */
     protected fun sandboxBlock(text: String = written()): String = text.substringAfter("\nsandbox:\n").substringBefore("\nagent:\n")
 
+    /** The hosts the [sandbox] block opens, in its order. */
+    protected fun hosts(sandbox: String = sandboxBlock()): List<String> =
+        Regex("""(?m)^      - "?([^"\n]+)"?$""").findAll(sandbox.substringAfter("    allow:\n", "")).map { it.groupValues[1] }.toList()
+
+    /** Writes [files], by their path in the project. */
+    protected fun files(vararg files: Pair<String, String>) =
+        files.forEach { (name, text) -> project.resolve(name).also { it.parent.createDirectories() }.writeText(text) }
+
+    /** The check command of the written workflow, with no YAML escapes, or null for the placeholder. */
+    protected fun checkCommand(): String? =
+        Regex("""run: "(.+)" }""")
+            .find(written())
+            ?.groupValues
+            ?.get(1)
+            ?.replace("\\\"", "\"")
+            ?.takeIf { PLACEHOLDER !in written() }
+
     protected companion object {
         const val MAC = "Mac OS X"
         const val LINUX = "Linux"
