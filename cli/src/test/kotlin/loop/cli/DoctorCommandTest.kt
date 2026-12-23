@@ -3,7 +3,9 @@ package loop.cli
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
 import loop.core.secrets.KeychainSecrets
+import loop.core.verify.CoreChecks
 import org.junit.jupiter.api.io.TempDir
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -774,6 +776,244 @@ class DoctorCommandTest {
         val result = doctor()
 
         assertFalse(result.stdout.contains("android sdk"), result.output)
+    }
+
+    /** One kind with the deny guards and [languages], the lines of `guards.languages`, or none when null. */
+    private fun guardedKind(
+        name: String,
+        languages: String?,
+        deny: String? = "[deleted_tests, added_skips, weaker_assertions]",
+    ): String =
+        buildString {
+            appendLine("  $name:")
+            if (name != "code") appendLine("    match: { label: $name }")
+            appendLine("    verify:")
+            appendLine("      checks:")
+            appendLine("        - { type: command, run: \"true\" }")
+            appendLine("      guards:")
+            appendLine("        protect: [WORKFLOW.md]")
+            deny?.let { appendLine("        deny: $it") }
+            languages?.let {
+                appendLine("        languages:")
+                appendLine(it.trimIndent().prependIndent("          "))
+            }
+        }.trimEnd()
+
+    private fun withGuards(vararg kinds: String) = fixture.writeWorkflow(extra = "kinds:\n" + kinds.joinToString("\n"))
+
+    private fun project(vararg files: Pair<String, String>) {
+        for ((name, text) in files) {
+            fixture.projectDir
+                .resolve(name)
+                .also { it.parent.createDirectories() }
+                .writeText(text)
+        }
+        git("init", "-q")
+        git("add", ".")
+    }
+
+    private fun git(vararg args: String) {
+        val process =
+            ProcessBuilder(listOf("git", "-C", fixture.projectDir.toString()) + args)
+                .redirectErrorStream(true)
+                .apply { environment()["HOME"] = fixture.homeDir.toString() }
+                .start()
+        val output = process.inputStream.bufferedReader().readText()
+        assertEquals(0, process.waitFor(), output)
+    }
+
+    private fun CliktCommandTestResult.guardLines(): List<String> = stdout.lines().filter { it.drop(STATUS_WIDTH).startsWith("guards:") }
+
+    private val zig = """- { name: zig, files: ["**/*.zig"], test: '^\s*test\s+"([^"]+)"', line_comment: "//" }"""
+
+    private val zigTests = "src/math.zig" to "test \"adds\" {}\n// test \"off\" {}\ntest \"divides\" {}\n"
+
+    @Test
+    fun `the tests the deny guards find for a described language get an ok line, with none for Kotlin and Swift`() {
+        withGuards(guardedKind("code", zig))
+        project(zigTests)
+
+        val result = doctor()
+
+        assertEquals(0, result.statusCode, result.output)
+        assertEquals(listOf("ok    guards: zig, 2 tests in 1 file"), result.guardLines())
+    }
+
+    @Test
+    fun `Kotlin gets a line without being named once the project has tests of it`() {
+        withGuards(guardedKind("code", null))
+        project("lib/src/test/kotlin/CalcTest.kt" to "@Test\nfun adds() {}\n")
+
+        assertEquals(listOf("ok    guards: kotlin, 1 test in 1 file"), doctor().guardLines())
+    }
+
+    @Test
+    fun `kotest gets the line of the tests it reads in place of kotlin`() {
+        withGuards(guardedKind("code", "- kotest"))
+        project("lib/src/test/kotlin/CalcTest.kt" to "@Test\nfun adds() {}\n")
+
+        assertEquals(listOf("ok    guards: kotest, 1 test in 1 file"), doctor().guardLines())
+    }
+
+    @Test
+    fun `without a deny guard there is no guards line`() {
+        withGuards(guardedKind("code", null, deny = null))
+        project("lib/src/test/kotlin/CalcTest.kt" to "@Test\nfun adds() {}\n")
+
+        assertEquals(emptyList(), doctor().guardLines())
+    }
+
+    @Test
+    fun `a test pattern that finds nothing warns with its key, exit 0`() {
+        withGuards(guardedKind("code", "- java\n" + zig.replace("test\\s+", "tests\\s+")))
+        project(zigTests, "src/test/java/CalcTest.java" to "@Test void adds() {}\n")
+
+        val result = doctor()
+
+        assertEquals(0, result.statusCode, result.output)
+        assertEquals(
+            listOf(
+                "ok    guards: java, 1 test in 1 file",
+                "warn  guards: zig, no test found in 1 file, the test pattern finds nothing. " +
+                    "Fix: check kinds.code.verify.guards.languages[1].test.",
+            ),
+            result.guardLines(),
+        )
+    }
+
+    @Test
+    fun `a named language with files and no test warns, Kotlin too once it is named`() {
+        withGuards(guardedKind("code", "- kotlin"))
+        project("lib/src/test/kotlin/Helpers.kt" to "fun help() {}\n")
+
+        val line = doctor().guardLines().single()
+
+        assertTrue(line.startsWith("warn  guards: kotlin, no test found in 1 file, the test pattern finds nothing. Fix: "), line)
+        assertContains(line, "kinds.code.verify.guards.languages")
+    }
+
+    @Test
+    fun `a language whose globs match no tracked file warns with the globs`() {
+        withGuards(guardedKind("code", "- javascript\n" + zig.replace("**/*.zig", "test/*.zig")))
+        project(zigTests)
+
+        val (javascript, custom) = doctor().guardLines()
+
+        assertContains(javascript, "warn  guards: javascript, no file that git tracks matches **/*.test.js, ")
+        assertContains(javascript, "Fix: take javascript out of kinds.code.verify.guards.languages, or add its test files to git.")
+        assertEquals(
+            "warn  guards: zig, no file that git tracks matches test/*.zig. Fix: check kinds.code.verify.guards.languages[1].files, " +
+                "and add new test files to git.",
+            custom,
+        )
+    }
+
+    @Test
+    fun `a language whose files another one reads first warns with its name`() {
+        withGuards(guardedKind("code", """- { name: spec, files: ["**/*Test.kt"], test: "adds" }"""))
+        project("lib/src/test/kotlin/CalcTest.kt" to "@Test\nfun adds() {}\n")
+
+        val (kotlin, spec) = doctor().guardLines()
+
+        assertEquals("ok    guards: kotlin, 1 test in 1 file", kotlin)
+        assertTrue(spec.startsWith("warn  guards: spec, reads no file, kotlin reads the 1 file it matches first. Fix: "), spec)
+    }
+
+    @Test
+    fun `a language with no test pattern shows its files and that deleted tests are not read one by one`() {
+        withGuards(guardedKind("code", """- { name: zig, files: ["**/*.zig"], skip: "SkipZigTest" }"""))
+        project(zigTests)
+
+        assertEquals(
+            listOf("ok    guards: zig, 1 file, no test pattern, so deleted tests are not read one by one"),
+            doctor().guardLines(),
+        )
+    }
+
+    @Test
+    fun `two kinds with the same language get one line, and a language they describe differently one line each`() {
+        withGuards(guardedKind("code", "- java\n$zig"), guardedKind("docs", "- java\n" + zig.replace("test\\s+", "tests\\s+")))
+        project(zigTests, "src/test/java/CalcTest.java" to "@Test void adds() {}\n")
+
+        val lines = doctor().guardLines()
+
+        assertEquals(
+            listOf(
+                "ok    guards: java, 1 test in 1 file",
+                "ok    guards: zig of kinds.code, 2 tests in 1 file",
+                "warn  guards: zig of kinds.docs, no test found in 1 file, the test pattern finds nothing. " +
+                    "Fix: check kinds.docs.verify.guards.languages[1].test.",
+            ),
+            lines,
+        )
+    }
+
+    @Test
+    fun `two kinds with the same wrong pattern get one line whose fix names the key of each`() {
+        val wrong = zig.replace("test\\s+", "tests\\s+")
+        withGuards(guardedKind("code", wrong), guardedKind("docs", "- java\n$wrong"))
+        project(zigTests, "src/test/java/CalcTest.java" to "@Test void adds() {}\n")
+
+        val line = doctor().guardLines().single { "zig" in it }
+
+        assertEquals(
+            "warn  guards: zig, no test found in 1 file, the test pattern finds nothing. " +
+                "Fix: check kinds.code.verify.guards.languages[0].test and kinds.docs.verify.guards.languages[1].test.",
+            line,
+        )
+    }
+
+    /** A tracked file over the 16 MiB a check reads, sparse, so it takes no disk. */
+    private fun tooLarge(name: String) {
+        val file = fixture.projectDir.resolve(name).also { it.parent.createDirectories() }
+        RandomAccessFile(file.toFile(), "rw").use { it.setLength(CoreChecks.FILE_MAX + 1) }
+    }
+
+    @Test
+    fun `a file too large to read is not among the files of the count, and is named`() {
+        withGuards(guardedKind("code", zig))
+        tooLarge("src/big.zig")
+        project(zigTests)
+
+        assertEquals(listOf("ok    guards: zig, 2 tests in 1 of 2 files; src/big.zig cannot be read"), doctor().guardLines())
+    }
+
+    @Test
+    fun `a Kotlin test file too large to read is named even when Kotlin is not and no test is found`() {
+        withGuards(guardedKind("code", null))
+        tooLarge("lib/src/test/kotlin/BigTest.kt")
+        project("lib/src/test/kotlin/Helpers.kt" to "fun help() {}\n")
+
+        val result = doctor()
+
+        assertEquals(0, result.statusCode, result.output)
+        val line = result.guardLines().single()
+        assertTrue(line.startsWith("warn  guards: kotlin, no test counted; lib/src/test/kotlin/BigTest.kt cannot be read. Fix: "), line)
+    }
+
+    @Test
+    fun `a slow test pattern is stopped and warns with its file and its key, exit 0`() {
+        withGuards(guardedKind("code", """- { name: slow, files: ["**/*.txt"], test: '(.*a){20}$' }"""))
+        project("a/slow.txt" to "a".repeat(40) + "b\n")
+
+        val result = doctor()
+
+        assertEquals(0, result.statusCode, result.output)
+        val line = result.guardLines().single()
+        assertTrue(line.startsWith("warn  guards: slow, the test pattern is slow on a/slow.txt, stopped after 3 s"), line)
+        assertContains(line, "kinds.code.verify.guards.languages[0].test")
+    }
+
+    @Test
+    fun `outside a git repository one line says the tests are not counted, exit 0`() {
+        withGuards(guardedKind("code", zig))
+
+        val result = doctor()
+
+        assertEquals(0, result.statusCode, result.output)
+        val line = result.guardLines().single()
+        assertTrue(line.startsWith("warn  guards: the tests are not counted, "), line)
+        assertContains(line, "not a git repository")
     }
 
     @Test

@@ -15,7 +15,13 @@ import loop.core.secrets.KeychainError
 import loop.core.secrets.KeychainReference
 import loop.core.template.TemplateEngine
 import loop.core.trackers.TrackerEntry
+import loop.core.verify.DenyGuards
+import loop.core.verify.TestCount
+import loop.core.verify.TestCounts
+import loop.core.verify.WorkspaceGit
 import loop.core.workflow.ConfigValue
+import loop.core.workflow.NamedTestLanguages
+import loop.core.workflow.TestLanguage
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
 import loop.core.workspace.CloneGitVersion
@@ -31,6 +37,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
 import kotlin.io.path.Path
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * What `loop doctor` reads from the machine (r1-06), a seam so tests do not depend on the machine running them: the Java
@@ -217,6 +225,7 @@ class DoctorCommand(
         }
         if (draft != null) lines += readerLines(draft)
         draft?.let { androidSdkLine(it) }?.let { lines += it }
+        if (draft != null) lines += guardLines(draft)
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
         // Lines name secrets, never their values; the redactor is a second guard over the values read.
@@ -256,6 +265,52 @@ class DoctorCommand(
             "set $ANDROID_HOME in sandbox.env of ${workflow.path} to the SDK folder Android Studio shows under Settings, " +
                 "Languages & Frameworks, Android SDK, and add that folder to sandbox.read_home, or install the SDK there",
         )
+    }
+
+    /**
+     * One line per language that the deny guards of [workflow] read, with the tests and the files its patterns find in
+     * the files git tracks ([TestCounts]). A line of two kinds is shown once. These lines are `ok` or `warn`, never
+     * `fail`, whatever the count throws, so they never change the exit code. None without `guards.deny`.
+     */
+    private fun guardLines(workflow: WorkflowFile): List<DoctorLine> {
+        val guards =
+            workflow.config.kinds
+                ?.named
+                .orEmpty()
+                .mapNotNull { (kind, config) -> config.guards?.takeIf { it.deny.isNotEmpty() }?.let { "kinds.$kind" to it } }
+        if (guards.isEmpty()) return emptyList()
+        val folder = workflow.path.parent
+        val tracked =
+            try {
+                TestCounts.tracked(folder, WorkspaceGit(host.rawEnv, timeout = GUARDS_GIT_TIMEOUT))
+            } catch (e: Exception) {
+                return listOf(
+                    DoctorLine(
+                        Status.WARN,
+                        GUARDS,
+                        "the tests are not counted, git cannot list the files of $folder: ${e.sentence()}",
+                        "keep ${workflow.path.fileName} in the git repository the agents work on, or check the test patterns by hand",
+                    ),
+                )
+            }
+        val counts =
+            try {
+                val start = System.nanoTime()
+                guards.map { it.second.languages }.distinct().associateWith { TestCounts.count(it, tracked, startNanos = start) }
+            } catch (e: Exception) {
+                return listOf(
+                    DoctorLine(Status.WARN, GUARDS, "the tests are not counted: ${e.sentence()}", "check the test patterns by hand"),
+                )
+            }
+        val found =
+            guards.flatMap { (kind, config) ->
+                counts.getValue(config.languages).map { count ->
+                    count to GuardPlace(kind, config.namedLanguages.indexOf(count.language.name).takeIf { it >= 0 })
+                }
+            }
+        val shown = found.groupBy({ it.first }, { it.second }).map { (count, places) -> GuardCount(count, places) }.filter { it.shown }
+        val names = shown.groupingBy { it.name }.eachCount()
+        return shown.map { it.line(alone = names[it.name] == 1) }
     }
 
     private fun javaLine(machine: DoctorMachine): DoctorLine {
@@ -792,6 +847,9 @@ class DoctorCommand(
         const val ANDROID_HOME = "ANDROID_HOME"
         const val ANDROID_SDK = "android sdk"
 
+        /** How long the git that lists the tracked files for the guard lines may take. */
+        val GUARDS_GIT_TIMEOUT = 10.seconds
+
         /** Loop-446: the fix of a git older than clone workspaces need, on the git line or the workflow line. */
         val GIT_FIX = "install git ${CloneGitVersion.MINIMUM} or later and put it first on the PATH of the shell that starts loop run"
 
@@ -846,6 +904,132 @@ private class DoctorLine(
 
     private companion object {
         const val STATUS_WIDTH = 6
+    }
+}
+
+/** The name of the doctor lines on what the deny guards read. */
+private const val GUARDS = "guards"
+
+/** Where a [kind], such as `kinds.code`, reads a language: the [index] in its `guards.languages`, null when it does not name it. */
+private class GuardPlace(
+    val kind: String,
+    val index: Int?,
+) {
+    val list = "$kind.verify.guards.languages"
+}
+
+/** What the deny guards find of one language, its [count], for the kinds of [places], which all give the same count. */
+private class GuardCount(
+    private val count: TestCount,
+    private val places: List<GuardPlace>,
+) {
+    val name = count.language.name
+
+    /** The kinds whose workflow entry a fix can name: those that name the language, else all of them. */
+    private val fixed = places.filter { it.index != null }.ifEmpty { places }
+    private val named = places.any { it.index != null }
+    private val lists = fixed.joinToString(" and ") { it.list }
+
+    /** Named by its name alone, so its patterns are Loop's and not the user's. */
+    private val known = count.language in TestLanguage.BUILT_IN + NamedTestLanguages.ALL
+
+    /** Kotlin and Swift are always read, so without being named they show only once there is something to say. */
+    val shown: Boolean =
+        named ||
+            count.tests > 0 ||
+            count.failure != null ||
+            count.unread.isNotEmpty() ||
+            (count.stoppedAfter != null && count.files > 0)
+
+    /** The line, which names its kinds too when the language is not [alone] with its name. */
+    fun line(alone: Boolean): DoctorLine {
+        val label = if (alone) name else "$name of ${places.joinToString(" and ") { it.kind }}"
+        val problem = problem() ?: return DoctorLine(Status.OK, GUARDS, "$label, ${found()}${unread()}")
+        return DoctorLine(Status.WARN, GUARDS, "$label, ${problem.first}${unread()}", problem.second)
+    }
+
+    /** The key [field] of the language in each kind that names it. */
+    private fun keys(field: String): String = fixed.joinToString(" and ") { "${it.list}[${it.index}].$field" }
+
+    private fun found(): String {
+        val limit = count.stoppedAfter?.shown()
+        if (count.language.test == null) {
+            val stopped = if (limit == null) "" else "at least ${count.filesRead} of "
+            return "$stopped${files(count.files)}, no test pattern, so deleted tests are not read one by one"
+        }
+        val tests = "${count.tests} ${if (count.tests == 1) "test" else "tests"}"
+        if (limit == null) return "$tests in ${readFiles()}"
+        return "at least $tests in the first ${count.filesRead} of ${files(count.files)}, stopped after $limit"
+    }
+
+    /** What is wrong with the count and its fix, or null. */
+    private fun problem(): Pair<String, String>? {
+        val limit = count.stoppedAfter?.shown()
+        val failure = count.failure
+        return when {
+            failure != null ->
+                "the test pattern fails on ${printable(failure.path)} (${printable(failure.reason)}), " +
+                    "so a check that reads this file cannot run" to pattern("change")
+            count.slowFile != null ->
+                "the test pattern is slow on ${printable(count.slowFile!!)}, stopped after $limit with " +
+                    "${count.filesRead} of ${files(count.files)} read" to
+                    pattern("simplify") + ", since a check whose guards take over ${DenyGuards.BUDGET.shown()} cannot run"
+            count.files == 0 && count.taken > 0 -> {
+                val takers = count.takenBy.joinToString(" and ")
+                val verb = if (count.takenBy.size == 1) "reads" else "read"
+                "reads no file, $takers $verb the ${files(count.taken)} it matches first" to
+                    "give $name globs that $takers ${if (count.takenBy.size == 1) "does" else "do"} not match, in $lists"
+            }
+            count.files == 0 && limit != null ->
+                "no file found before the count stopped after $limit" to "check $lists"
+            count.files == 0 ->
+                "no file that git tracks matches ${globs()}" to
+                    if (known) {
+                        "take $name out of $lists, or add its test files to git"
+                    } else {
+                        "check ${keys("files")}, and add new test files to git"
+                    }
+            count.language.test == null || count.tests > 0 -> null
+            count.unread.isNotEmpty() && (!named || count.unread.size == count.files) ->
+                "no test counted" to "split a file over 16 MiB or make it readable, since a check that reads it cannot run"
+            limit != null && count.filesRead == 0 ->
+                "${files(count.files)} not counted, the count stopped after $limit" to
+                    "run loop doctor again, or fix a slow pattern of the other guards lines first"
+            limit != null ->
+                "no test found in the first ${count.filesRead} of ${files(count.files)}, stopped after $limit" to pattern("check")
+            else -> "no test found in ${readFiles()}, the test pattern finds nothing" to pattern("check")
+        }
+    }
+
+    /** The fix of a `test` pattern: its key, or for a language Loop knows, the map that replaces its patterns. */
+    private fun pattern(verb: String): String =
+        if (known) "describe how $name tests are written in a map named $name in $lists" else "$verb ${keys("test")}"
+
+    private fun unread(): String =
+        when (count.unread.size) {
+            0 -> ""
+            1 -> "; ${printable(count.unread.single())} cannot be read"
+            else -> "; ${count.unread.size} files cannot be read, such as ${printable(count.unread.first())}"
+        }
+
+    private fun globs(): String {
+        val globs = count.language.files
+        val more = globs.size - GLOBS_SHOWN
+        return globs.take(GLOBS_SHOWN).joinToString(", ") + if (more > 0) " and $more more" else ""
+    }
+
+    private fun Duration.shown(): String = "$inWholeSeconds s"
+
+    /** The files of a count that ended, `1 of 2 files` when one cannot be read. */
+    private fun readFiles(): String = (if (count.unread.isEmpty()) "" else "${count.filesRead} of ") + files(count.files)
+
+    private fun files(count: Int): String = "$count ${if (count == 1) "file" else "files"}"
+
+    /** A file name comes from the repository, so it cannot send control characters to the terminal. */
+    private fun printable(text: String): String = text.map { if (it.isISOControl()) '\uFFFD' else it }.joinToString("")
+
+    private companion object {
+        const val GLOBS_SHOWN = 3
     }
 }
 
