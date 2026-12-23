@@ -93,7 +93,7 @@ class CheckPathTest {
     fun `the PATH of the check comes first, whole and in order, and that of the login shell after it`() {
         val path = "/opt/z/bin:/opt/a/bin:$SYSTEM"
 
-        val result = check("printf %s \"\$PATH\"", path)
+        val result = check(PRINT_PATH, path)
 
         assertTrue(result.output.startsWith(path), result.output)
     }
@@ -102,21 +102,45 @@ class CheckPathTest {
     fun `only absolute folders are put first, so no program of the workspace takes the place of a system one`() {
         uname(workspace, "planted")
         uname(workspace.resolve("bin"), "planted")
-        val paths = listOf("", ".", "bin", ":", ".:$SYSTEM", "bin:$SYSTEM", ":$SYSTEM", "$SYSTEM:", null)
+        // The folders put first for each PATH. The login shell sets what follows: a PATH of its own, or the one it got.
+        val fronts =
+            mapOf(
+                null to "",
+                "" to "",
+                "." to "",
+                "bin" to "",
+                ":" to "",
+                ".:$SYSTEM" to "$SYSTEM:",
+                "bin:$SYSTEM" to "$SYSTEM:",
+                ":$SYSTEM" to "$SYSTEM:",
+                "/usr/bin:.:/bin:" to "$SYSTEM:",
+            )
 
-        paths.forEach { path ->
-            val command = sandboxedCheckCommand("uname; printf %s \"\$PATH\"", path)
-            // By its path: the wrapper is tested here, not what finds the first shell.
-            val builder = ProcessBuilder(listOf("/bin/sh") + command.drop(1)).directory(workspace.toFile()).redirectErrorStream(true)
-            builder.environment().clear()
-            path?.let { builder.environment()["PATH"] = it }
-            val process = builder.start()
-            val lines = process.inputStream.bufferedReader().readLines()
-            assertTrue(process.waitFor(10, TimeUnit.SECONDS))
+        fronts.forEach { (path, front) ->
+            val login = shell(listOf("-lc", PRINT_PATH), path)
 
-            assertTrue(lines.first() != "planted", "PATH $path: $lines")
-            assertTrue(lines.last().startsWith("/"), "PATH $path puts a folder of the workspace first: $lines")
+            assertEquals(front + login, shell(sandboxedCheckCommand(PRINT_PATH, path).drop(1), path), "PATH $path")
+            if (front.isNotEmpty()) {
+                assertTrue("planted" !in shell(sandboxedCheckCommand("uname", path).drop(1), path), "PATH $path runs a planted uname")
+            }
         }
+    }
+
+    /** What `/bin/sh` prints for [args] in the workspace, by its path: the command is tested here, not what finds its shell. */
+    private fun shell(
+        args: List<String>,
+        path: String?,
+    ): String {
+        val builder =
+            ProcessBuilder(listOf("/bin/sh") + args)
+                .directory(workspace.toFile())
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+        builder.environment().clear()
+        path?.let { builder.environment()["PATH"] = it }
+        val process = builder.start()
+        val output = process.inputStream.bufferedReader().readText()
+        assertTrue(process.waitFor(10, TimeUnit.SECONDS))
+        return output
     }
 
     @Test
@@ -145,5 +169,6 @@ class CheckPathTest {
 
     private companion object {
         const val SYSTEM = "/usr/bin:/bin"
+        const val PRINT_PATH = "printf %s \"\$PATH\""
     }
 }
