@@ -11,13 +11,16 @@ import com.github.ajalt.clikt.parameters.options.option
 import loop.cli.starter.CustomTool
 import loop.cli.starter.PROJECT_TYPES
 import loop.cli.starter.ProjectFolder
+import loop.cli.starter.ProjectTests
 import loop.cli.starter.Read
 import loop.cli.starter.StarterCheck
+import loop.cli.starter.TestLanguageFinder
 import loop.cli.starter.joinedWith
 import loop.cli.starter.toolFolders
 import loop.cli.starter.yamlComment
 import loop.cli.starter.yamlEscaped
 import loop.cli.starter.yamlValue
+import loop.core.verify.WorkspaceGit
 import loop.core.workspace.CloneGitVersion
 import java.io.File
 import java.io.IOException
@@ -34,7 +37,8 @@ import kotlin.time.Duration.Companion.seconds
  * `loop init` (r1-08): writes a commented starter `WORKFLOW.md` in the working folder, then runs `loop doctor` on it.
  * It asks for the tracker, the runner, the check command and the delivery, each with a default read from the folder:
  * the git remote, the agent CLIs on the `PATH` and the build files. At a terminal, it asks two more questions about a tool
- * that no project type knows, see [CustomTool]. `--yes` takes every default and reads nothing. It
+ * that no project type knows, see [CustomTool]. `--yes` takes every default and reads nothing. On macOS the file also
+ * has the readiness section, the acceptance commands and the guards, with the languages of the tests it finds. It
  * refuses to replace an existing `WORKFLOW.md` unless given `--force`, and never writes auto merge. Tokens are
  * `keychain:` references on macOS and `$NAME` references elsewhere, where the keychain does not exist; the sandbox is
  * `seatbelt` on macOS and `none` elsewhere. Exits 0 once the file is written, whatever the doctor finds: a token not
@@ -78,7 +82,7 @@ class InitCommand(
         olderGitLines(found.gitVersion).forEach { echo(it) }
         echo("Running loop doctor on it.")
         val signedIn = runDoctor(path)
-        nextSteps(choices, signedIn).forEach { echo(it) }
+        nextSteps(choices, found, signedIn).forEach { echo(it) }
     }
 
     /**
@@ -172,9 +176,11 @@ class InitCommand(
         check: StarterCheck,
         baseBranch: String?,
     ): StarterCheck {
-        val guards = CustomTool.guardsExample(baseBranch?.let(::yamlWord))
         // Without a sandbox, no host is closed and no cache is apart.
-        if (!isMac(host)) return StarterCheck(check.command, check.comment, custom = true, guards = guards)
+        if (!isMac(host)) {
+            val guards = CustomTool.guardsExample(baseBranch?.let(::yamlWord))
+            return StarterCheck(check.command, check.comment, custom = true, guards = guards)
+        }
         val custom = CustomTool(host, tool)
         echo("Loop does not know the build tool of this project. Two questions for its sandbox follow, Return skips each.")
         val hosts =
@@ -187,7 +193,7 @@ class InitCommand(
             sandbox = custom.sandbox(check.command, hosts, cache.orEmpty()),
             nextSteps = custom.closedTool(check.command),
             custom = true,
-            guards = guards,
+            guards = CustomTool.testsExample(),
         )
     }
 
@@ -237,6 +243,7 @@ class InitCommand(
      */
     private fun nextSteps(
         choices: StarterChoices,
+        found: StarterFound,
         signedIn: Boolean,
     ): List<String> {
         val steps = mutableListOf<String>()
@@ -261,8 +268,12 @@ class InitCommand(
             steps += "The check is a placeholder that fails. Set the check command in $WORKFLOW before the first run."
         }
         steps += choices.check.nextSteps
-        if (choices.check.custom) steps += CustomTool.nextSteps(choices.check, isMac(host))
+        if (choices.check.custom) steps += CustomTool.nextSteps(choices.check, isMac(host), found.tests.languages.isNotEmpty())
         if (isMac(host) && !signedIn) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
+        if (isMac(host)) {
+            steps += "Write an issue with a section \"## Acceptance criteria\". Give each criterion a command, such as: " +
+                "- [ ] `test -f hello.txt` passes"
+        }
         steps +=
             if (choices.tracker == StarterTracker.GITHUB) {
                 // Loop-518: a new repository has no ready-for-agent label, and Loop never creates it.
@@ -339,6 +350,12 @@ internal class StarterFound(
     val gitVersion: String? = null,
     /** The branch pull requests target, or null when init cannot tell. */
     val baseBranch: String? = null,
+    /** The name of the git remote that [gitHubRepo] is read from, or null with no remote. */
+    val remote: String? = null,
+    /** [baseBranch] as a name that git finds in this repository, for the guards, which compare with it here. */
+    val guardsBase: String? = baseBranch,
+    /** The tests that the deny guards can read, looked for on macOS only: the Linux file has no guards. */
+    val tests: ProjectTests = ProjectTests.NONE,
 ) {
     companion object {
         fun read(
@@ -352,34 +369,63 @@ internal class StarterFound(
             val isTop = top != null && top == runCatching { folder.toRealPath() }.getOrNull()
             val hasCommit = isTop && git.run("rev-parse", "--verify", "--quiet", "HEAD") != null
             val remote = if (isTop) remoteOf(git) else null
+            val fetchedBranch = if (isTop) fetchedBranchOf(git, remote) else null
+            val currentBranch = if (isTop) git.run("symbolic-ref", "--quiet", "--short", "HEAD") else null
+            val tests =
+                if (isTop && InitCommand.isMac(host)) {
+                    TestLanguageFinder(WorkspaceGit(host.rawEnv, git.executable, gitTimeout)).find(folder)
+                } else {
+                    ProjectTests.NONE
+                }
             return StarterFound(
                 gitHubRepo = remote?.let { git.run("remote", "get-url", "--", it) }?.let(::gitHubRepoOf),
                 gitRepository = hasCommit,
                 cli = StarterRunner.entries.associateWith { tool(it.cli) },
                 check = checkOf(ProjectFolder(folder, host, tool)),
                 gitVersion = git.run("version"),
-                baseBranch = if (isTop) baseBranchOf(git, remote) else null,
+                baseBranch = fetchedBranch ?: currentBranch,
+                remote = remote,
+                guardsBase = if (isTop) guardsBaseOf(git, remote, fetchedBranch) ?: currentBranch else null,
+                tests = tests,
             )
         }
 
         /**
-         * The default branch of [remote] as the last clone or `git remote set-head` recorded it, else its fetched `main`
-         * or `master`, else the current branch, since a feature branch may be checked out; null on a detached `HEAD`.
+         * The name that git resolves here for the [fetched] default branch of [remote]: its own, or its fetched copy when
+         * only that one exists, since the user never checked it out. With neither, as when nothing was fetched or the
+         * remote renamed its branch, the local `main` or `master`, since a feature branch may be checked out, or null.
          */
-        private fun baseBranchOf(
+        private fun guardsBaseOf(
             git: GitReader,
             remote: String?,
-        ): String? {
-            val fetched =
-                remote?.let { "refs/remotes/$it/" }?.let { refs ->
-                    git
-                        .run("symbolic-ref", "--quiet", "${refs}HEAD")
-                        ?.takeIf { it.startsWith(refs) }
-                        ?.removePrefix(refs)
-                        ?: listOf("main", "master").firstOrNull { git.run("rev-parse", "--verify", "--quiet", "$refs$it") != null }
-                }
-            return fetched ?: git.run("symbolic-ref", "--quiet", "--short", "HEAD")
-        }
+            fetched: String?,
+        ): String? =
+            when {
+                fetched != null && git.exists("refs/heads/$fetched") -> fetched
+                fetched != null && git.exists("refs/remotes/$remote/$fetched") -> "$remote/$fetched"
+                else -> MAIN_BRANCHES.firstOrNull { git.exists("refs/heads/$it") }
+            }
+
+        /**
+         * The default branch of [remote] as the last clone or `git remote set-head` recorded it, else its fetched `main`
+         * or `master`, or null.
+         */
+        private fun fetchedBranchOf(
+            git: GitReader,
+            remote: String?,
+        ): String? =
+            remote?.let { "refs/remotes/$it/" }?.let { refs ->
+                git
+                    .run("symbolic-ref", "--quiet", "${refs}HEAD")
+                    ?.takeIf { it.startsWith(refs) }
+                    ?.removePrefix(refs)
+                    ?: MAIN_BRANCHES.firstOrNull { git.exists("$refs$it") }
+            }
+
+        private fun GitReader.exists(ref: String): Boolean = run("rev-parse", "--verify", "--quiet", ref) != null
+
+        /** The usual names of a default branch, in the order Loop tries them. */
+        private val MAIN_BRANCHES = listOf("main", "master")
 
         /** `origin`, else the first remote, or null. */
         private fun remoteOf(git: GitReader): String? {
@@ -423,7 +469,7 @@ private class GitReader(
      * The first `git` on the `PATH` of [env], the one `loop run` would start (Loop-511), else plain `git`, which the
      * process lookup resolves on Loop's own `PATH`.
      */
-    private val git: String =
+    val executable: String =
         env["PATH"]
             .orEmpty()
             .split(':')
@@ -446,7 +492,7 @@ private class GitReader(
             }
         return try {
             val process =
-                ProcessBuilder(listOf(git) + args)
+                ProcessBuilder(listOf(executable) + args)
                     .directory(folder.toFile())
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
@@ -641,6 +687,11 @@ internal class StarterWorkflow(
                     "        token: $token\n" +
                     found.baseBranch
                         ?.let { "        # The branch the pull request targets.\n        base: ${yamlWord(it)}\n" }
+                        .orEmpty() +
+                    // Without it, Loop looks for origin and does not start.
+                    found.remote
+                        ?.takeIf { it != "origin" }
+                        ?.let { "        # The git remote of this repository on GitHub.\n        remote: ${yamlWord(it)}\n" }
                         .orEmpty()
             } else {
                 ""
@@ -648,15 +699,63 @@ internal class StarterWorkflow(
         return "# Loop mode: when the agent hands off, Loop runs the checks in its workspace, and delivers only a verified result.\n" +
             "kinds:\n" +
             "  code:\n" +
-            "    verify:\n" +
-            "      checks:\n" +
-            check() +
-            choices.check.guards.joinToString("") { "      $it\n" } +
+            (if (mac) guardedChecks() else checks()) +
             "    delivery:\n" +
             "      # human: a verified result waits for loop approve <issue>. loop init never turns on auto merge.\n" +
             "      policy: human\n" +
             pullRequest
     }
+
+    /** The check alone, for Linux, with the example of the guards as a comment for a tool no type knows. */
+    private fun checks(): String =
+        "    verify:\n" +
+            "      checks:\n" +
+            check() +
+            choices.check.guards.joinToString("") { "      $it\n" }
+
+    /** The readiness section, then the check between the guards and the commands of the issue. */
+    private fun guardedChecks(): String =
+        "    # An issue without this section gets a comment and waits.\n" +
+            "    ready: { require_sections: [Acceptance criteria] }\n" +
+            "    verify:\n" +
+            "      checks:\n" +
+            "        - { type: diff_policy }\n" +
+            check() +
+            "        # The command of each acceptance criterion, such as: - [ ] `test -f hello.txt` passes\n" +
+            "        - { type: acceptance_commands }\n" +
+            "      guards:\n" +
+            (guardsBase() + PROTECT + testGuards()).joinToString("") { "        $it\n" }
+
+    private fun guardsBase(): List<String> =
+        found.guardsBase?.let { listOf("base: ${yamlWord(it)}") }
+            ?: listOf(
+                "# Loop could not tell your main branch. Before the first run, remove the # of the next line and name the branch.",
+                "# Without a name Loop takes main, and every issue stops when this repository has no main.",
+                "#base: main",
+            )
+
+    /**
+     * `deny` and `languages` for the tests that init found. With none they are a comment: the deny guards pass when they
+     * read no test, so an active `deny` would look like a proof that no test was lost.
+     */
+    private fun testGuards(): List<String> {
+        val languages = found.tests.languages
+        if (languages.isEmpty()) return choices.check.guards.ifEmpty { noTestFound() }
+        return listOfNotNull(
+            "# A result that deletes, skips or weakens a test is refused. loop doctor shows the tests that Loop finds.",
+            CustomTool.DENY,
+            "languages: [${languages.joinToString(", ") { it.name }}]",
+            "# For tests in a language that Loop does not know, see ${CustomTool.DOCS}".takeIf { choices.check.custom },
+        )
+    }
+
+    private fun noTestFound(): List<String> =
+        listOf(
+            "# The test guards are off: Loop found no test that it can read. When the project has tests, remove the # of the",
+            "# next two lines, name the language, and run loop doctor. Names and patterns: docs/custom-language.md",
+            "#${CustomTool.DENY}",
+            "#languages: [${found.tests.likely ?: "python"}]",
+        )
 
     /** The check under its comment lines. With no command, it fails until the user sets one. */
     private fun check(): String {
@@ -674,11 +773,15 @@ internal class StarterWorkflow(
     private fun prompt(): String {
         val check =
             choices.check.command?.let { "Run `$it` before you hand off: Loop runs it too, and delivers only a result that passes it." }
+        val guarded =
+            "Do not change WORKFLOW.md or a file under .github/workflows/ or .github/actions/: Loop stops the issue when you do. " +
+                "Do not delete, skip or weaken a test."
         return listOfNotNull(
             "You are working on issue {{ issue.identifier }}: {{ issue.title }}.",
             "{{ issue.description }}",
             "Do the work in the current directory, a clone of the repository on a branch of its own, and commit it there. " +
                 "Never push, never switch branches and never rewrite history.",
+            guarded.takeIf { mac },
             check,
             "When the work is committed, move the issue to review with Loop's move tool (`mcp__loop__move`, or `loop tool move review`). " +
                 "If you need a human to answer a question, comment it with Loop's comment tool, then move the issue to needs_info.",
@@ -694,6 +797,11 @@ internal class StarterWorkflow(
     private companion object {
         const val PLACEHOLDER = "echo 'set the check command' >&2; exit 1"
         const val AGY_MODEL = "gemini-4-neon-high"
+        val PROTECT =
+            listOf(
+                "# A change to one of these stops the issue.",
+                "protect: [WORKFLOW.md, .github/workflows/, .github/actions/]",
+            )
     }
 }
 

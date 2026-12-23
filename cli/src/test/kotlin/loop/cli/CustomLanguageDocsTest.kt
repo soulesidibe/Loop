@@ -97,9 +97,9 @@ internal class CustomLanguageDocsTest : InitCommandFixture() {
         assertTrue(CustomTool.DOCS.endsWith("/docs/custom-language.md"), CustomTool.DOCS)
         assertContains(docs.resolveSibling("README.md").readText(), "(docs/custom-language.md)")
         val example = examples("## 4. The test patterns").single()
-        CustomTool.guardsExample(null).filter { it.startsWith("#  ") && !it.trimStart('#', ' ').startsWith("Java") }.forEach {
-            assertContains(example, "      ${it.removePrefix("#")}\n")
-        }
+        val setting = { line: String -> line.startsWith("#") && !line.startsWith("# ") && "# Java" !in line }
+        CustomTool.testsExample().filter(setting).forEach { assertContains(example, "        ${it.removePrefix("#")}\n") }
+        CustomTool.guardsExample(null).filter(setting).forEach { assertContains(example, "      ${it.removePrefix("#")}\n") }
     }
 
     @Test
