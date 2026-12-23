@@ -1,0 +1,167 @@
+package loop.cli
+
+import com.github.ajalt.clikt.core.CliktCommand
+import com.github.ajalt.clikt.parameters.arguments.argument
+import com.github.ajalt.clikt.testing.CliktCommandTestResult
+import com.github.ajalt.clikt.testing.test
+import loop.core.secrets.KeychainSecrets
+import loop.core.template.TemplateEngine
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Duration
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createFile
+import kotlin.io.path.isDirectory
+import kotlin.io.path.readText
+import kotlin.io.path.setPosixFilePermissions
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.fail
+import kotlin.time.Duration.Companion.seconds
+import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
+
+/**
+ * What the tests of `loop init` share: a project folder, a home folder and a run of [InitCommand] on them. The `PATH` is a
+ * fake lookup and the doctor a stand in, so no test depends on the machine that runs it.
+ */
+internal abstract class InitCommandFixture {
+    @TempDir
+    lateinit var root: Path
+
+    protected val project: Path by lazy { root.resolve("widgets").createDirectories() }
+    protected val home: Path by lazy { root.resolve("home").createDirectories() }
+    protected val loopHome: Path by lazy { root.resolve("loop-home").createDirectories() }
+    protected val keychainFile: Path by lazy { home.resolve("Library/Keychains/${KeychainSecrets.DEFAULT_FILE_NAME}") }
+
+    protected val token = "github_pat_r108InitToken0123456789abcdefghijkl"
+
+    protected val repo by lazy { TestRepo(project, home) }
+
+    protected val gitEnv: Map<String, String> by lazy { repo.env + ("PATH" to (System.getenv("PATH") ?: "/usr/bin:/bin")) }
+
+    protected fun gitRepository(remote: String? = null) {
+        repo.init(seed = false)
+        if (remote != null) repo.git("remote", "add", "origin", remote)
+    }
+
+    /** The fake `security`: unlocks any file and answers every item with [token], or with no item when [itemExists] is false. */
+    protected fun security(itemExists: Boolean = true): Path =
+        root.resolve("fake-security-$itemExists").also { script ->
+            script.writeText(
+                """
+                |#!/bin/sh
+                |if [ "${'$'}1" = unlock-keychain ]; then exit 0; fi
+                |if [ "$itemExists" = true ]; then printf '%s\n' "$token"; exit 0; fi
+                |echo "security: The specified item could not be found in the keychain." >&2
+                |exit 44
+                |
+                """.trimMargin(),
+            )
+            script.setPosixFilePermissions(permissions("rwx------"))
+        }
+
+    protected fun keychainFileExists() {
+        keychainFile.parent.createDirectories()
+        if (!Files.exists(keychainFile)) keychainFile.createFile()
+    }
+
+    protected fun host(
+        osName: String,
+        env: Map<String, String> = emptyMap(),
+        security: Path = security(),
+    ): Host {
+        val processEnv = gitEnv + mapOf("LOOP_HOME" to loopHome.toString()) + env
+        return Host(
+            env = processEnv,
+            launcherProperty = null,
+            userHome = home.toString(),
+            loopVersion = "0.5.0",
+            workingDir = project,
+            keychain = KeychainSecrets(security = security, env = processEnv, file = keychainFile),
+            osName = osName,
+        )
+    }
+
+    /** What the doctor stand in got, the path of the workflow, once per run. */
+    protected val doctorRuns = mutableListOf<String>()
+
+    protected inner class FakeDoctor(
+        override val runnerSignedIn: Boolean = false,
+    ) : CliktCommand(name = "doctor"),
+        RunnerSignInReport {
+        private val path by argument()
+
+        override fun run() {
+            doctorRuns += path
+            echo("doctor checked $path")
+        }
+    }
+
+    protected fun init(
+        vararg args: String,
+        osName: String = MAC,
+        tools: Set<String> = setOf("claude"),
+        env: Map<String, String> = emptyMap(),
+        stdin: String = "",
+        security: Path = security(),
+        doctor: ((Host) -> CliktCommand)? = null,
+        gitTimeout: kotlin.time.Duration = 10.seconds,
+        toolPaths: Map<String, Path> = emptyMap(),
+    ): CliktCommandTestResult {
+        val host = host(osName, env, security)
+        val command =
+            InitCommand(
+                host,
+                tool = { name -> toolPaths[name] ?: if (name in tools) Path.of("/usr/local/bin/$name") else null },
+                doctor = doctor?.let { { it(host) } } ?: { FakeDoctor() },
+                gitTimeout = gitTimeout,
+            )
+        return command.test(args.toList(), stdin = stdin)
+    }
+
+    protected val workflow: Path get() = project.resolve("WORKFLOW.md")
+
+    protected fun written(): String = workflow.readText()
+
+    /** The workflow, loaded with the startup checks `loop run` makes, the same [StartupChecks]; fails the test with the reason. */
+    protected fun assertLoads(
+        osName: String,
+        env: Map<String, String> = emptyMap(),
+    ) {
+        val host = host(osName, env)
+        val loaded = StartupChecks(host, TemplateEngine()).load(host.workflowLoader(), workflow)
+        loaded.exceptionOrNull()?.let { fail("${(it as? StartupFailure)?.sentence ?: it}\n${written()}") }
+    }
+
+    /** A `package.json` whose `test` script is [test], none when null, with [more] keys after it. */
+    protected fun packageJson(
+        test: String? = "node --test",
+        more: String = "",
+    ) {
+        val scripts = if (test == null) "{}" else """{"test": "${test.replace("\"", "\\\"")}"}"""
+        project.resolve("package.json").writeText("""{"name": "widgets", "scripts": $scripts$more}""" + "\n")
+    }
+
+    /** The workflow written with [stdin] as the answers, runner then check, on a project with [buildFile] and no remote. */
+    protected fun answered(
+        buildFile: String,
+        stdin: String,
+    ): String {
+        if (buildFile == "package.json") packageJson() else project.resolve(buildFile).writeText("{}\n")
+        if (!project.resolve(".git").isDirectory()) gitRepository()
+        val result = init("--force", stdin = stdin)
+        assertEquals(0, result.statusCode, result.output)
+        return written()
+    }
+
+    /** Loop-552: the `sandbox:` block of the written workflow, up to the `agent:` key. */
+    protected fun sandboxBlock(text: String = written()): String = text.substringAfter("\nsandbox:\n").substringBefore("\nagent:\n")
+
+    protected companion object {
+        const val MAC = "Mac OS X"
+        const val LINUX = "Linux"
+        const val SET_CHECK = "Set the check command in WORKFLOW.md before the first run"
+        const val PLACEHOLDER = """- { type: command, run: "echo 'set the check command' >&2; exit 1" }"""
+    }
+}
