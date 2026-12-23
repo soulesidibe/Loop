@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /** What `loop init` writes for a project of [PhpProject]. */
 internal class PhpProjectTest : InitCommandFixture() {
@@ -95,5 +96,35 @@ internal class PhpProjectTest : InitCommandFixture() {
 
         assertContains(sandboxBlock(), "    - \"~/Library/Application Support/Herd/bin\"\n")
         assertLoads(MAC)
+    }
+
+    @Test
+    fun `a change to what steers the build or the tests of a PHP project holds an auto merge`() {
+        val check = starterCheck("composer.json" to """{"scripts": {"test": "phpunit"}}""")
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "composer.json",
+                        "packages/kit/composer.json",
+                        "composer.lock",
+                        "phpunit.xml",
+                        "phpunit.xml.dist",
+                        "phpunit.dist.xml",
+                        "tests/Pest.php",
+                        "tests/bootstrap.php",
+                        "vendor/phpunit/phpunit/phpunit",
+                    ),
+            free =
+                listOf(
+                    "src/Widget.php",
+                    "tests/WidgetTest.php",
+                    "tests/TestCase.php",
+                    "bootstrap/app.php",
+                    "config/app.php",
+                ),
+        )
+        assertNull(starterCheck("composer.json" to "{}").also { assertEquals(check.protectedPaths, it.protectedPaths) }.command)
     }
 }

@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /** What `loop init` writes for a project of [RubyProject]. */
 internal class RubyProjectTest : ProjectTypeFixture() {
@@ -302,5 +303,50 @@ internal class RubyProjectTest : ProjectTypeFixture() {
         }
         init("--force", stdin = "\nmake test\n")
         assertFalse("BUNDLE_PATH" in sandboxBlock(), written())
+    }
+
+    @Test
+    fun `a change to what steers the build or the tests of a Ruby project holds an auto merge`() {
+        val rspec = "Gemfile" to "gem \"rspec\"\n"
+        val check = starterCheck(rspec, "spec/widget_spec.rb" to "")
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "Gemfile",
+                        "engines/shop/Gemfile",
+                        "Gemfile.lock",
+                        "gems.rb",
+                        "gems.locked",
+                        "widgets.gemspec",
+                        "Rakefile",
+                        "Rakefile.rb",
+                        "lib/tasks/test.rake",
+                        ".rspec",
+                        ".rspec-local",
+                        "spec/spec_helper.rb",
+                        "spec/rails_helper.rb",
+                        "test/test_helper.rb",
+                        ".simplecov",
+                        "bin/rails",
+                        "bin/rake",
+                        "bin/rspec",
+                        ".bundle/config",
+                        ".ruby-version",
+                        "vendor/cache/rspec-3.13.0.gem",
+                    ),
+            free =
+                listOf(
+                    "app/models/widget.rb",
+                    "lib/widgets/rails.rb",
+                    "spec/widget_spec.rb",
+                    "test/models/widget_test.rb",
+                    "spec/support/factories.rb",
+                    "config/routes.rb",
+                    "bin/console",
+                ),
+        )
+        assertNull(starterCheck("Gemfile" to "", "config.ru" to "").also { assertEquals(check.protectedPaths, it.protectedPaths) }.command)
     }
 }

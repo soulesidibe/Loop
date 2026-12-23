@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** What `loop init` writes for a project of [PythonProject]. */
@@ -395,6 +396,63 @@ internal class PythonProjectTest : InitCommandFixture() {
         assertContains(written(), "# The check does not install what requirements-base.txt lists.")
         val joined = check(ignore, split, "requirements-test.txt" to "-r requirements-base.txt\npytest\n", "app.py" to "").orEmpty()
         assertContains(joined, "--no-index -r requirements-test.txt && ")
+    }
+
+    @Test
+    fun `a change to what steers the build or the tests of a Python project holds an auto merge, with each tool`() {
+        val pytest = "requirements-dev.txt" to "pytest\n"
+        val app = "app.py" to ""
+        val check = starterCheck(pytest, app)
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "pyproject.toml",
+                        "services/api/pyproject.toml",
+                        "setup.cfg",
+                        "setup.py",
+                        "tox.ini",
+                        "tox.toml",
+                        "noxfile.py",
+                        "pytest.ini",
+                        ".pytest.ini",
+                        "pytest.toml",
+                        ".pytest.toml",
+                        "conftest.py",
+                        "tests/unit/conftest.py",
+                        "requirements.txt",
+                        "requirements-dev.txt",
+                        "dev-requirements.txt",
+                        "requirements/test.txt",
+                        "constraints.txt",
+                        "uv.lock",
+                        "uv.toml",
+                        "poetry.lock",
+                        "poetry.toml",
+                        "pdm.lock",
+                        "pdm.toml",
+                        "Pipfile",
+                        "Pipfile.lock",
+                        ".coveragerc",
+                        ".python-version",
+                    ),
+            free =
+                listOf(
+                    "widgets/__init__.py",
+                    "widgets/setup_wizard.py",
+                    "widgets/requirements.py",
+                    "tests/test_widget.py",
+                    "tests/data/words.txt",
+                    "docs/notes.txt",
+                ),
+        )
+        listOf("uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock").forEach { lock ->
+            assertEquals(check.protectedPaths, starterCheck(pytest, app, lock to "").protectedPaths, lock)
+        }
+        val untested = starterCheck("requirements.txt" to "flask\n", app)
+        assertNull(untested.command)
+        assertEquals(check.protectedPaths, untested.protectedPaths)
     }
 
     private companion object {

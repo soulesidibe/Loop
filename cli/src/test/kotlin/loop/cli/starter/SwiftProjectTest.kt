@@ -84,4 +84,29 @@ internal class SwiftProjectTest : InitCommandFixture() {
             )
         cases.forEach { (manifest, expected) -> assertEquals(expected, swiftCheck(manifest), manifest) }
     }
+
+    @Test
+    fun `a change to what steers the build or the tests of a Swift package holds an auto merge`() {
+        val check = starterCheck("Package.swift" to "")
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "Package.swift",
+                        "Kit/Package.swift",
+                        "Package@swift-6.0.swift",
+                        "Package.resolved",
+                        ".swiftpm/configuration/mirrors.json",
+                        ".swift-version",
+                    ),
+            free =
+                listOf(
+                    "Sources/Widgets/Widget.swift",
+                    "Sources/Widgets/Package+Name.swift",
+                    "Tests/WidgetsTests/WidgetTests.swift",
+                    ".swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata",
+                ),
+        )
+    }
 }

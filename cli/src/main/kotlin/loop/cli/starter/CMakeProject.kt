@@ -46,6 +46,7 @@ internal object CMakeProject : ProjectType {
                     (closed?.setup ?: SandboxSetup()),
             nextSteps = if (closed != null && folder.sandboxed) listOf(closed.step) else emptyList(),
             runsTool = StarterCheck.uses("cmake", "ctest"),
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -78,6 +79,21 @@ internal object CMakeProject : ProjectType {
     private fun withoutComments(text: String): String = STRING_OR_COMMENT.replace(text) { if (it.value.startsWith('"')) it.value else " " }
 
     private fun withoutStrings(cmake: String): String = STRING_OR_COMMENT.replace(cmake, "\"\"")
+
+    /** What steers the build and the tests, with the files that the presets include and those of the package managers. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/CMakeLists.txt",
+                "**/*.cmake",
+                "**/*.cmake.in",
+                "**/*presets.json",
+                "**/vcpkg.json",
+                "**/vcpkg-configuration.json",
+                "**/conanfile.txt",
+                "**/conanfile.py",
+                "**/conan.lock",
+            )
 
     private const val LISTS = "CMakeLists.txt"
 

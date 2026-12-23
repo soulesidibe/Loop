@@ -11,6 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /** What `loop init` writes for a project of [RustProject]. */
 internal class RustProjectTest : InitCommandFixture() {
@@ -250,5 +251,38 @@ internal class RustProjectTest : InitCommandFixture() {
         project.resolve("Cargo.toml").writeText(manifest)
         if (lock != null) project.resolve("Cargo.lock").writeText(lock) else Files.deleteIfExists(project.resolve("Cargo.lock"))
         if (!project.resolve(".git").exists()) gitRepository()
+    }
+
+    @Test
+    fun `a change to what steers the build or the tests of a Rust project holds an auto merge`() {
+        val check = starterCheck("Cargo.toml" to "[package]\nname = \"widgets\"\n")
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "Cargo.toml",
+                        "crates/kit/Cargo.toml",
+                        "Cargo.lock",
+                        "build.rs",
+                        "crates/kit/build.rs",
+                        "rust-toolchain",
+                        "rust-toolchain.toml",
+                        ".cargo/config.toml",
+                        ".config/nextest.toml",
+                        "vendor/kit/src/lib.rs",
+                    ),
+            free =
+                listOf(
+                    "src/main.rs",
+                    "src/build/mod.rs",
+                    "src/vendor/mod.rs",
+                    "tests/widget.rs",
+                    "crates/kit/src/lib.rs",
+                ),
+        )
+        val outside = starterCheck("Cargo.toml" to "[dependencies]\nkit = { path = \"../kit\" }\n")
+        assertNull(outside.command)
+        assertEquals(check.protectedPaths, outside.protectedPaths)
     }
 }

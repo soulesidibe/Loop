@@ -46,6 +46,7 @@ internal object PhpProject : ProjectType {
                 ),
             nextSteps = if (gitHub && folder.sandboxed) listOf(OPEN_GITHUB) else emptyList(),
             runsTool = StarterCheck.uses("composer"),
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -56,6 +57,19 @@ internal object PhpProject : ProjectType {
     ): Boolean =
         folder.text(COMPOSER_LOCK)?.let { GITHUB_URL.containsMatchIn(it) }
             ?: listOf("require", "require-dev").any { key -> (json?.get(key) as? JsonObject)?.keys.orEmpty().any { '/' in it } }
+
+    /** What steers the install and the tests. PHPUnit and Pest load the two files of `tests/` before the tests. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/composer.json",
+                "**/composer.lock",
+                "**/phpunit.xml*",
+                "**/phpunit.dist.xml",
+                "**/tests/Pest.php",
+                "**/tests/bootstrap.php",
+                "vendor/",
+            )
 
     /** The `url` of a source or a dist on GitHub, not the links to its pages, which are under other keys. */
     private val GITHUB_URL = Regex(""""url"\s*:\s*"https://(?:api\.)?github\.com/(?:repos/[^"]+/zipball/|[^"]+\.git")""")

@@ -26,8 +26,22 @@ internal object MavenProject : ProjectType {
                     hosts = listOf(SandboxHost("repo.maven.apache.org:443")),
                 ),
             runsTool = { RUNS_WRAPPER(it) || RUNS_MAVEN(it) },
+            protectedPaths = PROTECTED,
         )
     }
+
+    /** What steers the build and the tests, with the files of the test runners, which can leave tests out. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/pom.xml",
+                "mvnw",
+                "mvnw.cmd",
+                ".mvn/",
+                "**/junit-platform.properties",
+                "**/kotest.properties",
+                "**/testng.xml",
+            )
 
     private const val WRAPPER = "mvnw"
     private const val JDKS = "~/Library/Java/JavaVirtualMachines"

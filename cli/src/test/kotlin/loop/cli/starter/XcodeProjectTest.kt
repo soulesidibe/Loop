@@ -36,4 +36,12 @@ internal class XcodeProjectTest : InitCommandFixture() {
         )
         assertEquals(1, run.waitFor())
     }
+
+    @Test
+    fun `an Xcode project has no protected paths of its own, since it gets no auto merge`() {
+        val check = starterCheck("Widgets.xcodeproj/project.pbxproj" to "")
+
+        assertContains(check.comment.joinToString(), "xcodebuild test")
+        assertEquals(emptyList(), check.protectedPaths)
+    }
 }

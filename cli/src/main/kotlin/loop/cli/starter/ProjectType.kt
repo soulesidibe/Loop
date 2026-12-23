@@ -28,12 +28,37 @@ internal class StarterCheck(
     val custom: Boolean = false,
     /** The lines after the checks on `verify.guards`, comments with their `#`. */
     val guards: List<String> = emptyList(),
+    /**
+     * The files that decide what the build or the tests do, as `auto_merge.extra_protected_paths` names them: Loop never
+     * merges a change to one by itself, since the check would judge a change to itself. A type adds its own to
+     * [ANY_PROJECT], and none that Loop's own list has. A placeholder has them too: the user sets its command later.
+     */
+    val protectedPaths: List<String> = ANY_PROJECT,
 ) {
-    /** The check of a [command] the user typed in place of this one. */
-    fun typed(command: String): StarterCheck =
-        if (runsTool(command)) StarterCheck(command, sandbox = sandbox, nextSteps = nextSteps) else StarterCheck(command, custom = true)
+    /**
+     * The check of a [command] the user typed in place of this one, for the project in [folder]. It keeps the
+     * [protectedPaths] when it runs another tool: `make check` or a script often starts the tool of the type, and init
+     * cannot tell. At worst, a result waits for a person.
+     */
+    fun typed(
+        command: String,
+        folder: ProjectFolder,
+    ): StarterCheck {
+        val paths = protectedPaths + folder.scriptPaths(command, protectedPaths)
+        return if (runsTool(command)) {
+            StarterCheck(command, sandbox = sandbox, nextSteps = nextSteps, protectedPaths = paths)
+        } else {
+            StarterCheck(command, custom = true, protectedPaths = paths)
+        }
+    }
 
     companion object {
+        /**
+         * The [protectedPaths] of every type. `make` reads a `GNUmakefile` before a `Makefile`, and the shims of asdf take
+         * the version of each tool from `.tool-versions`.
+         */
+        val ANY_PROJECT = listOf("**/Makefile", "**/GNUmakefile", "**/Dockerfile", "**/.tool-versions")
+
         /** The check of a folder where no type is found. */
         val UNKNOWN =
             StarterCheck(null, comment = listOf("Set the check command, the one that builds and tests this project."), custom = true)

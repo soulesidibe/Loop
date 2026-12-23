@@ -4,6 +4,7 @@ import loop.cli.InitCommandFixture
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /** What `loop init` writes for a project of [DenoProject]. */
 internal class DenoProjectTest : InitCommandFixture() {
@@ -55,5 +56,32 @@ internal class DenoProjectTest : InitCommandFixture() {
         assertEquals("deno task test", check("deno.json" to "{}", node))
         val none = "package.json" to """{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}"""
         assertEquals("deno test", check("deno.json" to "{}", none, "one_test.ts" to ""))
+    }
+
+    @Test
+    fun `a change to what steers the build or the tests of a Deno project holds an auto merge`() {
+        val check = starterCheck("deno.json" to """{"tasks": {"test": "deno test"}}""")
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "deno.json",
+                        "packages/kit/deno.jsonc",
+                        "deno.lock",
+                        "package.json",
+                        "import_map.json",
+                        ".npmrc",
+                        "vendor/jsr.io/@std/assert/mod.ts",
+                    ),
+            free =
+                listOf(
+                    "main.ts",
+                    "src/deno.ts",
+                    "src/widget_test.ts",
+                    "src/data.json",
+                ),
+        )
+        assertNull(starterCheck("deno.json" to "{}").also { assertEquals(check.protectedPaths, it.protectedPaths) }.command)
     }
 }

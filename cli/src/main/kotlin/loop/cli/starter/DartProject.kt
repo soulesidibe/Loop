@@ -68,6 +68,7 @@ internal object DartProject : ProjectType {
                     emptyList()
                 },
             runsTool = StarterCheck.uses("dart", "flutter"),
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -143,6 +144,19 @@ internal object DartProject : ProjectType {
             val PUB_CACHE = Regex(""""pubCache":\s*"(file:[^"]+)"""")
         }
     }
+
+    /** What steers the build and the tests. `flutter test` runs each test file through `flutter_test_config.dart`. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/pubspec.yaml",
+                "**/pubspec.lock",
+                "**/pubspec_overrides.yaml",
+                "**/analysis_options.yaml",
+                "**/dart_test.yaml",
+                "**/flutter_test_config.dart",
+                "**/build.yaml",
+            )
 
     private const val PUBSPEC = "pubspec.yaml"
     private const val SET = "Set the check command, such as"

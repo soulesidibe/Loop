@@ -121,4 +121,32 @@ internal class MavenProjectTest : InitCommandFixture() {
         project.resolve("pom.xml").writeText("<project/>\n")
         gitRepository()
     }
+
+    @Test
+    fun `a change to what steers the build or the tests of a Maven project holds an auto merge`() {
+        val check = starterCheck("pom.xml" to "<project/>")
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "pom.xml",
+                        "core/pom.xml",
+                        "mvnw",
+                        "mvnw.cmd",
+                        ".mvn/wrapper/maven-wrapper.properties",
+                        ".mvn/maven.config",
+                        "core/src/test/resources/junit-platform.properties",
+                        "src/test/resources/kotest.properties",
+                        "src/test/resources/testng.xml",
+                    ),
+            free =
+                listOf(
+                    "src/main/java/widgets/Widget.java",
+                    "core/src/test/java/widgets/WidgetTest.java",
+                    "src/main/resources/application.yml",
+                    "src/main/resources/logback.xml",
+                ),
+        )
+    }
 }

@@ -56,6 +56,7 @@ internal object DotNetProject : ProjectType {
                 },
             sandbox = sandbox(folder),
             runsTool = StarterCheck.startsWith("dotnet"),
+            protectedPaths = PROTECTED,
         )
     }
 
@@ -114,6 +115,27 @@ internal object DotNetProject : ProjectType {
             hosts = listOf(SandboxHost("api.nuget.org:443")),
         )
     }
+
+    /** What steers the build and the tests. MSBuild adds the options of `Directory.Build.rsp` to each of its commands. */
+    private val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/*.sln",
+                "**/*.slnx",
+                "**/*.csproj",
+                "**/*.fsproj",
+                "**/*.vbproj",
+                "**/*.props",
+                "**/*.targets",
+                "**/Directory.Build.rsp",
+                "**/global.json",
+                "**/nuget.config",
+                "**/packages.lock.json",
+                "**/*.runsettings",
+                // How severe each finding of the compiler is.
+                "**/.editorconfig",
+                "**/.globalconfig",
+            )
 
     private fun isProject(name: String): Boolean = PROJECT_NAME.matches(name)
 

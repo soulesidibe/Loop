@@ -25,10 +25,29 @@ internal object GradleProject : ProjectType {
             hosts = listOf(SandboxHost("repo.maven.apache.org:443"), SandboxHost("*.gradle.org")),
         )
 
+    /** What steers the build and the tests. Loop's own list has the build files, the wrapper and `gradle/`. */
+    val PROTECTED =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/buildSrc/",
+                "**/lint.xml",
+                "**/proguard-rules.pro",
+                // The rules that ./gradlew build checks, where the plugins look for them.
+                "**/config/checkstyle/",
+                "**/config/pmd/",
+                "**/config/codenarc/",
+                "**/config/detekt/",
+                "**/.editorconfig",
+                // What the test runners read: each can leave tests out.
+                "**/junit-platform.properties",
+                "**/kotest.properties",
+                "**/testng.xml",
+            )
+
     private val FILES = setOf("gradlew", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
 
     fun isIn(folder: ProjectFolder): Boolean = FILES.any { it in folder.names }
 
     override fun check(folder: ProjectFolder): StarterCheck? =
-        if (isIn(folder)) StarterCheck("./gradlew build", sandbox = SANDBOX, runsTool = RUNS_WRAPPER) else null
+        if (isIn(folder)) StarterCheck("./gradlew build", sandbox = SANDBOX, runsTool = RUNS_WRAPPER, protectedPaths = PROTECTED) else null
 }
