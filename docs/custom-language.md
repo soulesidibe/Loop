@@ -17,7 +17,7 @@ Run `loop init` in a terminal, in the folder of your project. When it does not k
 
 ```text
 Check command, which builds and tests the project [none found, a placeholder that fails until you set it]: zig build test
-Loop does not know this tool. Two questions for its sandbox follow, Return skips each.
+Loop does not know the build tool of this project. Two questions for its sandbox follow, Return skips each.
 Package hosts the build downloads from, such as registry.example.com:443, separated by commas [none]: codeberg.org:443
 Cache variable of the tool, such as TOOL_CACHE_DIR, to give it a folder of its own [none]: ZIG_GLOBAL_CACHE_DIR
 ```

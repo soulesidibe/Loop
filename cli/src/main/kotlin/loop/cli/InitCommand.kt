@@ -175,7 +175,7 @@ class InitCommand(
         // Without a sandbox, no host is closed and no cache is apart.
         if (!isMac(host)) return StarterCheck(check.command, check.comment, custom = true, guards = guards)
         val custom = CustomTool(host, tool)
-        echo("Loop does not know this tool. Two questions for its sandbox follow, Return skips each.")
+        echo("Loop does not know the build tool of this project. Two questions for its sandbox follow, Return skips each.")
         val hosts =
             askMore("Package hosts the build downloads from, such as registry.example.com:443, separated by commas", custom::hosts)
                 ?: return check
