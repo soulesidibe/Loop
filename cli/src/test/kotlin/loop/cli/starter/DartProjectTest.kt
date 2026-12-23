@@ -1,0 +1,256 @@
+package loop.cli.starter
+
+import loop.cli.InitCommandFixture
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteExisting
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+
+/** What `loop init` writes for a project of [DartProject]. */
+internal class DartProjectTest : InitCommandFixture() {
+    private fun file(
+        path: String,
+        text: String = "\n",
+    ) = project.resolve(path).also { it.parent.createDirectories() }.writeText(text)
+
+    private fun dart(more: String = "") = file("pubspec.yaml", "name: widgets\ndev_dependencies:\n  test: ^1.25.6\n$more")
+
+    private fun flutter(more: String = "") =
+        file(
+            "pubspec.yaml",
+            "name: widgets\ndependencies:\n  flutter:\n    sdk: flutter\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n$more",
+        )
+
+    /** What starts the check under the sandbox: the home folder of the user is closed to the settings of both tools. */
+    private val ownHome = """export HOME=\"${'$'}PUB_CACHE\" && """
+
+    /** The command written, or the placeholder's. */
+    private fun check(
+        osName: String = MAC,
+        toolPaths: Map<String, Path> = emptyMap(),
+    ): String {
+        val result = init("--force", "--yes", osName = osName, toolPaths = toolPaths)
+        assertEquals(0, result.statusCode, result.output)
+        assertLoads(osName)
+        return checkNotNull(Regex("""run: "(.+)" }""").find(written())).groupValues[1]
+    }
+
+    /** The `bin` of a Flutter SDK in [folder]. */
+    private fun flutterSdk(folder: Path): Path {
+        val bin = folder.resolve("bin").createDirectories()
+        bin
+            .resolve("internal")
+            .createDirectories()
+            .resolve("shared.sh")
+            .writeText("")
+        bin.resolve("cache").createDirectories()
+        listOf("flutter", "dart").forEach { bin.resolve(it).writeText("") }
+        return bin
+    }
+
+    @Test
+    fun `a Dart package gets its packages from the cache first, then from pub dev`() {
+        gitRepository()
+        dart()
+        file("test/widget_test.dart")
+
+        assertEquals("$ownHome{ dart pub get --offline || dart pub get; } && dart test", check())
+
+        val sandbox = sandboxBlock()
+        assertContains(sandbox, "    PUB_CACHE: ~/.pub-cache-loop\n")
+        assertContains(sandbox, "  writable:\n    - ~/.pub-cache-loop\n")
+        assertContains(sandbox, "      - pub.dev:443")
+        assertContains(sandbox, "    BOT: \"true\"\n")
+        assertFalse("read_home" in sandbox, sandbox)
+        assertEquals("{ dart pub get --offline || dart pub get; } && dart test", check(LINUX))
+    }
+
+    @Test
+    fun `a lock file in git is enforced, and one that git ignores is not in the clone`() {
+        gitRepository()
+        dart()
+        file("test/widget_test.dart")
+        file("pubspec.lock", "packages:\n")
+
+        assertEquals(
+            "$ownHome{ dart pub get --offline --enforce-lockfile || dart pub get --enforce-lockfile; } && dart test",
+            check(),
+        )
+
+        listOf("pubspec.lock", "/pubspec.lock", "*.lock").forEach {
+            file(".gitignore", ".dart_tool/\n$it\n")
+            assertEquals("$ownHome{ dart pub get --offline || dart pub get; } && dart test", check(), it)
+        }
+    }
+
+    @Test
+    fun `a project that names the Flutter SDK is tested with flutter`() {
+        gitRepository()
+        flutter()
+        file("test/widget_test.dart")
+        val command = "{ flutter pub get --offline || flutter pub get; } && flutter test"
+        val bin = flutterSdk(home.resolve("development/flutter"))
+
+        assertEquals("$ownHome$command", check(toolPaths = mapOf("flutter" to bin.resolve("flutter"))))
+
+        val sandbox = sandboxBlock()
+        val cache = "~/development/flutter/bin/cache"
+        assertContains(sandbox, "FLUTTER_SUPPRESS_ANALYTICS: \"true\"\n")
+        assertContains(sandbox, "  writable:\n    - ~/.pub-cache-loop\n    - $cache\n")
+        // What the SDK runs stays closed, so no agent plants code that the user's own flutter starts.
+        assertContains(
+            sandbox,
+            "  read_only:\n" +
+                listOf("artifacts", "dart-sdk", "downloads", "flutter_tools.snapshot", "flutter_tools.stamp", "flutter_web_sdk", "pkg")
+                    .joinToString("") { "    - $cache/$it\n" },
+        )
+        assertContains(sandbox, "    - ~/development/flutter\n")
+        assertContains(sandbox, "may read: the agent CLI and Flutter.")
+
+        assertEquals(command, check(LINUX))
+    }
+
+    @Test
+    fun `the packages of the flutter tool are open in the pub cache that its SDK names, without the sign-in beside them`() {
+        gitRepository()
+        flutter()
+        file("test/widget_test.dart")
+        val bin = flutterSdk(home.resolve("development/flutter"))
+        val flutter = mapOf("flutter" to bin.resolve("flutter"))
+        home.resolve(".pub-cache/hosted").createDirectories()
+
+        check(toolPaths = flutter)
+        assertContains(sandboxBlock(), "    - ~/.pub-cache/hosted\n")
+        assertFalse("- ~/.pub-cache\n" in sandboxBlock(), sandboxBlock())
+
+        val cache = home.resolve("caches/pub")
+        cache.resolve("hosted").createDirectories()
+        bin
+            .resolveSibling("packages/flutter_tools/.dart_tool")
+            .createDirectories()
+            .resolve("package_config.json")
+            .writeText("""{ "packages": [], "pubCache": "${cache.toUri().toString().removeSuffix("/")}" }""")
+
+        check(toolPaths = flutter)
+        assertContains(sandboxBlock(), "    - ~/caches/pub/hosted\n")
+        assertFalse(".pub-cache/hosted" in sandboxBlock(), sandboxBlock())
+    }
+
+    @Test
+    fun `an SDK outside the home folder is opened by its real path`() {
+        gitRepository()
+        flutter()
+        file("test/widget_test.dart")
+        val bin = flutterSdk(root.toRealPath().resolve("Cask room/flutter"))
+        val link = root.resolve("bin").createDirectories().resolve("flutter")
+        Files.createSymbolicLink(link, bin.resolve("flutter"))
+
+        check(toolPaths = mapOf("flutter" to link))
+
+        assertContains(sandboxBlock(), "    - \"${bin.resolve("cache")}\"\n")
+        assertFalse("read_home" in sandboxBlock(), sandboxBlock())
+    }
+
+    @Test
+    fun `a Dart package tested with the dart of a Flutter SDK gets the setup of that SDK`() {
+        gitRepository()
+        dart()
+        file("test/widget_test.dart")
+        val bin = flutterSdk(home.resolve("flutter"))
+
+        assertEquals(
+            "$ownHome{ dart pub get --offline || dart pub get; } && dart test",
+            check(toolPaths = mapOf("dart" to bin.resolve("dart"))),
+        )
+        assertContains(sandboxBlock(), "    - ~/flutter/bin/cache\n")
+
+        val sdk = home.resolve("dart-sdk/bin").createDirectories()
+        home.resolve("dart-sdk/version").writeText("3.14.4\n")
+        val dart = sdk.resolve("dart").also { it.writeText("") }
+        assertEquals("$ownHome{ dart pub get --offline || dart pub get; } && dart test", check(toolPaths = mapOf("dart" to dart)))
+        assertContains(sandboxBlock(), "  read_home:\n    - ~/dart-sdk/bin\n    - ~/dart-sdk\n")
+        assertFalse("bin/cache" in sandboxBlock(), sandboxBlock())
+    }
+
+    @Test
+    fun `with no flutter on the PATH, the last lines say what is missing`() {
+        gitRepository()
+        flutter()
+        file("test/widget_test.dart")
+
+        assertContains(init("--yes").stdout, "flutter is not on the PATH")
+        assertFalse("flutter is not on the PATH" in init("--force", "--yes", osName = LINUX).stdout)
+        dart()
+        assertFalse("is not on the PATH" in init("--force", "--yes").stdout)
+    }
+
+    @Test
+    fun `a project with no clear test gets the placeholder, with the reason and the sandbox setup`() {
+        gitRepository()
+        val noTests = "The project has no file test/**_test.dart that a package of pubspec.yaml runs."
+
+        fun assertPlaceholder(reason: String) {
+            assertContains(PLACEHOLDER, check(), message = reason)
+            assertContains(written(), "# $reason")
+            assertContains(sandboxBlock(), "PUB_CACHE: ~/.pub-cache-loop")
+        }
+        dart()
+        assertPlaceholder(noTests)
+
+        file("test/widget_test.dart")
+        file("pubspec.yaml", "name: widgets\ndev_dependencies:\n  # test: ^1.25.6\n  lints: ^6.0.0\n")
+        assertPlaceholder(noTests)
+
+        project.resolve("test/widget_test.dart").deleteExisting()
+        file("pubspec.yaml", "name: widgets\nworkspace:\n  - packages/a\n")
+        assertPlaceholder("The tests are in the packages of the workspace.")
+
+        dart("  build_runner: ^2.10.0\n")
+        file("test/widget_test.dart")
+        file(".gitignore", "*.g.dart\n")
+        assertPlaceholder("git ignores the code that build_runner writes, so a clone has none.")
+        assertContains(
+            written(),
+            "# export HOME=\"${'$'}PUB_CACHE\" && { dart pub get --offline || dart pub get; } && dart run build_runner build && dart test\n",
+        )
+    }
+
+    @Test
+    fun `packages from GitHub are named to the user with the setting that opens it`() {
+        gitRepository()
+        file("test/widget_test.dart")
+        mapOf(
+            "  kit:\n    git:\n      url: https://github.com/acme/kit.git\n" to true,
+            "  kit:\n    git: git@github.com:acme/kit.git\n" to true,
+            "  kit:\n    git: https://gitlab.com/acme/kit.git\n" to false,
+            "  # git: https://github.com/acme/kit.git\n" to false,
+            "homepage: https://github.com/acme/widgets\nrepository: https://github.com/acme/widgets\n" to false,
+        ).forEach { (more, gitHub) ->
+            dart(more)
+            val result = init("--force", "--yes")
+            assertEquals(gitHub, "github.com" in sandboxBlock(), more)
+            assertEquals(gitHub, "The Dart packages come from github.com" in result.stdout, more)
+            assertLoads(MAC)
+        }
+    }
+
+    @Test
+    fun `a typed Dart or Flutter command keeps the sandbox setup`() {
+        gitRepository()
+        flutter()
+        file("test/widget_test.dart")
+
+        listOf("flutter test test/widget_test.dart", "dart test").forEach {
+            init("--force", stdin = "\n$it\n")
+            assertContains(written(), "run: \"$it\"")
+            assertContains(sandboxBlock(), "PUB_CACHE: ~/.pub-cache-loop", message = it)
+        }
+        init("--force", stdin = "\nmake test\n")
+        assertFalse("PUB_CACHE" in sandboxBlock(), written())
+    }
+}

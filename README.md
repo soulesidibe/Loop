@@ -284,6 +284,10 @@ loop init
   - **Android:** `./gradlew --no-daemon testDebugUnitTest`, see [Android projects](#android-projects).
   - **npm:** an install of the dependencies, then `npm test`, see [npm projects](#npm-projects).
   - **Swift package:** `swift test`, see [Swift packages](#swift-packages).
+  - **.NET:** `dotnet test`, see [.NET projects](#net-projects).
+  - **Ruby:** `bundle install`, then the tests, see [Ruby projects](#ruby-projects).
+  - **Dart and Flutter:** `dart test` or `flutter test`, see [Dart and Flutter projects](#dart-and-flutter-projects).
+  - **CMake:** the configuration, the build, then `ctest`, see [CMake projects](#cmake-projects).
   - **Other projects:** a placeholder. Xcode, pnpm and yarn projects get it, and a `package.json` with no `test` script. You also get it when `loop init` finds no build file.
 
   The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
@@ -343,6 +347,56 @@ On Linux, the check is `swift test`. On macOS, it is `swift test --disable-sandb
 When the package has remote dependencies, the macOS check starts with `GIT_CONFIG_GLOBAL=/dev/null`. SwiftPM gets them with git, and git stops when it cannot read your `~/.gitconfig`.
 
 The sandbox blocks `github.com`. If your dependencies come from there, `loop init` tells you, and writes a comment in the `sandbox:` block. To let the builds get them, set `network: { allow: [github.com:443] }` there. An agent can then reach any public repository on GitHub.
+
+#### .NET projects
+
+`loop init` finds a .NET project by a `.sln`, `.slnx` or project file (`.csproj`, `.fsproj`, `.vbproj`) in the top folder:
+
+- **With a `packages.lock.json`:** `dotnet restore --locked-mode -m:1 && dotnet test --no-restore -m:1`.
+- **With no lock file:** `dotnet test -m:1`.
+
+On Linux, the commands have no `-m:1`. On macOS, `-m:1` keeps MSBuild in one process, because the sandbox closes the pipes between several.
+
+You get the placeholder when no project has tests, because `dotnet test` passes with none. You also get it when the top folder has several solutions.
+
+On macOS, the sandboxed processes get their own folders, `~/.nuget-loop` and `~/.dotnet-loop`. The only open host is `api.nuget.org:443`. If you use a private package feed, add its host.
+
+#### Ruby projects
+
+A `Gemfile` alone does not make a Ruby project, because many mobile apps have one for their release tool. `loop init` also looks for tests, a gemspec or a `config.ru`. The check installs the gems, then runs each kind of test that it finds:
+
+| The project has | The command |
+|---|---|
+| Files `spec/**/*_spec.rb`, and RSpec in its gems | `bundle exec rspec` |
+| Files in `test/`, and `bin/rails` | `bin/rails test` |
+| Files in `test/`, and a test task in the `Rakefile` | `bundle exec rake test`, or the name of the task |
+
+With a `Gemfile.lock` in git, Bundler installs what it locks and never changes it.
+
+On macOS, the gems and the settings of Bundler are in `~/.bundle-loop`. The open hosts are `rubygems.org:443` and `index.rubygems.org:443`. macOS puts its own Ruby 2.6 first in a check. So the command starts with the folder of the `ruby` that `loop init` found. Run `loop init` with the Ruby of the project first on your `PATH`.
+
+If your Rails tests use PostgreSQL or MySQL, start the server first, and set `host: 127.0.0.1` in `config/database.yml`. The sandbox closes the socket of the server.
+
+#### Dart and Flutter projects
+
+A `pubspec.yaml` that names the Flutter SDK is a Flutter project. All others are Dart projects. The check gets the packages, first from the cache and then from `pub.dev`. Then it runs `flutter test` or `dart test`. With a `pubspec.lock` in git, it adds `--enforce-lockfile`.
+
+You get the placeholder when `test/` has no `*_test.dart` file. You also get it when git ignores the code that `build_runner` writes.
+
+On macOS, the packages are in `~/.pub-cache-loop`. This folder is also the home folder of the check, because Dart and Flutter stop when they cannot write their settings.
+
+Flutter also writes small files in `bin/cache` of its SDK at each start. `loop init` opens this folder of the SDK on your `PATH`, and keeps closed what Flutter runs from it. A sandboxed Flutter cannot update itself or download an engine file. After an update of Flutter, run `flutter test` once yourself.
+
+#### CMake projects
+
+`loop init` finds a C or C++ project by its `CMakeLists.txt`. The check configures the project, builds it, then runs `ctest --output-on-failure --no-tests=error`:
+
+- **With presets:** when `CMakePresets.json` has a test preset for your system, the check uses it, with its configure and build presets.
+- **With no test preset:** the build folder is `build` when `.gitignore` names it. Otherwise it is `build-loop`, a folder that ignores itself.
+
+You get the placeholder when the top `CMakeLists.txt` has no `enable_testing()` or `include(CTest)`. You also get it for a project of vcpkg or Conan, because they build outside the project.
+
+The sandbox blocks `github.com`. If your dependencies come from there, `loop init` tells you, and writes the setting that opens it in a comment. It does the same for gems and Dart packages from GitHub. An agent can then reach any public repository on GitHub.
 
 ### 3. Add a sample issue and run one tick
 

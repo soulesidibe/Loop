@@ -6,6 +6,10 @@ internal val PROJECT_TYPES: List<ProjectType> =
         AndroidProject,
         GradleProject,
         NodeProject,
+        DotNetProject,
         SwiftProject,
         XcodeProject,
+        RubyProject,
+        DartProject,
+        CMakeProject,
     )

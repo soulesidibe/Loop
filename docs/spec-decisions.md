@@ -4620,6 +4620,41 @@ Five defaults of `loop init` did not work on some projects. Existing workflows d
 
 The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt`, in the `starter` folder next to it, with one file for each project type, and in `cli/src/test/kotlin/loop/cli/InitCheckSeatbeltTest.kt`. The last file runs the checks that `loop init` wrote under a real `sandbox-exec`. It covers npm with and without a lock file, and Swift with and without a remote dependency.
 
+### .NET, CMake, Ruby, Dart and Flutter in `loop init` (extension)
+
+`loop init` gives these projects a check command and a sandbox setup. Before, they got the placeholder. Existing workflows do not change. The [README](../README.md#net-projects) has the commands. This section has the reasons.
+
+**For all of them:**
+
+- **A cache of its own for each tool.** The sandboxed processes never write in the cache that you use, so an agent cannot change the packages of your other projects. A check after an attempt has no network. It uses the packages that the attempt put in this cache.
+- **`github.com` stays closed**, as for [Swift packages](#the-base-branch-and-the-default-checks-of-loop-init-fix). `loop init` finds dependencies from GitHub in CMake's `FetchContent`, in a `Gemfile` and in a `pubspec.yaml`. It then writes the setting in a comment and names it in its last lines.
+- **A placeholder when a test run proves nothing.** `dotnet test` passes on a solution with no test project. `loop init` also writes the placeholder when it finds several solutions, vcpkg or Conan, a Dart workspace, or generated code that is not in git. The comment gives an example command.
+- **No type for Meson, Make and Autotools.** They keep the placeholder.
+
+**.NET:**
+
+- **`-m:1` on macOS.** MSBuild talks to its other processes through sockets at `/tmp/MSBuild<pid>`. The sandbox denies them, and the build stops for minutes. With one process, there are no sockets. `UseSharedCompilation: "false"` does the same for the compiler server.
+- **`DOTNET_SYSTEM_NET_DISABLEIPV6: "1"`.** .NET writes the address of the proxy of Loop as `::ffff:127.0.0.1`. Seatbelt does not accept this form as the local machine, so the restore finds no network.
+
+**CMake:**
+
+- **The build folder must be ignored.** Loop refuses a result that leaves files that git does not track. When `.gitignore` does not name `build`, the check uses `build-loop` and writes a `.gitignore` in it.
+- **`--no-tests=error`.** Without it, `ctest` passes when it finds no test.
+
+**Ruby:**
+
+- **A `Gemfile` alone is not a Ruby project.** Xcode and Android projects often have one for their release tool. These types also come first in the list.
+- **The `PATH` in the check.** Loop runs a check in a login shell. On macOS, `/etc/profile` then puts `/usr/bin` first, and the check runs the Ruby 2.6 of macOS. So the command puts the folder of the `ruby` that `loop init` found in front.
+- **The frozen lock file.** `BUNDLE_FROZEN=true` stops Bundler when `Gemfile.lock` does not agree with the `Gemfile`. Without it, Bundler changes the file, and the result has a change that nobody asked for.
+
+**Dart and Flutter:**
+
+- **The pub cache is the home folder of the check.** Dart writes in `~/.dart-tool` and Flutter in `~/.config`. Both stop when they cannot. No variable moves these folders for both tools, so the command sets `HOME`.
+- **`bin/cache` of the Flutter SDK is open.** `flutter` and its `dart` write in it at each start, and stop when they cannot. An agent could then change what your own `flutter` runs. So `read_only` closes the engine, the Dart SDK and the snapshot of the tool in that folder. When a new Flutter runs another file from `bin/cache`, add it to `RUN_FROM_CACHE` in `DartProject.kt`.
+- **`~/.pub-cache/hosted` is open for reading.** Flutter looks for the packages of its own tool there at each start. When it finds none, it tries to repair its SDK. An old version of pub kept its sign-in one folder above, which stays closed.
+
+The tests are in the `starter` folder of `cli/src/test/kotlin/loop/cli/`, with one file for each project type. These tests start none of the tools. We ran the real tools under `sandbox-exec` once, on an Intel Mac with macOS 26. Each project ran with the network of an attempt, and then in a new copy with no network.
+
 ### The languages a workflow names in `guards.languages` (extension)
 
 The [deny guards](#deny-guards-extension-m2-13) had patterns for Kotlin and Swift only. Every other project had to write its own. Loop now has patterns for more languages and test tools, and a workflow turns them on by name:

@@ -1,0 +1,183 @@
+package loop.cli.starter
+
+import loop.cli.InitCommandFixture
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteExisting
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+
+/** What `loop init` writes for a project of [DotNetProject]. */
+internal class DotNetProjectTest : InitCommandFixture() {
+    private fun file(
+        path: String,
+        text: String = "\n",
+    ) = project.resolve(path).also { it.parent.createDirectories() }.writeText(text)
+
+    private val testSdk = """<Project><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" /></Project>"""
+
+    private fun solution(name: String = "Widgets.slnx") =
+        file(name, """<Solution><Project Path="test/Widgets.Tests/Widgets.Tests.csproj" /></Solution>""")
+
+    private fun tests(text: String = testSdk) = file("test/Widgets.Tests/Widgets.Tests.csproj", text)
+
+    /** The command written, or the placeholder's. */
+    private fun check(
+        osName: String = MAC,
+        toolPaths: Map<String, Path> = emptyMap(),
+    ): String {
+        val result = init("--force", "--yes", osName = osName, toolPaths = toolPaths)
+        assertEquals(0, result.statusCode, result.output)
+        assertLoads(osName)
+        return checkNotNull(Regex("""run: "(.+)" }""").find(written())).groupValues[1]
+    }
+
+    @Test
+    fun `a solution is tested with one MSBuild process, since the sandbox closes the pipes between several`() {
+        gitRepository()
+        tests()
+        listOf("Widgets.slnx", "Widgets.sln").forEach { name ->
+            solution(name)
+            assertEquals("dotnet test -m:1", check(), name)
+            assertEquals("dotnet test", check(LINUX), name)
+            project.resolve(name).deleteExisting()
+        }
+    }
+
+    @Test
+    fun `the packages and the home of dotnet are in folders of their own, with the telemetry off`() {
+        gitRepository()
+        solution()
+        tests()
+
+        check()
+
+        val sandbox = sandboxBlock()
+        assertContains(sandbox, "    NUGET_PACKAGES: ~/.nuget-loop/packages\n")
+        assertContains(sandbox, "    DOTNET_CLI_HOME: ~/.dotnet-loop\n")
+        assertContains(sandbox, "    DOTNET_CLI_TELEMETRY_OPTOUT: \"1\"\n")
+        // macOS 26 does not take ::ffff:127.0.0.1, which a socket of both families uses, for the loopback interface.
+        assertContains(sandbox, "    DOTNET_SYSTEM_NET_DISABLEIPV6: \"1\"\n")
+        assertContains(sandbox, "    UseSharedCompilation: \"false\"\n")
+        assertContains(sandbox, "  writable:\n    - ~/.nuget-loop\n    - ~/.dotnet-loop\n")
+        assertContains(sandbox, "      - api.nuget.org:443")
+        assertFalse("read_home" in sandbox, sandbox)
+    }
+
+    @Test
+    fun `with a packages lock json of any project, the restore is locked`() {
+        gitRepository()
+        solution()
+        tests()
+        file("test/Widgets.Tests/packages.lock.json", "{}\n")
+
+        assertEquals("dotnet restore --locked-mode -m:1 && dotnet test --no-restore -m:1", check())
+        assertEquals("dotnet restore --locked-mode && dotnet test --no-restore", check(LINUX))
+    }
+
+    @Test
+    fun `a project file alone is tested, whatever says that it holds tests`() {
+        gitRepository()
+        listOf(
+            testSdk,
+            "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>",
+            "<Project Sdk=\"MSTest.Sdk/4.0.0\" />",
+            "<Project><PackageReference Include=\"xunit.v3\" Version=\"3.2.0\" /></Project>",
+            "<Project><PackageReference Include=\"TUnit\" Version=\"1.5.0\" /></Project>",
+        ).forEach {
+            file("Widgets.Tests.csproj", it)
+            assertEquals("dotnet test -m:1", check(), it)
+        }
+    }
+
+    @Test
+    fun `a solution beside other build files is named, since dotnet does not choose`() {
+        gitRepository()
+        solution("My Widgets.sln")
+        tests()
+        file("Tool.csproj", "<Project />")
+        assertEquals("dotnet test 'My Widgets.sln' -m:1", check())
+
+        file("test/Widgets.Tests/packages.lock.json", "{}\n")
+        assertEquals("dotnet restore 'My Widgets.sln' --locked-mode -m:1 && dotnet test 'My Widgets.sln' --no-restore -m:1", check())
+    }
+
+    @Test
+    fun `several solutions, or several projects with none, get the placeholder`() {
+        gitRepository()
+        solution("A.sln")
+        solution("B.slnx")
+        tests()
+        assertContains(PLACEHOLDER, check())
+        assertContains(written(), "# The top folder has several build files: A.sln, B.slnx.")
+        assertContains(written(), "# dotnet test A.sln -m:1\n")
+        assertContains(sandboxBlock(), "NUGET_PACKAGES")
+
+        project.resolve("A.sln").deleteExisting()
+        project.resolve("B.slnx").deleteExisting()
+        file("A.csproj", "<Project />")
+        file("A.Tests.csproj", testSdk)
+        assertContains(PLACEHOLDER, check())
+        assertContains(written(), "several build files: A.Tests.csproj, A.csproj.")
+    }
+
+    @Test
+    fun `with no test project the check is a placeholder, since dotnet test passes with none`() {
+        gitRepository()
+        solution()
+        listOf(
+            "<Project Sdk=\"Microsoft.NET.Sdk\" />",
+            "<Project><!-- <PackageReference Include=\"Microsoft.NET.Test.Sdk\" /> --></Project>",
+            "<Project><PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup></Project>",
+        ).forEach {
+            tests(it)
+            assertContains(PLACEHOLDER, check(), message = it)
+            assertContains(written(), "# No project here has tests, and dotnet test passes with none.")
+            assertContains(written(), "# dotnet test -m:1\n")
+        }
+    }
+
+    @Test
+    fun `a solution of C and C++ projects alone is not a dotnet project`() {
+        gitRepository()
+        file("Widgets.sln", "Project(\"{8BC9CEB8}\") = \"Widgets\", \"Widgets.vcxproj\", \"{1}\"\n")
+        file("CMakeLists.txt", "enable_testing()\n")
+
+        assertContains(check(), "cmake -S . -B")
+    }
+
+    @Test
+    fun `a dotnet under the home folder is opened for reading`() {
+        gitRepository()
+        solution()
+        tests()
+        val dotnet =
+            home
+                .resolve(".dotnet")
+                .createDirectories()
+                .resolve("dotnet")
+                .also { it.writeText("") }
+
+        check(toolPaths = mapOf("dotnet" to dotnet))
+
+        assertContains(sandboxBlock(), "  read_home:\n    - ~/.dotnet\n")
+        assertContains(sandboxBlock(), "may read: the agent CLI and .NET.")
+    }
+
+    @Test
+    fun `a typed dotnet command keeps the sandbox setup`() {
+        gitRepository()
+        solution()
+        tests()
+
+        init("--force", stdin = "\ndotnet test -m:1 -c Release\n")
+        assertContains(written(), "run: \"dotnet test -m:1 -c Release\"")
+        assertContains(sandboxBlock(), "NUGET_PACKAGES: ~/.nuget-loop/packages")
+
+        init("--force", stdin = "\nmake test\n")
+        assertFalse("NUGET_PACKAGES" in sandboxBlock(), written())
+    }
+}
