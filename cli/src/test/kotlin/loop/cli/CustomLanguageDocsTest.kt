@@ -31,7 +31,8 @@ internal class CustomLanguageDocsTest : InitCommandFixture() {
 
     /** The YAML examples after [heading], up to the next one of any level. */
     private fun examples(heading: String): List<String> {
-        val section = page.substringAfter("\n$heading\n", "").substringBefore("\n#")
+        // Two # and a space: a script in an example starts with #!, and a comment with one #.
+        val section = page.substringAfter("\n$heading\n", "").split(HEADING).first()
         return YAML
             .findAll(section)
             .map { it.groupValues[1] }
@@ -178,6 +179,7 @@ internal class CustomLanguageDocsTest : InitCommandFixture() {
 
     private companion object {
         val YAML = Regex("""(?m)^```yaml\n([\s\S]*?)^```$""")
+        val HEADING = Regex("""\n##+ """)
         val PATHS = mapOf("zig" to "src/calc.zig", "elixir" to "test/calc_test.exs", "python" to "tests/test_calc.py")
     }
 }
