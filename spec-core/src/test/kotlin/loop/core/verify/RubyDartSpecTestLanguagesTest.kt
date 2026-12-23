@@ -591,6 +591,7 @@ class RubyDartSpecTestLanguagesTest {
             "rows.forAll {",
             "assertEquals(4, value)",
             "verify { calc.add(2, 2) }",
+            "coVerify(exactly = 1) { repository.save(4) }",
         )
         kotest.assertNoAssertions(
             "\"a list\" should {",
