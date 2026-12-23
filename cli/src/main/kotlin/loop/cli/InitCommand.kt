@@ -8,9 +8,12 @@ import com.github.ajalt.clikt.core.parse
 import com.github.ajalt.clikt.core.terminal
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
+import loop.cli.starter.CustomTool
 import loop.cli.starter.PROJECT_TYPES
 import loop.cli.starter.ProjectFolder
+import loop.cli.starter.Read
 import loop.cli.starter.StarterCheck
+import loop.cli.starter.joinedWith
 import loop.cli.starter.toolFolders
 import loop.cli.starter.yamlEscaped
 import loop.cli.starter.yamlValue
@@ -29,7 +32,8 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * `loop init` (r1-08): writes a commented starter `WORKFLOW.md` in the working folder, then runs `loop doctor` on it.
  * It asks for the tracker, the runner, the check command and the delivery, each with a default read from the folder:
- * the git remote, the agent CLIs on the `PATH` and the build files. `--yes` takes every default and reads nothing. It
+ * the git remote, the agent CLIs on the `PATH` and the build files. At a terminal, it asks two more questions about a tool
+ * that no project type knows, see [CustomTool]. `--yes` takes every default and reads nothing. It
  * refuses to replace an existing `WORKFLOW.md` unless given `--force`, and never writes auto merge. Tokens are
  * `keychain:` references on macOS and `$NAME` references elsewhere, where the keychain does not exist; the sandbox is
  * `seatbelt` on macOS and `none` elsewhere. Exits 0 once the file is written, whatever the doctor finds: a token not
@@ -110,7 +114,7 @@ class InitCommand(
             }
         val defaultRunner = StarterRunner.entries.firstOrNull { found.cli[it] != null } ?: StarterRunner.CLAUDE_CODE
         val runner = choose("Runner, from the agent CLIs claude, codex and agy", StarterRunner.entries, defaultRunner) { it.kind }
-        val check = askCheck(found.check)
+        val check = askCheck(found)
         val delivery =
             if (found.gitHubRepo == null) {
                 StarterDelivery.HUMAN
@@ -148,14 +152,57 @@ class InitCommand(
             else -> emptySet()
         }
 
-    private fun askCheck(default: StarterCheck): StarterCheck {
+    private fun askCheck(found: StarterFound): StarterCheck {
+        val default = found.check
         if (yes) return default
         val shown = default.command ?: "none found, a placeholder that fails until you set it"
         echo("Check command, which builds and tests the project [$shown]: ", trailingNewline = false)
-        val answer = readAnswer()
-        return when {
-            answer.isNullOrEmpty() || answer == default.command -> default
-            else -> default.typed(answer)
+        val answer = readAnswer() ?: return default
+        val check = if (answer.isEmpty() || answer == default.command) default else default.typed(answer)
+        return if (check.custom && terminal.terminalInfo.inputInteractive) askTool(check, found.baseBranch) else check
+    }
+
+    /**
+     * What the sandbox needs for the tool of [check], which no project type knows, asked at a terminal only: the hosts of
+     * its packages and its cache. An empty answer skips a question. The end of input at the first one leaves [check] as
+     * it is with no terminal.
+     */
+    private fun askTool(
+        check: StarterCheck,
+        baseBranch: String?,
+    ): StarterCheck {
+        val guards = CustomTool.guardsExample(baseBranch?.let(::yamlWord))
+        // Without a sandbox, no host is closed and no cache is apart.
+        if (!isMac(host)) return StarterCheck(check.command, check.comment, custom = true, guards = guards)
+        val custom = CustomTool(host, tool)
+        echo("Loop does not know this tool. Two questions for its sandbox follow, Return skips each.")
+        val hosts =
+            askMore("Package hosts the build downloads from, such as registry.example.com:443, separated by commas", custom::hosts)
+                ?: return check
+        val cache = askMore("Cache variable of the tool, such as TOOL_CACHE_DIR, to give it a folder of its own", custom::cache)
+        return StarterCheck(
+            check.command,
+            check.comment,
+            sandbox = custom.sandbox(check.command, hosts, cache.orEmpty()),
+            nextSteps = custom.closedTool(check.command),
+            custom = true,
+            guards = guards,
+        )
+    }
+
+    /** The list that [read] gives of the answer to [question], asked again while it refuses it; null at the end of input. */
+    private fun <T> askMore(
+        question: String,
+        read: (String) -> Read<List<T>>,
+    ): List<T>? {
+        while (true) {
+            echo("$question [none]: ", trailingNewline = false)
+            val answer = readAnswer() ?: return null
+            if (answer.isEmpty() || answer.lowercase() == "none") return emptyList()
+            when (val given = read(answer)) {
+                is Read.Given -> return given.value
+                is Read.Refused -> echo("${given.reason}.")
+            }
         }
     }
 
@@ -184,8 +231,8 @@ class InitCommand(
 
     /**
      * The token to store or export when it is missing, with where to make it and its permissions (Loop-516), then the
-     * check command to set when the check is the placeholder and the lines of the project type, then the sign in of a
-     * sandboxed runner unless the doctor found it [signedIn] (Loop-545), then the run.
+     * check command to set when the check is the placeholder and the lines of the project type, or what is not set up for
+     * a tool no type knows, then the sign in of a sandboxed runner unless the doctor found it [signedIn] (Loop-545), then the run.
      */
     private fun nextSteps(
         choices: StarterChoices,
@@ -213,6 +260,7 @@ class InitCommand(
             steps += "The check is a placeholder that fails. Set the check command in $WORKFLOW before the first run."
         }
         steps += choices.check.nextSteps
+        if (choices.check.custom) steps += CustomTool.nextSteps(choices.check, isMac(host))
         if (isMac(host) && !signedIn) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
         steps +=
             if (choices.tracker == StarterTracker.GITHUB) {
@@ -237,10 +285,6 @@ class InitCommand(
         fun isMac(host: Host): Boolean = host.osName.startsWith("Mac")
     }
 }
-
-/** The words as `a, b <word> c`. */
-private fun List<String>.joinedWith(word: String): String =
-    if (size <= 2) joinToString(" $word ") else dropLast(1).joinToString(", ") + " $word " + last()
 
 internal enum class StarterTracker(
     val word: String,
@@ -602,6 +646,7 @@ internal class StarterWorkflow(
             "    verify:\n" +
             "      checks:\n" +
             check() +
+            choices.check.guards.joinToString("") { "      $it\n" } +
             "    delivery:\n" +
             "      # human: a verified result waits for loop approve <issue>. loop init never turns on auto merge.\n" +
             "      policy: human\n" +
@@ -641,14 +686,16 @@ internal class StarterWorkflow(
         ).joinToString("\n\n", postfix = "\n")
     }
 
-    /** [text] as a YAML string, quoted unless it is a plain word no YAML reader takes for a number, a boolean or null. */
-    private fun yamlWord(text: String): String =
-        if (YAML_WORD.matches(text) && text.lowercase() !in YAML_KEYWORDS) text else "\"${yamlEscaped(text)}\""
-
     private companion object {
         const val PLACEHOLDER = "echo 'set the check command' >&2; exit 1"
         const val AGY_MODEL = "gemini-4-neon-high"
-        val YAML_WORD = Regex("[A-Za-z][A-Za-z0-9_./-]*")
-        val YAML_KEYWORDS = setOf("true", "false", "yes", "no", "on", "off", "y", "n", "null")
     }
 }
+
+/** [text] as a YAML string, quoted unless it is a plain word no YAML reader takes for a number, a boolean or null. */
+private fun yamlWord(text: String): String =
+    if (YAML_WORD.matches(text) && text.lowercase() !in YAML_KEYWORDS) text else "\"${yamlEscaped(text)}\""
+
+private val YAML_WORD = Regex("[A-Za-z][A-Za-z0-9_./-]*")
+
+private val YAML_KEYWORDS = setOf("true", "false", "yes", "no", "on", "off", "y", "n", "null")
