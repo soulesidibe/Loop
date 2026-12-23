@@ -98,6 +98,47 @@ internal class RubyProjectTest : ProjectTypeFixture() {
     }
 
     @Test
+    fun `a helper in the test folder is no test, since a run of it alone passes with none`() {
+        gitRepository()
+        gemfile("gem \"minitest\"")
+        file("Rakefile", "Rake::TestTask.new\n")
+        listOf("test_helper.rb", "test_helpers.rb", "test_support.rb", "test_case.rb", "dummy/test/test_helper.rb").forEach {
+            file("test/$it")
+            assertPlaceholder(it)
+            assertContains(written(), "# The folder test holds a helper and no test, and a run with no test passes.")
+            assertContains(written(), "# { bundle check || bundle install; } && bundle exec rake test\n")
+            assertContains(sandboxBlock(), "BUNDLE_PATH: ~/.bundle-loop/gems")
+            project.resolve("test").toFile().deleteRecursively()
+        }
+
+        // Its name starts as that of a helper, or it tests one.
+        listOf("test_helper_methods.rb", "test_helper_test.rb", "test_widget.rb").forEach {
+            file("test/test_helper.rb")
+            file("test/$it")
+            assertEquals("{ bundle check || bundle install; } && bundle exec rake test", check(), it)
+            project.resolve("test").toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a Rails application with a test helper alone runs its specs, or gets the placeholder`() {
+        gitRepository()
+        gemfile("gem \"rails\"", "gem \"rspec-rails\"")
+        file("bin/rails")
+        file("test/test_helper.rb")
+        assertPlaceholder("no test")
+        assertContains(written(), "# { bundle check || bundle install; } && bin/rails test\n")
+
+        file("spec/models/widget_spec.rb")
+        assertEquals("{ bundle check || bundle install; } && bundle exec rspec", check())
+
+        // The specs are tests, so what is missing is their tool.
+        gemfile("gem \"rails\"")
+        assertPlaceholder("no RSpec")
+        assertContains(written(), "# No test tool is clear from the Gemfile and the Rakefile.")
+    }
+
+    @Test
     fun `a Rails application on a database server says that the sandbox closes its socket`() {
         gitRepository()
         gemfile("gem \"rails\"", "gem \"pg\"")

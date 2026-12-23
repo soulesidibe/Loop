@@ -74,7 +74,7 @@ internal class InitCommandTest : InitCommandFixture() {
         val text = written()
         assertContains(text, "  kind: files\n")
         assertContains(text, "    dir: .loop/issues\n")
-        assertFalse("github" in text, text)
+        assertFalse("kind: github" in text, text)
         assertFalse("pull_request" in text, text)
         assertTrue(project.resolve(".loop/issues").isDirectory())
         assertLoads(MAC)
@@ -196,7 +196,7 @@ internal class InitCommandTest : InitCommandFixture() {
         val result = init("--force", stdin = "\n\n\npull-request\n")
         assertEquals(0, result.statusCode, result.output)
         assertLoads(MAC)
-        return Regex("""(?m)^        base: (.+)$""").find(written())?.groupValues?.get(1)
+        return Regex("""(?m)^        base: (.+)$""").find(written().substringAfter("pull_request:"))?.groupValues?.get(1)
     }
 
     @Test

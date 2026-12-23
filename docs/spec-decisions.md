@@ -4678,7 +4678,7 @@ Tests: `spec-core/src/test/kotlin/loop/core/sandbox/MavenEnvTest.kt`, and `Maven
 **For all of them:**
 
 - **A cache of its own for each tool.** The sandboxed processes never write in the cache that you use. So an agent cannot change the packages of your other projects. A check after an attempt has no network. It uses the packages that the attempt put in this cache.
-- **`github.com` stays closed**, as for [Swift packages](#the-base-branch-and-the-default-checks-of-loop-init-fix). `loop init` finds dependencies from GitHub in CMake's `FetchContent`, in a `Gemfile` and in a `pubspec.yaml`. It then writes the setting in a comment and names it in its last lines.
+- **`github.com` stays closed**, as for [Swift packages](#the-base-branch-and-the-default-checks-of-loop-init-fix). `loop init` finds dependencies from GitHub in CMake's `FetchContent`, in a `Gemfile` and in a `pubspec.yaml`. `loop init` then writes the setting in a comment of the workflow. The last lines of the output name the setting too.
 - **A placeholder when a test run proves nothing.** `dotnet test` passes on a solution with no test project. `loop init` also writes the placeholder when it finds several solutions, vcpkg or Conan, a Dart workspace, or generated code that is not in git. The comment gives an example command.
 - **No type for Meson, Make and Autotools.** They keep the placeholder.
 
@@ -4698,7 +4698,7 @@ Tests: `spec-core/src/test/kotlin/loop/core/sandbox/MavenEnvTest.kt`, and `Maven
 
 - **A `Gemfile` alone is not a Ruby project.** Xcode and Android projects often have one for their release tool. These types also come first in the list.
 - **The `PATH` in the check.** The check uses the first `ruby` on the `PATH` of `loop run`, because Loop [keeps the order of the `PATH`](#the-path-of-a-sandboxed-check-fix). The first version of this check put the folder of the `ruby` that `loop init` found in front itself.
-- **The frozen lock file.** `BUNDLE_FROZEN=true` stops Bundler when `Gemfile.lock` does not agree with the `Gemfile`. Without it, Bundler changes the file, and the result has a change that nobody asked for. The check also fails when the lock file does not name the platform of the Mac.
+- **The frozen lock file.** `BUNDLE_FROZEN=true` stops Bundler when `Gemfile.lock` does not agree with the `Gemfile`. Without this variable, Bundler changes `Gemfile.lock`, and the result has a change that nobody asked for. The check also fails when the lock file does not name the platform of the Mac.
 
 **Dart and Flutter:**
 
@@ -4846,10 +4846,30 @@ The tests are in `spec-core/src/test/kotlin/loop/core/verify/TestCountsTest.kt` 
 - **The cache is a variable, not a folder.** The home folder of an agent is not the home folder of a check. So a tool that uses `~` by itself has two caches, and a check with no network finds nothing in its own. A variable of `sandbox.env` gives both the same folder. From `ZIG_GLOBAL_CACHE_DIR`, `loop init` makes `~/.zig-loop`. The answer can also name a folder, as `NAME=folder`.
 - **Folders it refuses for the cache.** These are the home folder, a folder that holds it, the folder of the project, and a folder that can hold a login. The last group has the secret folders of the profiles, `LOOP_HOME`, the homes of the agent CLIs, and the usual places of package managers, such as `~/.cargo` and `~/.m2`. `loop init` follows links first. `loop init` refuses the names that `sandbox.env` refuses, with the same reason.
 - **The tool itself.** When the `PATH` finds the first word of the command in the home folder, `loop init` adds its folder to `read_home`. It also adds the folder of the real file, and the `lib` folder next to a `bin` folder. It never opens the home folder itself or a folder that can hold a login. Then its last lines tell the user to move the tool.
-- **The test patterns stay off.** `loop init` writes an example of `verify.guards` as a comment. It becomes a setting when the user removes one `#` from each line. The example has `base` when the base branch is not `main`.
+- **The test patterns stay off.** `loop init` writes an example of the patterns as a comment. It becomes a setting when the user removes one `#` from each line. On Linux, the example is the whole `verify.guards` key, with `base` when the base branch is not `main`. On macOS, `guards` is a setting, and the example has only `deny` and `languages`, see [the guards of `loop init`](#the-guards-and-the-acceptance-commands-of-loop-init-extension).
 - **`read_home` names what it holds.** For a tool that Loop does not know, and for Swift and Xcode, the comment named the JDKs. The list holds none there, so the comment now names only the agent CLI.
 
 The tests are in `cli/src/test/kotlin/loop/cli/starter/CustomToolTest.kt` and `cli/src/test/kotlin/loop/cli/CustomLanguageDocsTest.kt`. The second file loads every example of the page and checks its patterns.
+
+### The guards and the acceptance commands of `loop init` (extension)
+
+On macOS, `loop init` now writes the readiness section, `diff_policy`, `acceptance_commands` and `verify.guards`. Before, the file had one check command, and the user had to find the other keys. The delivery does not change: each result waits for `loop approve`. The file for Linux does not change, except for the remote. Existing workflows do not change.
+
+- **The languages come from the tests, not from the type of the project.** A Go service can have JavaScript tests. So `TestLanguageFinder` counts the tests of every language that Loop knows, in the files that git tracks. It uses `TestCounts`, as `loop doctor` does, so both count the same way. `loop init` writes the languages that have at least one test.
+- **`kotest` and `quick`.** Each one replaces a built in language, and one file has one reader. So `loop init` counts them apart. It writes `kotest` in place of `kotlin`, or `quick` in place of `swift`, when the replacement finds more tests. It also does so when both counts stop before the first test. The replacement reads all that the built in language reads, so no test is lost.
+- **Vendored tests do not count.** The tests of a library in `node_modules`, `bower_components`, `vendor`, `third_party`, `Pods` or `Carthage` are not the tests of the project. They do not turn the test guards on. A folder such as `packages` or `external` counts, because a project can use this name for its own code. The guards and `loop doctor` still read vendored tests that git tracks. So the doctor can show more tests than `loop init` counted.
+- **`kotlin` and `swift` are in the list when they have tests.** The guards always read them. The name shows the user what the guards read.
+- **The count has a limit.** It stops after 5 seconds, or after 2 seconds for one language. It tries no glob on a file whose extension is of no known language. When a count stops before the first test, `loop init` still writes the language if it has test files.
+- **No test gives no `deny`.** The deny guards pass when they read no test. An active `deny` would then look like a proof that no test was lost. So `deny` and `languages` are a comment that tells the user how to turn them on.
+- **`guards.base` is a name that git finds here.** The guards compare in the repository of the user, and the pull request uses the name of the branch on GitHub. The user may have no local branch with this name. `loop init` then writes the fetched one, such as `origin/develop`. Without this, `diff_policy` could not run on a result with no pull request delivery.
+- **With nothing fetched, `guards.base` is the local `main`, then the local `master`, then the current branch.** The user can run `loop init` on a feature branch. The same order applies when the recorded default branch of the remote is no longer there. The base of the pull request does not change: it is the current branch, as before.
+- **No base known.** On a detached `HEAD` with nothing fetched and no local `main` or `master`, `loop init` writes no `base`. The guards then take `main`, and each issue parks when there is no `main`. A comment tells the user to name the branch before the first run.
+- **`loop doctor` checks the base.** A branch can get another name after `loop init`. In a clone workspace, `diff_policy` then cannot run, and the issue parks after the agent worked. So the doctor gives a `warn` line when `guards.base` is not a commit of the project repository. It resolves the name as the engine does. There is no line for a kind with a pull request delivery, because its checks take the fetched base. There is also no line when hooks make the workspaces, or when the repository has no commit.
+- **The last lines.** An issue without the section `## Acceptance criteria` waits. So on macOS, the last lines of `loop init` show this section and a criterion with a command.
+- **The remote.** `delivery.pull_request.remote` is `origin` by default. When the GitHub remote has another name, `loop run` did not start on the file. `loop init` now writes the name, on Linux too.
+- **The prompt.** It tells the agent not to change the protected files, and not to delete, skip or weaken a test. Without this, the agent learns it only when Loop refuses the result.
+
+The tests are in `cli/src/test/kotlin/loop/cli/InitGuardsTest.kt` and `cli/src/test/kotlin/loop/cli/starter/TestLanguageFinderTest.kt`. The tests of the doctor line are in `cli/src/test/kotlin/loop/cli/DoctorCommandTest.kt`. `cli/src/test/kotlin/loop/cli/InitLinuxFileTest.kt` compares the files for Linux with saved ones, byte for byte.
 
 ## Spec changes log
 

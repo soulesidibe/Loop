@@ -44,9 +44,9 @@ internal class CustomToolTest : InitCommandFixture() {
     /** The written example with one `#` removed from each of its lines, as the user turns it on. */
     private fun turnedOn(text: String): String {
         val lines = text.lines()
-        val start = lines.indexOfFirst { it.startsWith("      #guards:") }
+        val start = lines.indexOfFirst { it.trimStart().startsWith("#deny:") || it.trimStart().startsWith("#guards:") }
         assertTrue(start >= 0, text)
-        val end = (start until lines.size).first { !lines[it].startsWith("      #") }
+        val end = (start until lines.size).first { !lines[it].trimStart().startsWith("#") }
         return lines.mapIndexed { at, line -> if (at in start until end) line.replaceFirst("#", "") else line }.joinToString("\n")
     }
 
@@ -95,7 +95,7 @@ internal class CustomToolTest : InitCommandFixture() {
 
             assertFalse("Package hosts" in result.stdout, result.output)
             assertFalse("Cache variable" in result.stdout, result.output)
-            assertFalse("guards:" in written(), written())
+            assertFalse("my-language" in written(), written())
             assertFalse("custom-language" in result.stdout, result.output)
         }
     }
@@ -127,7 +127,7 @@ internal class CustomToolTest : InitCommandFixture() {
             assertFalse("Package hosts" in result.stdout, result.output)
         }
         val text = written()
-        assertFalse("guards:" in text, text)
+        assertFalse("my-language" in text, text)
         assertFalse("read_home" in text, text)
         assertFalse("ziglang.org" in text, text)
         assertLoads(MAC)
@@ -265,6 +265,8 @@ internal class CustomToolTest : InitCommandFixture() {
         typed("zig build test", "", "")
         val text = written()
         assertLoads(MAC)
+        // Two guards keys in one file are an error.
+        assertEquals(1, Regex("(?m)^[ #]*guards:").findAll(text).count(), text)
 
         workflow.writeText(turnedOn(text))
 
@@ -290,14 +292,16 @@ internal class CustomToolTest : InitCommandFixture() {
     }
 
     @Test
-    fun `the example names the base branch when it is not main`() {
-        repo.git("checkout", "-b", "trunk")
+    fun `the guards name the base branch, and on Linux the example does when it is not main`() {
+        repo.git("branch", "-m", "trunk")
 
         typed("zig build test", "", "")
+        assertContains(written(), "        base: trunk\n")
 
+        typed("zig build test", osName = LINUX)
         assertContains(written(), "      #  base: trunk\n")
         workflow.writeText(turnedOn(written()))
-        assertLoads(MAC)
+        assertLoads(LINUX)
     }
 
     @Test

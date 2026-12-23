@@ -26,7 +26,7 @@ Zig needs one more step when the project has packages, see [the example](#zig).
 
 An empty answer is always safe. You can add the part to `WORKFLOW.md` later.
 
-`loop init` also opens the folder of the tool when it is in your home folder. It writes an example of the test patterns as a comment. Its last lines name each part that you did not set up.
+`loop init` also opens the folder of the tool when it is in your home folder. When it finds no test that Loop can read, it writes an example of the test patterns as a comment. Its last lines name each part that you did not set up.
 
 `loop init --yes` asks nothing and writes no example. It also asks nothing more when its input is not a terminal. On Linux, there is no sandbox, so parts 2 and 3 do not apply.
 
@@ -108,7 +108,14 @@ Never open a folder that holds a login, such as `~/.config` or `~/.aws`. `loop i
 
 The test guards refute a result that deletes tests, skips tests or weakens assertions. For a language that Loop knows, its name is enough: `languages: [python]`. The [list of these languages](spec-decisions.md#the-languages-a-workflow-names-in-guardslanguages-extension) is in the decisions.
 
-For any other language, describe its tests. `loop init` writes this example as a comment. Change the patterns, then remove the first `#` of each line, from `#guards:` to the end of the example:
+On macOS, `loop init` counts the tests in the files that git tracks. When it finds tests in the languages that Loop knows, it turns on the guards for these languages. The guards then read no test of another language, until you add its patterns.
+
+For any other language, describe its tests. When `loop init` finds no test, it writes the example below as a comment. To use it:
+
+1. Change the patterns.
+2. Remove the first `#` of each line of the example. On macOS, start at `#deny:`, because `guards:` is already a setting. On Linux, start at `#guards:`.
+
+The result looks like this. On macOS, `guards` also has `base` and `protect`:
 
 ```yaml
 kinds:

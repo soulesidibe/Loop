@@ -19,12 +19,15 @@ import loop.core.verify.DenyGuards
 import loop.core.verify.TestCount
 import loop.core.verify.TestCounts
 import loop.core.verify.WorkspaceGit
+import loop.core.workflow.CheckConfig
 import loop.core.workflow.ConfigValue
+import loop.core.workflow.GuardsConfig
 import loop.core.workflow.NamedTestLanguages
 import loop.core.workflow.TestLanguage
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
 import loop.core.workspace.CloneGitVersion
+import loop.core.workspace.WorkspaceClones
 import loop.tracker.github.GitHubTracker
 import loop.tracker.github.GitHubTrackerSettings
 import java.io.File
@@ -225,7 +228,7 @@ class DoctorCommand(
         }
         if (draft != null) lines += readerLines(draft)
         draft?.let { androidSdkLine(it) }?.let { lines += it }
-        if (draft != null) lines += guardLines(draft)
+        if (draft != null) lines += guardsBaseLines(draft) + guardLines(draft)
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
         // Lines name secrets, never their values; the redactor is a second guard over the values read.
@@ -265,6 +268,46 @@ class DoctorCommand(
             "set $ANDROID_HOME in sandbox.env of ${workflow.path} to the SDK folder Android Studio shows under Settings, " +
                 "Languages & Frameworks, Android SDK, and add that folder to sandbox.read_home, or install the SDK there",
         )
+    }
+
+    /**
+     * A warning per `guards.base` of [workflow] that is not a commit of the project repository, which every check that
+     * reads the diff then refuses, after the agent worked. None for what the engine resolves elsewhere: a pull request
+     * delivery takes its fetched base, and a workspace of hooks its own refs. None for a repository with no commit, where
+     * no branch exists yet.
+     */
+    private fun guardsBaseLines(workflow: WorkflowFile): List<DoctorLine> {
+        if (workflow.workspaceGit != WorkspaceGitMode.Clone) return emptyList()
+        val kinds =
+            workflow.config.kinds
+                ?.named
+                .orEmpty()
+                .filterValues { kind -> kind.delivery.pullRequest == null && kind.checks.any { it is CheckConfig.DiffPolicy } }
+        val folder = workflow.path.parent
+        val git = WorkspaceGit(host.rawEnv, timeout = GUARDS_GIT_TIMEOUT)
+        // The resolution of the engine, in the same repository.
+        val project = WorkspaceClones(folder, git)
+        return try {
+            if (kinds.isEmpty() || project.projectCommit("HEAD") == null) return emptyList()
+            kinds.entries
+                .groupBy({ it.value.guards?.base ?: GuardsConfig.DEFAULT_BASE }, { "kinds.${it.key}.verify.guards.base" })
+                .filterKeys { project.projectCommit(it) == null }
+                .map { (base, keys) ->
+                    val current = git.run(folder, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.trim()
+                    val other =
+                        listOf("main", "master", "origin/main", "origin/master", current)
+                            .firstOrNull { it.isNotEmpty() && project.projectCommit(it) != null }
+                    DoctorLine(
+                        Status.WARN,
+                        GUARDS,
+                        "the base $base is not a commit of $folder, so diff_policy cannot run and every issue parks after the agent worked",
+                        "set ${keys.joinToString(" and ")} to a branch of this repository" + other?.let { ", such as $it" }.orEmpty(),
+                    )
+                }
+        } catch (e: IOException) {
+            // The git line or the workflow line tells why git does not run.
+            emptyList()
+        }
     }
 
     /**

@@ -13,9 +13,11 @@ internal object RubyProject : ProjectType {
     override fun check(folder: ProjectFolder): StarterCheck? {
         if (GEMFILE !in folder.names || "pubspec.yaml" in folder.names) return null
         val specs = "spec" in folder.names && folder.filesNamed { it.endsWith("_spec.rb") }.any { it.under(folder, "spec") }
-        val tests = "test" in folder.names && folder.filesNamed { TEST_FILE.matches(it) }.any { it.under(folder, "test") }
+        val testFiles =
+            if ("test" in folder.names) folder.filesNamed(TEST_FILE::matches).filter { it.under(folder, "test") } else emptyList()
+        val tests = testFiles.any { !TEST_HELPER.matches(it.name) }
         val gemspecs = folder.names.filter { it.endsWith(".gemspec") }.sorted()
-        if (!specs && !tests && gemspecs.isEmpty() && "config.ru" !in folder.names) return null
+        if (!specs && testFiles.isEmpty() && gemspecs.isEmpty() && "config.ru" !in folder.names) return null
 
         val gemfile = folder.text(GEMFILE).orEmpty().withoutComments()
         val lock = if (folder.inClone(LOCK)) folder.text(LOCK) else null
@@ -33,7 +35,13 @@ internal object RubyProject : ProjectType {
         return StarterCheck(
             (prefix + commands).joinToString(" && ").takeIf { commands.isNotEmpty() },
             comment =
-                if (commands.isEmpty()) {
+                if (commands.isEmpty() && !specs && !tests && testFiles.isNotEmpty()) {
+                    listOf(
+                        "The folder test holds a helper and no test, and a run with no test passes. Add a test, then set the",
+                        "check command, such as",
+                        (prefix + (testCommand(folder) ?: RSPEC)).joinToString(" && "),
+                    )
+                } else if (commands.isEmpty()) {
                     listOf(
                         "No test tool is clear from the $GEMFILE and the Rakefile. Set the check command, such as",
                         (prefix + RSPEC).joinToString(" && "),
@@ -43,7 +51,7 @@ internal object RubyProject : ProjectType {
                 },
             sandbox = sandbox(folder) + (closed?.setup ?: SandboxSetup()),
             nextSteps = if (closed != null && folder.sandboxed) listOf(closed.step) else emptyList(),
-            runsTool = { command -> command.split(' ').any { it in TOOLS } },
+            runsTool = StarterCheck.uses("bundle", "rake", "rspec", "bin/rails", "bin/rake", "bin/rspec"),
         )
     }
 
@@ -125,9 +133,11 @@ internal object RubyProject : ProjectType {
     private const val SYSTEM_RUBY = "/usr/bin/ruby"
 
     private val RAKEFILES = listOf("Rakefile", "rakefile", "Rakefile.rb")
-    private val TOOLS = setOf("bundle", "rake", "rspec", "bin/rails", "bin/rake", "bin/rspec")
 
     private val TEST_FILE = Regex("""test_.+\.rb|.+_test\.rb""")
+
+    /** What the tests load, named as a test: a run of it alone passes with no test. */
+    private val TEST_HELPER = Regex("""test_(?:helpers?|support|case)\.rb""")
     private val RSPEC_GEM = Regex("""(?<![\w-])rspec(?:-core|-rails)?(?![\w-])""")
 
     /** A test task of Rake or Minitest, with its name when it is a literal. */
