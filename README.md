@@ -10,9 +10,10 @@ The sandbox needs macOS. On Linux, agents run with your user's access. Windows i
 
 Each issue gets its own workspace, on its own branch. `loop init` writes the first parts of this setup in `WORKFLOW.md`, and you add the rest:
 
-- **By default:** the sandbox on macOS, one check command, and your approval before Loop delivers.
+- **By default:** one check command, and your approval before Loop delivers.
+- **By default on macOS:** also the sandbox, acceptance commands, protected paths, and the test guards when Loop finds tests that it can read.
 - **If you choose it in `loop init`:** a pull request after your approval.
-- **You add:** acceptance commands, protected paths, test guards, holdout checks, the merge risk assessment and auto merge.
+- **You add:** holdout checks, the merge risk assessment and auto merge. On Linux, you also add acceptance commands, protected paths and test guards.
 
 See [verification](#verification) and [delivery](#delivery) for each part.
 
@@ -300,11 +301,18 @@ loop init
   You can type the command of any other tool. When `loop init` does not know this tool, it asks two more questions on macOS: the hosts of its packages, and the variable that names its cache. An empty answer skips a question. See [Set up a language that Loop does not know](docs/custom-language.md).
 
   The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
-- **The delivery:** human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. `loop init` never turns on auto merge. The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch.
+- **The delivery:** human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. `loop init` never turns on auto merge. The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch. When the GitHub remote is not named `origin`, `loop init` also writes its name in `delivery.pull_request.remote`.
 
 `loop init` writes a commented `WORKFLOW.md`. The front matter of this file configures Loop, and its body is the prompt.
 
 On macOS, the `sandbox:` block is `kind: seatbelt` with `workspace.git: clone`. Loop reads the GitHub token from its keychain file (`keychain:github-token`). On Linux, the block is `kind: none`, so the agents run unsandboxed with your user's access. Loop reads the token from `$GITHUB_TOKEN`. The workspaces go in `../<folder>-workspaces`, next to your repository, so an agent never works inside your checkout. `loop init` refuses to replace an existing `WORKFLOW.md` unless you give `--force`.
+
+On macOS, `loop init` also writes these parts:
+
+- **`ready`:** Loop works only an issue that has a section `## Acceptance criteria`. On another issue, Loop writes a comment and adds the label `needs-info`.
+- **`acceptance_commands`:** Loop runs the command of each criterion that has one, such as `` - [ ] `test -f hello.txt` passes ``.
+- **`guards.protect`:** a change to `WORKFLOW.md`, `.github/workflows/` or `.github/actions/` stops the issue.
+- **`guards.deny`:** Loop refutes a result that deletes tests, skips tests or weakens assertions. `loop init` counts the tests in the files that git tracks, and names their languages in `guards.languages`. When it finds no test, `deny` and `languages` are a comment.
 
 At the end, `loop init` runs `loop doctor` on the new file. Then it prints what is left to do:
 
@@ -527,7 +535,7 @@ The sandbox blocks `github.com`. If your dependencies come from there, `loop ini
 
 If `loop init` wrote the placeholder check, replace it before the first run. In `WORKFLOW.md`, put the command that builds and tests your project. Otherwise, the run ends in a failed check.
 
-With the `github` tracker, a new repository has no `ready-for-agent` label yet, and Loop does not create this label. Create it first, on the Labels page of the repository or with `gh label create ready-for-agent`. Then open your first issue and put the label on it. `loop doctor` warns while a label of `tracker.required_labels` is missing on the repository.
+With the `github` tracker, a new repository has no `ready-for-agent` label yet, and Loop does not create this label. Create it first, on the Labels page of the repository or with `gh label create ready-for-agent`. Then open your first issue. On macOS, give it a section `## Acceptance criteria`. Put the label on it. `loop doctor` warns while a label of `tracker.required_labels` is missing on the repository.
 
 With the `files` tracker, create `.loop/issues/demo-1-hello.md`:
 
@@ -544,6 +552,10 @@ blocked_by: []
 ## What
 
 Create `hello.txt` with one line of text.
+
+## Acceptance criteria
+
+- [ ] `test -f hello.txt` passes
 ```
 
 Run one tick and inspect the trace:
@@ -553,7 +565,7 @@ loop run --once
 loop trace demo-1
 ```
 
-The agent works in `../<folder>-workspaces/demo-1/`. It creates `hello.txt`, commits it and hands the issue off. Then Loop runs the check command in the workspace. A verified result waits for your approval. `loop approve demo-1` moves the issue to `review`. Under pull request delivery, `loop approve demo-1` opens the pull request first, then moves the issue to `review`.
+The agent works in `../<folder>-workspaces/demo-1/`. It creates `hello.txt`, commits it and hands the issue off. Then Loop runs the check command in the workspace. On macOS, Loop also checks the guards and runs the command of the criterion. A verified result waits for your approval. `loop approve demo-1` moves the issue to `review`. Under pull request delivery, `loop approve demo-1` opens the pull request first, then moves the issue to `review`.
 
 Loop keeps its own store in `~/.loop`. Under `kind: seatbelt`, the post-attempt audit also records any sandbox denial or refused outbound connection in `loop trace demo-1`. An example is a registry that is not in `sandbox.network.allow`.
 
@@ -569,7 +581,7 @@ With the `github` tracker, the issue gets `needs-review`. But GitHub has no bran
 
 For more:
 
-- Add guards and holdout checks to `kinds:`.
+- Add holdout checks to `kinds:`. On Linux, also add guards.
 - List the hosts that your build reaches in `sandbox.network.allow`.
 - See [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) for sandbox and token setup.
 - See Loop's own [`WORKFLOW.md`](WORKFLOW.md) for a complete production example.

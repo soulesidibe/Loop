@@ -201,43 +201,66 @@ internal class CustomTool(
 
         /**
          * The example of `verify.guards`, a comment that becomes a setting when one `#` goes from each line: a line of
-         * text has two. The guards compare with `main`, so another [base] is named.
+         * text has two. The guards compare with `main`, so another [base] is named. For Linux, where init writes no
+         * `guards` of its own.
          */
         fun guardsExample(base: String?): List<String> =
+            explained("Loop cannot tell which tests this project has", from = "guards:") +
+                "#guards:" +
+                listOfNotNull(DENY, base?.takeIf { it != "main" }?.let { "base: $it" }).map { "#  $it" } +
+                LANGUAGES.map { "#  $it" }
+
+        /** The same example for the `guards` that init writes on macOS, which already have a base: their other keys. */
+        fun testsExample(): List<String> =
+            explained("Loop found no test that it can read", from = "deny:") + (listOf(DENY) + LANGUAGES).map { "#$it" }
+
+        private fun explained(
+            why: String,
+            from: String,
+        ): List<String> =
             """
-            |# The test guards are off: Loop cannot tell which tests this project has. They refute a result that deletes tests,
+            |# The test guards are off: $why. They refute a result that deletes tests,
             |# skips them or weakens their assertions. To turn them on, change the patterns, remove the first # of each line
-            |# from guards: on, and run loop doctor. For a language Loop knows, its name is enough: languages: [python]
+            |# from $from on, and run loop doctor. For a language Loop knows, its name is enough: languages: [python]
             |# See $DOCS
-            |#guards:
-            |#  deny: [deleted_tests, added_skips, weaker_assertions]
-            |${base?.takeIf { it != "main" }?.let { "#  base: $it\n" }.orEmpty()}#  languages:
-            |#    - name: my-language
-            |#      files: ["test/**/*.ext", "**/*_test.ext"]
-            |#      # Java regular expressions. The first group of test is the name of the test.
-            |#      test: '^\s*test\s+"([^"]+)"'
-            |#      skip: '\bskip\b'
-            |#      assertion: '\b(?:assert|expect)\w*'
-            |#      line_comment: "//"
             """.trimMargin().lines()
 
-        /** The last lines of init on [check], of a tool it does not know: what is not set up, and where to read how. */
+        const val DENY = "deny: [deleted_tests, added_skips, weaker_assertions]"
+
+        private val LANGUAGES =
+            """
+            |languages:
+            |  - name: my-language
+            |    files: ["test/**/*.ext", "**/*_test.ext"]
+            |    # Java regular expressions. The first group of test is the name of the test.
+            |    test: '^\s*test\s+"([^"]+)"'
+            |    skip: '\bskip\b'
+            |    assertion: '\b(?:assert|expect)\w*'
+            |    line_comment: "//"
+            """.trimMargin().lines()
+
+        /**
+         * The last lines of init on [check], of a tool it does not know: what is not set up, and where to read how.
+         * [guarded] when init turned on the test guards for the tests it found.
+         */
         fun nextSteps(
             check: StarterCheck,
             sandboxed: Boolean,
+            guarded: Boolean,
         ): List<String> {
             val missing =
                 listOfNotNull(
                     "the package hosts".takeIf { sandboxed && check.sandbox.hosts.isEmpty() },
                     "the cache folder".takeIf { sandboxed && check.sandbox.env.isEmpty() },
-                    "the test guards",
+                    "the test guards".takeIf { !guarded },
                 )
+            if (missing.isEmpty()) return emptyList()
             val guards =
                 "To turn on the test guards, fill in the guards example in ${InitCommand.WORKFLOW}. " +
                     "loop doctor then shows how many tests your patterns find."
             return listOfNotNull(
                 "Not set up yet for this project: ${missing.joinedWith("and")}.",
-                guards.takeIf { check.guards.isNotEmpty() },
+                guards.takeIf { check.guards.isNotEmpty() && !guarded },
                 "See $DOCS",
             )
         }

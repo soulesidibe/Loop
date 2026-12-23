@@ -4845,10 +4845,26 @@ The tests are in `spec-core/src/test/kotlin/loop/core/verify/TestCountsTest.kt` 
 - **The cache is a variable, not a folder.** The home folder of an agent is not the home folder of a check. So a tool that uses `~` by itself has two caches, and a check with no network finds nothing in its own. A variable of `sandbox.env` gives both the same folder. From `ZIG_GLOBAL_CACHE_DIR`, `loop init` makes `~/.zig-loop`. The answer can also name a folder, as `NAME=folder`.
 - **Folders it refuses for the cache.** These are the home folder, a folder that holds it, the folder of the project, and a folder that can hold a login. The last group has the secret folders of the profiles, `LOOP_HOME`, the homes of the agent CLIs, and the usual places of package managers, such as `~/.cargo` and `~/.m2`. `loop init` follows links first. `loop init` refuses the names that `sandbox.env` refuses, with the same reason.
 - **The tool itself.** When the `PATH` finds the first word of the command in the home folder, `loop init` adds its folder to `read_home`. It also adds the folder of the real file, and the `lib` folder next to a `bin` folder. It never opens the home folder itself or a folder that can hold a login. Then its last lines tell the user to move the tool.
-- **The test patterns stay off.** `loop init` writes an example of `verify.guards` as a comment. It becomes a setting when the user removes one `#` from each line. The example has `base` when the base branch is not `main`.
+- **The test patterns stay off.** `loop init` writes an example of the patterns as a comment. It becomes a setting when the user removes one `#` from each line. On Linux, the example is the whole `verify.guards` key, with `base` when the base branch is not `main`. On macOS, `guards` is a setting, and the example has only `deny` and `languages`, see [the guards of `loop init`](#the-guards-and-the-acceptance-commands-of-loop-init-extension).
 - **`read_home` names what it holds.** For a tool that Loop does not know, and for Swift and Xcode, the comment named the JDKs. The list holds none there, so the comment now names only the agent CLI.
 
 The tests are in `cli/src/test/kotlin/loop/cli/starter/CustomToolTest.kt` and `cli/src/test/kotlin/loop/cli/CustomLanguageDocsTest.kt`. The second file loads every example of the page and checks its patterns.
+
+### The guards and the acceptance commands of `loop init` (extension)
+
+On macOS, `loop init` now writes the readiness section, `diff_policy`, `acceptance_commands` and `verify.guards`. Before, the file had one check command, and the user had to find the other keys. The delivery does not change: each result waits for `loop approve`. The file for Linux does not change, except for the remote. Existing workflows do not change.
+
+- **The languages come from the tests, not from the type of the project.** A Go service can have JavaScript tests. So `TestLanguageFinder` counts the tests of every language that Loop knows, in the files that git tracks. It uses `TestCounts`, as `loop doctor` does, so both count the same way. `loop init` writes the languages that have at least one test.
+- **`kotest` and `quick`.** Each one replaces a built in language, and one file has one reader. So `loop init` counts them apart. It writes `kotest` in place of `kotlin`, or `quick` in place of `swift`, only when the replacement finds more tests.
+- **`kotlin` and `swift` are in the list when they have tests.** The guards always read them. The name shows the user what the guards read.
+- **The count has a limit.** It stops after 5 seconds, or after 2 seconds for one language. It tries no glob on a file whose extension is of no known language. When a count stops before the first test, `loop init` still writes the language if it has test files.
+- **No test gives no `deny`.** The deny guards pass when they read no test. An active `deny` would then look like a proof that no test was lost. So `deny` and `languages` are a comment that tells the user how to turn them on.
+- **`guards.base` is a name that git finds here.** The guards compare in the repository of the user, and the pull request uses the name of the branch on GitHub. The user may have no local branch with this name. `loop init` then writes the fetched one, such as `origin/develop`. Without this, `diff_policy` could not run on a result with no pull request delivery.
+- **No base known.** On a detached `HEAD` with nothing fetched, `loop init` writes no `base`, so the guards use `main`. A comment tells the user where to name another branch.
+- **The remote.** `delivery.pull_request.remote` is `origin` by default. When the GitHub remote has another name, `loop run` did not start on the file. `loop init` now writes the name, on Linux too.
+- **The prompt.** It tells the agent not to change the protected files, and not to delete, skip or weaken a test. Without this, the agent learns it only when Loop refuses the result.
+
+The tests are in `cli/src/test/kotlin/loop/cli/InitGuardsTest.kt` and `cli/src/test/kotlin/loop/cli/starter/TestLanguageFinderTest.kt`. `cli/src/test/kotlin/loop/cli/InitLinuxFileTest.kt` compares the files for Linux with saved ones, byte for byte.
 
 ## Spec changes log
 
