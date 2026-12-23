@@ -154,7 +154,7 @@ object CoreChecks {
                     .mapNotNull { change -> protectedMatch(git.root, protectedPaths, change)?.let { change to it } }
                     .sortedBy { it.first.path }
             val guarded = check.deny.isNotEmpty()
-            val tests = if (guarded) testFiles(git, mergeBase, changes, check.languages) { git.root.readText(it) } else emptyList()
+            val tests = if (guarded) testFiles(git, mergeBase, changes, check.languages) { workingText(git.root, it) } else emptyList()
             val headTests = if (guarded) testFiles(git, mergeBase, headChanges, check.languages) { git.blob("HEAD:$it") } else emptyList()
             val findings = guardFindings(check, tests, headTests)
             val against = "The diff against the merge base with ${check.base} (${mergeBase.take(SHORT_SHA)})"
@@ -318,19 +318,21 @@ object CoreChecks {
     private fun watchedGlobs(check: CheckConfig.DiffPolicy): ProtectedPaths =
         ProtectedPaths(check.protect + if (check.deny.isEmpty()) emptyList() else check.languages.flatMap { it.files }, ignoreCase = true)
 
-    /**
-     * The tracked paths, from `git ls-files -s -z` output, that a git filter or a stale index could hide from the
-     * check, the ones [globs] match. A submodule is left out, since git diffs it by commit, not by content.
-     */
+    /** The tracked paths, from `git ls-files -s -z` output, that a git filter or a stale index could hide: the ones [globs] match. */
     private fun watchedPaths(
         globs: ProtectedPaths,
         output: String,
-    ): List<String> =
+    ): List<String> = indexPaths(output).filter { globs.match(it) != null }
+
+    /**
+     * The tracked files, from `git ls-files -s -z` output. A submodule is left out, since git diffs it by commit, not by
+     * content.
+     */
+    internal fun indexPaths(output: String): List<String> =
         nulSeparated(output)
             .filter { !it.startsWith("$GITLINK ") }
             .map { it.substringAfter('\t') }
             .distinct()
-            .filter { globs.match(it) != null }
 
     /**
      * The deny guard findings of the working tree's [tests] and of HEAD's [headTests], each against the merge base,
@@ -510,9 +512,12 @@ object CoreChecks {
             }
     }
 
-    /** The text of the file at [path] in this folder, a symlink's target like git stores it, null when it is missing. */
-    private fun Path.readText(path: String): String? {
-        val file = resolve(path)
+    /** The text of the file at [path] under [root], a symlink's target like git stores it, null when it is missing. */
+    internal fun workingText(
+        root: Path,
+        path: String,
+    ): String? {
+        val file = root.resolve(path)
         return when {
             Files.isSymbolicLink(file) -> Files.readSymbolicLink(file).toString()
             !Files.isRegularFile(file) -> null
@@ -520,6 +525,12 @@ object CoreChecks {
             else -> String(Files.readAllBytes(file), Charsets.UTF_8)
         }
     }
+
+    /** True when the file at [path] under [root] has a text for [workingText], a symlink included. */
+    internal fun isWorkingFile(
+        root: Path,
+        path: String,
+    ): Boolean = root.resolve(path).let { Files.isSymbolicLink(it) || Files.isRegularFile(it) }
 
     /** The changes in `git diff --name-status -z` output: a status, then one path, or two for a rename or copy. */
     private fun parseNameStatus(output: String): List<PathChange> {
