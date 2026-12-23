@@ -5,7 +5,10 @@ internal val PROJECT_TYPES: List<ProjectType> =
     listOf(
         AndroidProject,
         GradleProject,
+        MavenProject,
         NodeProject,
+        GoProject,
+        RustProject,
         SwiftProject,
         XcodeProject,
     )

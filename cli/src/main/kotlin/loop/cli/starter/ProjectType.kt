@@ -61,7 +61,7 @@ internal class SandboxSetup(
     val hosts: List<SandboxHost> = emptyList(),
     /**
      * The comment lines, without `#`, on a host that the tool needs and that `loop init` leaves closed: why, and how to
-     * open it. Say it in [StarterCheck.nextSteps] too.
+     * open it. When this project is known to need the host, say it in [StarterCheck.nextSteps] too.
      */
     val closedHosts: List<String> = emptyList(),
 ) {
