@@ -672,7 +672,8 @@ sealed interface CheckConfig {
     val label: String
 
     /**
-     * `sh -lc <run>` in the workspace; it passes on exit 0 within [timeoutMs]. [resource] is the kind of resource the
+     * `sh -lc <run>` in the workspace, in a sandbox with the `PATH` order of Loop kept; it passes on exit 0 within
+     * [timeoutMs]. [resource] is the kind of resource the
      * check holds while it runs (m4-26), with what its prepare returned as `LOOP_RESOURCE_<KEY>` env, null for none.
      */
     data class Command(
