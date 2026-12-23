@@ -95,21 +95,25 @@ class InitCheckSeatbeltTest {
 
     @Test
     fun `the Python check makes a virtual environment in a fresh workspace and runs unittest there`() {
-        assumeTrue(onPath("python3") != null, "no python3 on the PATH")
+        val python = onPath("python3")
+        assumeTrue(python != null, "no python3 on the PATH")
         val result =
             initThenCheck(
                 "python-app",
-                { it.endsWith(UNITTEST) },
+                UNITTEST,
                 "requirements.txt" to "# nothing yet\n",
                 "widgets.py" to "TWO = 2\n",
                 "test_widgets.py" to
                     "import sys, unittest, widgets\n\n\nclass WidgetsTest(unittest.TestCase):\n" +
                     "    def test_two(self):\n        self.assertEqual(2, widgets.TWO)\n" +
-                    "        self.assertNotEqual(sys.prefix, sys.base_prefix)\n",
+                    "        self.assertNotEqual(sys.prefix, sys.base_prefix)\n" +
+                    "        print('version', sys.version)\n",
             )
 
         assertEquals(0, result.exitCode, describe(result))
         assertTrue("Ran 1 test" in result.output, describe(result))
+        // The first python3 of the PATH, not the one of macOS that the login shell puts first.
+        assertTrue("version ${versionOf(checkNotNull(python))}" in result.output, describe(result))
     }
 
     @Test
@@ -185,12 +189,6 @@ class InitCheckSeatbeltTest {
         assertEquals(0, result.exitCode, describe(result))
     }
 
-    private fun initThenCheck(
-        name: String,
-        command: String,
-        vararg files: Pair<String, String>,
-    ): CheckResult = initThenCheck(name, { it == command }, *files)
-
     /**
      * Writes [files] in a project named [name], runs `loop init --yes` there, then the check it wrote, which must be the
      * [expected] one, in a fresh workspace.
@@ -198,7 +196,7 @@ class InitCheckSeatbeltTest {
     @OptIn(ExperimentalPathApi::class)
     private fun initThenCheck(
         name: String,
-        expected: (String) -> Boolean,
+        expected: String,
         vararg files: Pair<String, String>,
     ): CheckResult {
         val project = root.resolve(name).createDirectories()
@@ -222,7 +220,7 @@ class InitCheckSeatbeltTest {
                 .checks
                 .filterIsInstance<CheckConfig.Command>()
                 .single()
-        assertTrue(expected(check.run), "another check: ${check.run}")
+        assertEquals(expected, check.run)
         val runner = CoreCheckRunner(sandbox = Result.success(checkNotNull(checkSandboxFor(workflow, host)).getOrThrow()))
         val result = runBlocking { runner.run(CheckConfig.Command(check.run, timeoutMs = TIMEOUT_MS), workspace, env, CheckProcess.CHECK) }
         println("check: ${check.run}\n  ${describe(result)}")
@@ -248,6 +246,16 @@ class InitCheckSeatbeltTest {
             .filter { it.isNotBlank() }
             .map { Path.of(it, name) }
             .firstOrNull { it.isExecutable() }
+
+    /** The first line of `sys.version` of [python], outside the sandbox. */
+    private fun versionOf(python: Path): String {
+        val process = ProcessBuilder("$python", "-c", "import sys; print(sys.version)").start()
+        return process.inputStream
+            .bufferedReader()
+            .readText()
+            .lines()
+            .first()
+    }
 
     private fun describe(result: CheckResult): String =
         "exit ${result.exitCode}, could not run: ${result.couldNotRun}, output: ${result.output.takeLast(MAX_SHOWN)}, " +

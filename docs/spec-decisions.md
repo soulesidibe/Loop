@@ -4631,10 +4631,10 @@ The tests are in `cli/src/test/kotlin/loop/cli/InitCommandTest.kt`, in the `star
 - **Yarn.** Each version stops with `EPERM` on a settings file of the home folder that it cannot read. Loop sets `HOME` itself, so the check command changes it, to the temporary folder. Yarn 2 and later also ignore `HTTPS_PROXY`, so the command sets `YARN_HTTPS_PROXY`. Yarn 2 and 3 keep their cache in the project, and a new workspace loses the cache. So the block sets `YARN_ENABLE_GLOBAL_CACHE`, except when the repository holds the cache.
 - **uv.** It downloads a Python from GitHub, which stays closed. The block sets `UV_PYTHON_DOWNLOADS=never`, and lets the sandbox read the Pythons that uv installed for the user.
 - **pip.** It finds no package in its cache with no network, because it must ask the index first. So the check puts a wheel of each package in a folder, then installs from this folder only. The first step can fail with no network, and the second step decides. A failure to make the virtual environment stops the check.
-- **`python3` on macOS.** A check runs in a login shell, which puts `/usr/bin` before the folders of the user. So the check puts the folder of the user's `python3` first, except when it is `/usr/local/bin` or `/usr/bin`.
+- **`python3` on macOS.** The check with pip uses the first `python3` on the `PATH` of `loop run`, because Loop [keeps the order of the `PATH`](#the-path-of-a-sandboxed-check-fix). The first version of this check put the folder of the user's `python3` in front itself.
 - **What is a Python project.** Many projects of another language have a `requirements.txt`, or a `pyproject.toml` with only the settings of a tool. Such a folder is a Python project only with a Python file at the top or a Python test file. Even then it gives way to a later type that has a real check, such as a Swift package with a few scripts.
 - **unittest.** `unittest discover` enters only packages, and an old Python passes when it finds no test. So the check starts in the folder where the test files are. When one run cannot find all of them, the project gets the placeholder.
-- **The Python of an active virtual environment.** This Python belongs to one checkout, so `loop init` never writes its folder. `loop init` writes the folder of the Python that made the environment.
+- **The Python of an active virtual environment.** This Python belongs to one checkout, so `loop init` never opens its folder. `loop init` opens the folders of the Python that made the environment, when they are under the home folder.
 - **`github.com` stays closed for Composer too.** Packagist names the packages, and GitHub has them. `loop init` writes the two hosts in a comment and names the problem in its last lines, as it does for a Swift package.
 
 The tests are in the `starter` folder, one file for each project type. `InitCheckSeatbeltTest.kt` also runs the Python check with unittest, which needs no network. The other tools need a registry, so no test in the repository runs them. We ran each one by hand on macOS. Each project ran two times: with the network, then in a new copy with no network.
@@ -4697,7 +4697,7 @@ Tests: `spec-core/src/test/kotlin/loop/core/sandbox/MavenEnvTest.kt`, and `Maven
 **Ruby:**
 
 - **A `Gemfile` alone is not a Ruby project.** Xcode and Android projects often have one for their release tool. These types also come first in the list.
-- **The `PATH` in the check.** Loop runs a check in a login shell. On macOS, `/etc/profile` then puts `/usr/bin` first, and the check runs the Ruby 2.6 of macOS. So the command puts the folder of the `ruby` that `loop init` found in front. This part is older than [the fix of the `PATH`](#the-path-of-a-sandboxed-check-fix), which now keeps the order for every tool.
+- **The `PATH` in the check.** The check uses the first `ruby` on the `PATH` of `loop run`, because Loop [keeps the order of the `PATH`](#the-path-of-a-sandboxed-check-fix). The first version of this check put the folder of the `ruby` that `loop init` found in front itself.
 - **The frozen lock file.** `BUNDLE_FROZEN=true` stops Bundler when `Gemfile.lock` does not agree with the `Gemfile`. Without it, Bundler changes the file, and the result has a change that nobody asked for. The check also fails when the lock file does not name the platform of the Mac.
 
 **Dart and Flutter:**
@@ -4721,6 +4721,7 @@ Now a command in the sandbox of the checks gets the folders of its own `PATH` fi
 - **A short `PATH` has another order now.** With `PATH=/usr/bin:/bin`, `/usr/bin` comes before `/usr/local/bin`. Before, `/usr/local/bin` came first. Put the folder that you want first on the `PATH` of `loop run`.
 - **Only absolute folders go first.** An empty or relative entry of the `PATH`, such as `.`, is the workspace. An agent can put a program there with the name of a tool, and the check would run it.
 - **The command does not change.** It is one argument of the shell, so no quote or `$` in it is read twice. `/bin/sh` runs it, not the first `sh` on the `PATH`.
+- **`loop init` writes no folder of the `PATH` in a check.** The first Ruby and Python checks started with `export PATH="<folder>:$PATH"`. This also moved the other tools of that folder to the front, and it kept an old folder after a change of version. Without it, a `loop run` with a short `PATH` can use the `python3` or `ruby` of macOS. The agent of that run uses the same one. An existing workflow keeps its command, which still works.
 - **A function or a variable of the login profile that is not exported** does not reach the command, because a second shell runs it.
 
 Tests: `spec-core/src/test/kotlin/loop/core/verify/CheckPathTest.kt`, and `cli/src/test/kotlin/loop/cli/CheckProfileSeatbeltTest.kt` under a real `sandbox-exec`.

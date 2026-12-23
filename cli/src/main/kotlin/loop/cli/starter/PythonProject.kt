@@ -168,7 +168,7 @@ internal object PythonProject : ProjectType {
                 else -> project.noTestTool
             }
         val test = if (project.namesPytest) "pytest" else project.unittest?.let { "python $it" } ?: "pytest"
-        val whole = pathPrefix(project.folder) + command(option.orEmpty().takeIf { project.namesPytest }.orEmpty(), test)
+        val whole = command(option.orEmpty().takeIf { project.namesPytest }.orEmpty(), test)
         return StarterCheck(
             whole.takeIf { problem == null },
             comment = if (problem == null) emptyList() else listOf(problem, whole),
@@ -191,7 +191,7 @@ internal object PythonProject : ProjectType {
         val install = needs.arguments.joinToString("") { " $it" }
         val ignore = if (project.ignoresVenv) "" else " && echo '*' > .venv/.gitignore"
         val command =
-            pathPrefix(folder) + "python3 -m venv .venv$ignore && " +
+            "python3 -m venv .venv$ignore && " +
                 when {
                     install.isEmpty() -> ""
                     folder.sandboxed -> "(.venv/bin/pip wheel$install$build || true) && .venv/bin/pip install --no-index$install && "
@@ -235,17 +235,6 @@ internal object PythonProject : ProjectType {
                 ),
             runsTool = StarterCheck.uses("python3", ".venv/bin/pip", ".venv/bin/python", "pip", "pytest"),
         )
-    }
-
-    /**
-     * The start of a command that puts the folder of the user's `python3` first, or nothing. A check runs in a login shell, where macOS puts its own `/usr/bin`,
-     * with an old `python3`, before the folders of the user, such as `/opt/homebrew/bin` and `~/.pyenv/shims`.
-     */
-    private fun pathPrefix(folder: ProjectFolder): String {
-        val bin = userPython(folder)?.parent
-        if (!folder.sandboxed || bin == null || "$bin" in LOGIN_PATH || UV_LOCK in folder.names) return ""
-        val shown = folder.host.underHome(bin)?.let { "\$HOME" + shellEscaped(it.removePrefix("~")) } ?: shellEscaped("$bin")
-        return "export PATH=\"$shown:\$PATH\" && "
     }
 
     /** Where uv keeps the Pythons it installs, as `~/...` when it is under the home folder. */
@@ -326,7 +315,4 @@ internal object PythonProject : ProjectType {
     private val VENV_HOME = Regex("""(?m)^home\s*=\s*(.+)$""")
 
     private val PYPI = listOf(SandboxHost("pypi.org:443"), SandboxHost("files.pythonhosted.org:443"))
-
-    /** The first folders of the `PATH` in a login shell of macOS. */
-    private val LOGIN_PATH = setOf("/usr/local/bin", "/usr/bin")
 }

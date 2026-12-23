@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /** What `loop init` writes for a project of [PythonProject]. */
 internal class PythonProjectTest : InitCommandFixture() {
@@ -175,16 +176,13 @@ internal class PythonProjectTest : InitCommandFixture() {
     }
 
     @Test
-    fun `the folder of a python3 that a login shell puts after the old one of macOS comes first`() {
+    fun `the check takes python3 from the PATH of loop run and names no folder of it`() {
         val files = arrayOf(".gitignore" to ".venv\n", "requirements.txt" to "pytest\n", "app.py" to "")
-        val brew = check(*files, toolPaths = mapOf("python3" to Path.of("/opt/homebrew/bin/python3"))).orEmpty()
-        assertContains(brew, "export PATH=\"/opt/homebrew/bin:\$PATH\" && python3 -m venv .venv && ")
-        val usual = check(*files, toolPaths = mapOf("python3" to Path.of("/usr/local/bin/python3"))).orEmpty()
-        assertFalse("export PATH" in usual, usual)
-
         val shims = home.resolve(".pyenv/shims").createDirectories()
-        val pyenv = check(*files, toolPaths = mapOf("python3" to shims.resolve("python3").createFile())).orEmpty()
-        assertContains(pyenv, "export PATH=\"\$HOME/.pyenv/shims:\$PATH\" && ")
+        listOf(Path.of("/opt/homebrew/bin/python3"), Path.of("/usr/bin/python3"), shims.resolve("python3").createFile()).forEach {
+            val command = check(*files, toolPaths = mapOf("python3" to it)).orEmpty()
+            assertTrue(command.startsWith("python3 -m venv .venv && "), "$it: $command")
+        }
         assertContains(sandboxBlock().substringAfter("  read_home:\n"), "    - ~/.pyenv\n")
     }
 
@@ -325,8 +323,8 @@ internal class PythonProjectTest : InitCommandFixture() {
         val venv = home.resolve("app/.venv/bin").createDirectories()
         venv.resolveSibling("pyvenv.cfg").writeText("home = $python\n")
         val active = mapOf("python3" to venv.resolve("python3").createFile())
-        val command = check("requirements.txt" to "pytest\n", "app.py" to "", toolPaths = active).orEmpty()
-        assertContains(command, "export PATH=\"\$HOME/pythons/3.13/bin:\$PATH\" && python3 -m venv")
+        check("requirements.txt" to "pytest\n", "app.py" to "", toolPaths = active)
+        assertContains(sandboxBlock().substringAfter("  read_home:\n"), "    - ~/pythons/3.13/bin\n")
         assertFalse("app/.venv" in written(), written())
     }
 
@@ -341,22 +339,6 @@ internal class PythonProjectTest : InitCommandFixture() {
         val command = check("requirements.txt" to "pytest\n", "app.py" to "").orEmpty()
         assertFalse(";" in command, command)
         assertContains(command, "(.venv/bin/pip wheel -r requirements.txt || true) && ")
-    }
-
-    @Test
-    fun `the folder of a python3 is escaped for the shell`() {
-        val odd = root.resolve("a \"b\" \$(c) `d`").createDirectories()
-        val command =
-            check(
-                "requirements.txt" to "pytest\n",
-                "app.py" to "",
-                toolPaths =
-                    mapOf(
-                        "python3" to odd.resolve("python3").createFile(),
-                    ),
-            )
-        // The YAML of the workflow has each backslash two times.
-        assertContains(command.orEmpty(), "/a \\\\\"b\\\\\" \\\\\$(c) \\\\`d\\\\`:\$PATH\" && ")
     }
 
     @Test
