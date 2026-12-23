@@ -113,7 +113,13 @@ internal fun Host.underHome(folder: Path): String? {
 }
 
 /** [text] as a YAML value: a path of plain characters as it is, all else in quotes, so YAML reads no number or boolean. */
-internal fun yamlValue(text: String): String = if (PLAIN_PATH.matches(text)) text else "\"${yamlEscaped(text)}\""
+internal fun yamlValue(text: String): String = if (PLAIN_PATH.matches(text)) text else yamlQuoted(text)
+
+/** [text] as a YAML string, quoted unless it is a plain word no YAML reader takes for a number, a boolean or null. */
+internal fun yamlWord(text: String): String = if (YAML_WORD.matches(text) && text.lowercase() !in YAML_KEYWORDS) text else yamlQuoted(text)
+
+/** [text] as a YAML string in double quotes. */
+internal fun yamlQuoted(text: String): String = "\"${yamlEscaped(text)}\""
 
 /** [text] for a YAML string in double quotes, on one line: a name of a file may hold a line break. */
 internal fun yamlEscaped(text: String): String =
@@ -145,5 +151,9 @@ private val LENIENT =
 private val LINE_BREAK_OR_CONTROL = Regex("[\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]")
 
 private val SHELL_WORD = Regex("[A-Za-z0-9_./=-]+")
+
+private val YAML_WORD = Regex("[A-Za-z][A-Za-z0-9_./-]*")
+
+private val YAML_KEYWORDS = setOf("true", "false", "yes", "no", "on", "off", "y", "n", "null")
 
 private val PLAIN_PATH = Regex("~?/[A-Za-z0-9_./~+-]*")

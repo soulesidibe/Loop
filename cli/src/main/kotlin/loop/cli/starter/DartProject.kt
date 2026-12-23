@@ -156,7 +156,7 @@ internal object DartProject : ProjectType {
                 "**/dart_test.yaml",
                 "**/flutter_test_config.dart",
                 "**/build.yaml",
-            )
+            ) + XcodeProject.FILES
 
     private const val PUBSPEC = "pubspec.yaml"
     private const val SET = "Set the check command, such as"

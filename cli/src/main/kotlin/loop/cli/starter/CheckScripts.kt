@@ -24,6 +24,9 @@ internal fun ProjectFolder.scriptPaths(
         .distinctBy { it.lowercase() }
 }
 
+/** The files that [command] runs as scripts, in the repository or not. */
+internal fun ProjectFolder.scripts(command: String): List<Path> = scripts(command, path)
+
 /** The files that [command] runs as scripts when it starts in [start]. */
 private fun ProjectFolder.scripts(
     command: String,
@@ -62,7 +65,8 @@ private fun ProjectFolder.scripts(
         val given =
             when {
                 SHELL.matches(name) -> shellScripts(words.drop(at + 1), folder)
-                INTERPRETER.matches(name) || (at == 0 && word in SOURCE) -> listOfNotNull(interpreted(words.drop(at + 1), folder))
+                INTERPRETER.matches(name) -> interpreted(name.trimEnd { it.isDigit() || it == '.' }, words.drop(at + 1), folder)
+                at == 0 && word in SOURCE -> listOfNotNull(words.getOrNull(1)?.let { file(folder, it) })
                 else -> emptyList()
             }
         listOfNotNull(own) + given
@@ -86,15 +90,41 @@ private fun ProjectFolder.shellScripts(
     return emptyList()
 }
 
-/** The file that an interpreter runs with these [arguments], after its options and `run`, or null for a module or a text. */
+/**
+ * What the interpreter [name] runs with these [arguments], after its options and `run`: its script, none for a module or a
+ * text, and the files that its options name, such as `./setup.js` in `node -r ./setup.js x.js`. The value of an option that
+ * [OPTIONS_WITH_VALUE] does not have is taken for the script, so what follows it is not found.
+ */
 private fun ProjectFolder.interpreted(
+    name: String,
     arguments: List<String>,
     folder: Path,
-): Path? {
+): List<Path> {
     val given = if (arguments.firstOrNull() == "run") arguments.drop(1) else arguments
-    val options = given.takeWhile { it.startsWith("-") }
-    if (MODULE in options) return null
-    return given.getOrNull(options.size)?.let { file(folder, it) }
+    val withValue = OPTIONS_WITH_VALUE[name].orEmpty()
+    val found = mutableListOf<Path?>()
+    var at = 0
+    while (at < given.size) {
+        val word = given[at]
+        when {
+            word == MODULE -> return found.filterNotNull()
+            word in withValue -> {
+                found.add(given.getOrNull(at + 1)?.let { file(folder, it) })
+                at += 2
+            }
+            word.startsWith("-") -> {
+                // As in --require=./setup.js, and in ruby -r./setup.rb.
+                if (word.substringBefore('=') in withValue) found.add(file(folder, word.substringAfter('=')))
+                if (word.length > 2 && word.take(2) in withValue) found.add(file(folder, word.drop(2)))
+                at++
+            }
+            else -> {
+                found.add(file(folder, word))
+                return found.filterNotNull()
+            }
+        }
+    }
+    return found.filterNotNull()
 }
 
 private fun file(
@@ -206,4 +236,26 @@ private val INTERPRETER = Regex("python[0-9.]*|ruby|node|perl|php|lua|Rscript|pw
 
 /** The option of Python for a module to run in place of a file: what follows it are the arguments of the module. */
 private const val MODULE = "-m"
+
+/** The usual options of each interpreter whose value is the next word. A text to run, as in `-c`, is not one: no script follows. */
+private val OPTIONS_WITH_VALUE: Map<String, Set<String>> =
+    setOf("-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-C", "--conditions").let { node ->
+        mapOf(
+            "python" to setOf("-W", "-X"),
+            "node" to node,
+            "tsx" to node + "--tsconfig",
+            "ts-node" to node + setOf("-P", "--project"),
+            "bun" to setOf("-r", "--require", "--preload", "--import", "--env-file", "-c", "--config", "--cwd"),
+            "deno" to setOf("-c", "--config", "--import-map", "--lock", "--preload", "--cert"),
+            "ruby" to setOf("-r", "-I", "-C", "-E"),
+            "perl" to setOf("-I"),
+            "php" to setOf("-d", "-c"),
+            "lua" to setOf("-l"),
+            "pwsh" to setOf("-ExecutionPolicy", "-WorkingDirectory"),
+            "uv" to
+                setOf("--with", "--with-requirements", "--with-editable", "--extra", "--group", "--python", "-p", "--env-file") +
+                setOf("--package", "--project", "--directory"),
+        )
+    }
+
 private val OPEN_CHARACTER = Regex("""\*|^\s|\s$|[\x{10000}-\x{10FFFF}]""")

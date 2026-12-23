@@ -34,30 +34,69 @@ internal class StarterCheck(
      * [ANY_PROJECT], and none that Loop's own list has. A placeholder has them too: the user sets its command later.
      */
     val protectedPaths: List<String> = ANY_PROJECT,
+    /** Why a project of this type gets no auto merge, a sentence for the user, or null when it can. */
+    val noAutoMerge: String? = null,
+    /** Whether [protectedPaths] has the build files of a type, not only those of [ANY_PROJECT] and the scripts of a command. */
+    val typeFiles: Boolean = protectedPaths.any { it !in ANY_PROJECT },
 ) {
     /**
      * The check of a [command] the user typed in place of this one, for the project in [folder]. It keeps the
      * [protectedPaths] when it runs another tool: `make check` or a script often starts the tool of the type, and init
-     * cannot tell. At worst, a result waits for a person.
+     * cannot tell. At worst, a result waits for a person. A command that uses Xcode gets no auto merge in any project.
      */
     fun typed(
         command: String,
         folder: ProjectFolder,
     ): StarterCheck {
-        val paths = protectedPaths + folder.scriptPaths(command, protectedPaths)
-        return if (runsTool(command)) {
-            StarterCheck(command, sandbox = sandbox, nextSteps = nextSteps, protectedPaths = paths)
-        } else {
-            StarterCheck(command, custom = true, protectedPaths = paths)
-        }
+        val known = runsTool(command)
+        return StarterCheck(
+            command,
+            sandbox = if (known) sandbox else SandboxSetup.NONE,
+            nextSteps = if (known) nextSteps else emptyList(),
+            custom = !known,
+            protectedPaths = protectedPaths + folder.scriptPaths(command, protectedPaths),
+            noAutoMerge = noAutoMerge ?: XcodeProject.noAutoMerge(command, folder),
+            typeFiles = typeFiles,
+        )
     }
+
+    /** This check with what init knows of its tool, which no type knows. Its [protectedPaths] and [noAutoMerge] stay. */
+    fun withTool(
+        guards: List<String>,
+        sandbox: SandboxSetup = SandboxSetup.NONE,
+        nextSteps: List<String> = emptyList(),
+    ): StarterCheck =
+        StarterCheck(
+            command,
+            comment,
+            sandbox,
+            nextSteps,
+            custom = true,
+            guards = guards,
+            protectedPaths = protectedPaths,
+            noAutoMerge = noAutoMerge,
+            typeFiles = typeFiles,
+        )
 
     companion object {
         /**
-         * The [protectedPaths] of every type. `make` reads a `GNUmakefile` before a `Makefile`, and the shims of asdf take
-         * the version of each tool from `.tool-versions`.
+         * The [protectedPaths] of every type: the files of the task runners, `make`, `just` and `task`, and of the tools that
+         * choose a version, asdf and mise. `make` reads a `GNUmakefile` before a `Makefile`.
          */
-        val ANY_PROJECT = listOf("**/Makefile", "**/GNUmakefile", "**/Dockerfile", "**/.tool-versions")
+        val ANY_PROJECT =
+            listOf(
+                "**/Makefile",
+                "**/GNUmakefile",
+                "**/*.mk",
+                "**/justfile",
+                "**/.justfile",
+                "**/Taskfile.y*ml",
+                "**/Taskfile.dist.y*ml",
+                "**/Dockerfile",
+                "**/.tool-versions",
+                "**/mise.toml",
+                "**/.mise.toml",
+            )
 
         /** The check of a folder where no type is found. */
         val UNKNOWN =

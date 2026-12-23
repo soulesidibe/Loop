@@ -27,6 +27,9 @@ internal data class ActionsWorkflows(
         private const val FOLDER = ".github/workflows"
         private const val MAX_BYTES = 1_000_000L
 
+        /** Workflows that Loop cannot read, so a run. */
+        val UNKNOWN = ActionsWorkflows(listOf(FOLDER), listOf(FOLDER))
+
         /** The workflows of the [project] folder that run for a pull request to [base], null when it is not known. */
         fun of(
             project: Path,
@@ -35,7 +38,7 @@ internal data class ActionsWorkflows(
             val folder = project.resolve(FOLDER)
             if (folder.notExists()) return ActionsWorkflows(emptyList(), emptyList())
             val entries =
-                runCatching { folder.listDirectoryEntries() }.getOrElse { return ActionsWorkflows(listOf(FOLDER), listOf(FOLDER)) }
+                runCatching { folder.listDirectoryEntries() }.getOrElse { return UNKNOWN }
             // Like GitHub, only the files directly in the folder. True for a run, null for a file that Loop cannot read.
             val answers =
                 entries

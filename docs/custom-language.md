@@ -28,7 +28,9 @@ An empty answer is always safe. You can add the part to `WORKFLOW.md` later.
 
 `loop init` also opens the folder of the tool when it is in your home folder. When it finds no test that Loop can read, it writes an example of the test patterns as a comment. Its last lines name each part that you did not set up.
 
-`loop init --yes` asks nothing and writes no example. It also asks nothing more when its input is not a terminal. On Linux, there is no sandbox, so parts 2 and 3 do not apply.
+At the end, `loop init` asks about auto merge on macOS. If you agree and Loop reads no test, auto merge is held. Each result waits for you until you set up [the test patterns](#4-the-test-patterns). Then [protect your build file](#protect-your-build-file).
+
+`loop init --yes` asks nothing and writes no example. On macOS, it turns on auto merge, unless you add `--no-auto-merge`. It also asks nothing more when its input is not a terminal. On Linux, there is no sandbox, so parts 2 and 3 do not apply.
 
 ## 1. The check command
 
@@ -150,7 +152,28 @@ The patterns are Java regular expressions. Put them in single quotes, so that a 
 
 If your tests are in the source files, `files` must match these source files. Loop then counts every such file as a test file. So its lines do not count in `auto_merge.max_diff_lines`.
 
-**Without this part:** the check command still runs. But Loop does not see a deleted test, a new skip or a weaker assertion. If one pattern is missing, only its guard is off: `skip` for `added_skips`, `assertion` for `weaker_assertions`. Without `test`, Loop sees only a test file that is deleted, not one test.
+**Without this part:** the check command still runs. But Loop does not see a deleted test, a new skip or a weaker assertion. If one pattern is missing, only its guard is off: `skip` for `added_skips`, `assertion` for `weaker_assertions`. Without `test`, Loop sees only a test file that is deleted, not one test. With auto merge on and no `deny`, each result waits for your approval.
+
+### Protect your build file
+
+With auto merge, a change to a protected path waits for your approval. `loop init` does not know the build file of your tool. Until you add it to `extra_protected_paths`, a change to it can merge with nobody looking at it. Add it, and each file that decides which tests run:
+
+```yaml
+kinds:
+  code:
+    verify:
+      checks:
+        - { type: command, run: "zig build test" }
+    delivery:
+      auto_merge:
+        extra_protected_paths:
+          - "build.zig"
+          - "build.zig.zon"
+```
+
+Keep the lines that `loop init` wrote. When your check command runs a script of the project, `loop init` already added the script.
+
+`loop init` does not protect snapshot files, such as `*.snap`. If your tests compare with snapshots, an agent can update a snapshot together with the code. To review each such change, add `**/*.snap`.
 
 ## 5. Test the setup
 

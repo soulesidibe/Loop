@@ -2,13 +2,11 @@ package loop.cli
 
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.DenyGuard
-import loop.core.workflow.KindConfig
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 
 /** The readiness section, the checks and the guards that `loop init` writes on macOS, and the remote of the pull request. */
 internal class InitGuardsTest : InitCommandFixture() {
@@ -24,17 +22,6 @@ internal class InitGuardsTest : InitCommandFixture() {
         val result = if (stdin == null) init("--yes") else init(stdin = stdin)
         assertEquals(0, result.statusCode, result.output)
         return written()
-    }
-
-    private fun code(): KindConfig {
-        assertLoads(MAC)
-        val config =
-            host(MAC)
-                .workflowLoader()
-                .load(workflow)
-                .getOrThrow()
-                .config
-        return assertNotNull(config.kinds).code
     }
 
     /** The lines from `kinds:` to `delivery:`. */
@@ -148,7 +135,7 @@ internal class InitGuardsTest : InitCommandFixture() {
         repo.git("branch", "-m", "trunk")
         repo.git("checkout", "--quiet", "--detach")
 
-        init(stdin = "\n\n\npull-request\n")
+        init(stdin = "\n\n\nno\n")
 
         assertFalse(Regex("(?m)^ +base:").containsMatchIn(written()), written())
         assertContains(
@@ -169,7 +156,7 @@ internal class InitGuardsTest : InitCommandFixture() {
         keychainFileExists()
         repo.git("checkout", "--quiet", "-b", "add-loop")
 
-        init(stdin = "\n\n\npull-request\n")
+        init(stdin = "\n\n\nno\n")
 
         assertEquals("main", code().guards?.base)
         assertEquals("add-loop", code().delivery.pullRequest?.base)
@@ -223,14 +210,17 @@ internal class InitGuardsTest : InitCommandFixture() {
     fun `the last lines show the section that an issue needs on macOS, and not on Linux`() {
         gitRepository()
         val section =
-            "Write an issue with a section \"## Acceptance criteria\". Give each criterion a command, such as: " +
+            "Write an issue file under .loop/issues with a section \"## Acceptance criteria\". Give each criterion a command, such as: " +
                 "- [ ] `test -f hello.txt` passes"
 
         val mac = init("--yes").stdout.trimEnd().lines()
         val linux = init("--force", "--yes", osName = LINUX).stdout
 
-        assertEquals(listOf(section, "Then label an issue ready-for-agent and run loop run --once."), mac.takeLast(2))
+        assertEquals(1, mac.count { "Acceptance criteria" in it }, mac.toString())
+        assertContains(mac, section)
+        assertContains(mac, "Put the label ready-for-agent on the issue, run loop doctor, then loop run.")
         assertFalse("Acceptance criteria" in linux, linux)
+        assertContains(linux, "Then label an issue ready-for-agent and run loop run --once.")
     }
 
     @Test
@@ -240,7 +230,7 @@ internal class InitGuardsTest : InitCommandFixture() {
         repo.git("update-ref", "refs/remotes/origin/develop", "HEAD")
         repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
 
-        init(stdin = "\n\n\npull-request\n")
+        init(stdin = "\n\n\nno\n")
         assertEquals("origin/develop", code().guards?.base)
         assertEquals("develop", code().delivery.pullRequest?.base)
 
@@ -267,7 +257,7 @@ internal class InitGuardsTest : InitCommandFixture() {
         keychainFileExists()
 
         for (osName in listOf(MAC, LINUX)) {
-            init("--force", osName = osName, stdin = "\n\n\npull-request\n")
+            init("--force", osName = osName, stdin = if (osName == MAC) "\n\n\nno\n" else "\n\n\npull-request\n")
 
             assertContains(
                 written(),
@@ -279,7 +269,7 @@ internal class InitGuardsTest : InitCommandFixture() {
 
     @Test
     fun `the remote named origin is not written`() {
-        val text = initOn(remote = "git@github.com:acme/widgets.git", stdin = "\n\n\npull-request\n")
+        val text = initOn(remote = "git@github.com:acme/widgets.git", stdin = "\n\n\nno\n")
 
         assertContains(text, "pull_request:")
         assertFalse("remote:" in text, text)

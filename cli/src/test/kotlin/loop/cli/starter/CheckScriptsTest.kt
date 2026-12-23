@@ -45,6 +45,7 @@ internal class CheckScriptsTest : InitCommandFixture() {
     @Test
     fun `the scripts of the repository that a typed command runs are protected`() {
         script("tools/run", executable = true)
+        script("setup.js")
         val cases =
             mapOf(
                 "./check.sh" to listOf("check.sh"),
@@ -60,6 +61,18 @@ internal class CheckScriptsTest : InitCommandFixture() {
                 "uv run python ci/check.py" to listOf("ci/check.py"),
                 "uv run --locked ci/check.py" to listOf("ci/check.py"),
                 "python3 -c 'import sys' && node ci/check.py" to listOf("ci/check.py"),
+                "python3.12 -W ignore -X dev ci/check.py tests/test_widget.py" to listOf("ci/check.py"),
+                "python3 -Wignore ci/check.py" to listOf("ci/check.py"),
+                "node -r ./setup.js ci/check.py" to listOf("setup.js", "ci/check.py"),
+                "node --require=./setup.js --import ./lint.sh ci/check.py" to listOf("setup.js", "lint.sh", "ci/check.py"),
+                "node -r dotenv/config ci/check.py" to listOf("ci/check.py"),
+                "ruby -I lib -r ./setup.js ci/check.py" to listOf("setup.js", "ci/check.py"),
+                "ruby -r./setup.js ci/check.py" to listOf("setup.js", "ci/check.py"),
+                "ruby -Ilib -rjson ci/check.py" to listOf("ci/check.py"),
+                "php -d memory_limit=1G ci/check.py" to listOf("ci/check.py"),
+                "uv run --with requests ci/check.py" to listOf("ci/check.py"),
+                "bun run --preload ./setup.js ci/check.py" to listOf("setup.js", "ci/check.py"),
+                "deno run -A --config lint.sh ci/check.py" to listOf("lint.sh", "ci/check.py"),
                 "./tools/run ./check.sh" to listOf("tools/run"),
                 "CI=1 ./check.sh > out.log 2>&1" to listOf("check.sh"),
                 "cd ci && ./test.sh" to listOf("ci/test.sh"),
@@ -94,6 +107,9 @@ internal class CheckScriptsTest : InitCommandFixture() {
             "~/check.sh",
             "echo ./check.sh",
             "python3 -m pytest tests/test_widget.py",
+            "python3 -W ignore -m pytest tests/test_widget.py",
+            "python3 -c 'import sys' tests/test_widget.py",
+            "node -e 'x' tests/test_widget.py",
             "pytest tests/test_widget.py",
             "uv run pytest tests/test_widget.py",
             "dart test tests/test_widget.py",

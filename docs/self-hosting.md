@@ -641,7 +641,7 @@ Since m3-15 the `code` kind merges with `ci: actions`: after a passing merge che
 - **Risk.** A merge risk band above `low`, or any dimension at its worst verdict.
 - **A standing change request.** Since bl-265 a change request by a trusted reviewer (`OWNER`, `MEMBER` or `COLLABORATOR` by default, or `reactions.changes_requested.trusted_associations`) that is still their latest decisive review falls back, on any head, even after the agent pushed a new one: the reason names the reviewer, the commit and the review, `standing change request by <login> on <short sha> (review <id>)`. The reviewer approving, or the review being dismissed, clears it; a comment does not. Reviews the token cannot read (it needs "Pull requests: read") fall back too.
 
-The default `auto_merge.protected_paths` also apply: a diff that touches `WORKFLOW.md`, `scripts/`, `.github/`, the Gradle files, `.loop/`, `docs/adr/`, `CONTEXT.md`, `AGENTS.md`, `CLAUDE.md` or `.claude/` never merges without approval.
+The default `auto_merge.protected_paths` also apply: a diff that touches `WORKFLOW.md`, `scripts/`, `.github/`, the Gradle files, `.loop/`, `docs/adr/`, `CONTEXT.md`, `AGENTS.md`, `CLAUDE.md` or `.claude/` never merges without approval. `auto_merge.extra_protected_paths` adds paths to this list. `loop init` writes the build and test files of the project there when the user agrees to auto merge.
 
 #### The protect list
 

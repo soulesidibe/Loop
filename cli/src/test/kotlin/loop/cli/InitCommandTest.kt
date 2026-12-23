@@ -41,7 +41,7 @@ internal class InitCommandTest : InitCommandFixture() {
         gitRepository("git@github.com:acme/widgets.git")
         keychainFileExists()
 
-        val result = init("--yes")
+        val result = init("--yes", "--no-auto-merge")
 
         assertEquals(0, result.statusCode, result.output)
         val text = written()
@@ -50,7 +50,7 @@ internal class InitCommandTest : InitCommandFixture() {
         assertContains(text, "    token: keychain:github-token\n")
         assertContains(text, "  required_labels: [ready-for-agent]\n")
         assertContains(text, "      policy: human\n")
-        assertFalse("pull_request:" in text, text)
+        assertContains(text, "      pull_request:\n")
         assertLoads(MAC)
         assertNoAutoMerge()
     }
@@ -100,7 +100,7 @@ internal class InitCommandTest : InitCommandFixture() {
         assertLoads(MAC)
         // The next steps say to set it first, so the first run does not end in a failed check.
         assertContains(result.stdout, SET_CHECK)
-        assertTrue(result.stdout.indexOf(SET_CHECK) < result.stdout.indexOf("loop run --once"), result.output)
+        assertTrue(result.stdout.indexOf(SET_CHECK) < result.stdout.indexOf("then loop run."), result.output)
     }
 
     @Test
@@ -172,14 +172,13 @@ internal class InitCommandTest : InitCommandFixture() {
     }
 
     @Test
-    fun `pull request delivery is offered on a GitHub remote, keeps the human policy and loads`() {
+    fun `a no on macOS keeps the human policy with a pull request, and loads`() {
         gitRepository("git@github.com:acme/widgets.git")
         keychainFileExists()
 
-        val result = init(stdin = "\n\n\npull-request\n")
+        val result = init(stdin = "\n\n\nno\n")
 
         assertEquals(0, result.statusCode, result.output)
-        assertContains(result.output, "pull-request")
         val text = written()
         assertContains(text, "      policy: human\n")
         assertContains(
@@ -193,7 +192,7 @@ internal class InitCommandTest : InitCommandFixture() {
 
     /** The `base:` of the pull request delivery that init writes, or null when it writes none. */
     private fun pullRequestBase(): String? {
-        val result = init("--force", stdin = "\n\n\npull-request\n")
+        val result = init("--force", stdin = "\n\n\nno\n")
         assertEquals(0, result.statusCode, result.output)
         assertLoads(MAC)
         return Regex("""(?m)^        base: (.+)$""").find(written().substringAfter("pull_request:"))?.groupValues?.get(1)
@@ -299,8 +298,9 @@ internal class InitCommandTest : InitCommandFixture() {
     fun `the answers replace the defaults`() {
         project.resolve("build.gradle.kts").writeText("")
         gitRepository("git@github.com:acme/widgets.git")
+        keychainFileExists()
 
-        val result = init(stdin = "files\ncodex\nmake check\nhuman\n", tools = setOf("claude", "codex"))
+        val result = init(stdin = "files\ncodex\nmake check\nno\n", tools = setOf("claude", "codex"))
 
         assertEquals(0, result.statusCode, result.output)
         val text = written()
@@ -379,7 +379,7 @@ internal class InitCommandTest : InitCommandFixture() {
 
         assertEquals(0, result.statusCode, result.output)
         assertFalse("loop sign-in" in result.stdout, result.output)
-        assertContains(result.stdout, "Then label an issue ready-for-agent and run loop run --once.")
+        assertContains(result.stdout, "Put the label ready-for-agent on the issue, run loop doctor, then loop run.")
     }
 
     @Test
@@ -453,7 +453,8 @@ internal class InitCommandTest : InitCommandFixture() {
 
         val result = init("--yes", security = security(itemExists = false))
 
-        KeychainSetCommand.TOKEN_HELP.forEach { assertContains(result.stdout, it) }
+        assertContains(result.stdout, "limited to acme/widgets.\n")
+        assertContains(result.stdout, "Give it Issues, Contents and Pull requests read and write, and Actions read.\n")
         assertTrue(result.stdout.indexOf("loop keychain set") < result.stdout.indexOf("personal-access-tokens/new"), result.output)
     }
 

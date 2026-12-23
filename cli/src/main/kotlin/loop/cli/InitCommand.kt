@@ -8,22 +8,31 @@ import com.github.ajalt.clikt.core.parse
 import com.github.ajalt.clikt.core.terminal
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
+import loop.cli.starter.ActionsWorkflows
+import loop.cli.starter.AutoMergeAnswer
+import loop.cli.starter.AutoMergeQuestion
 import loop.cli.starter.CustomTool
+import loop.cli.starter.DeliveryBlock
 import loop.cli.starter.PROJECT_TYPES
 import loop.cli.starter.ProjectFolder
 import loop.cli.starter.ProjectTests
 import loop.cli.starter.Read
+import loop.cli.starter.SANDBOX_TEXT
 import loop.cli.starter.StarterCheck
 import loop.cli.starter.TestLanguageFinder
 import loop.cli.starter.joinedWith
+import loop.cli.starter.tokenPermissions
 import loop.cli.starter.toolFolders
 import loop.cli.starter.yamlComment
 import loop.cli.starter.yamlEscaped
+import loop.cli.starter.yamlQuoted
 import loop.cli.starter.yamlValue
+import loop.cli.starter.yamlWord
 import loop.core.verify.WorkspaceGit
 import loop.core.workspace.CloneGitVersion
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
@@ -35,14 +44,15 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * `loop init` (r1-08): writes a commented starter `WORKFLOW.md` in the working folder, then runs `loop doctor` on it.
- * It asks for the tracker, the runner, the check command and the delivery, each with a default read from the folder:
- * the git remote, the agent CLIs on the `PATH` and the build files. At a terminal, it asks two more questions about a tool
- * that no project type knows, see [CustomTool]. `--yes` takes every default and reads nothing. On macOS the file also
- * has the readiness section, the acceptance commands and the guards, with the languages of the tests it finds. It
- * refuses to replace an existing `WORKFLOW.md` unless given `--force`, and never writes auto merge. Tokens are
- * `keychain:` references on macOS and `$NAME` references elsewhere, where the keychain does not exist; the sandbox is
- * `seatbelt` on macOS and `none` elsewhere. Exits 0 once the file is written, whatever the doctor finds: a token not
- * stored yet is the usual state of a new project, and the last lines say how to store it.
+ * It asks for the tracker, the runner and the check command, each with a default read from the folder: the git remote, the
+ * agent CLIs on the `PATH` and the build files. At a terminal, it asks two more questions about a tool that no project type
+ * knows, see [CustomTool]. Then it asks who merges: on macOS whether Loop may merge low risk changes by itself, see
+ * [AutoMergeQuestion], elsewhere for the delivery, with no auto merge. `--yes` takes every default and reads nothing. On
+ * macOS the file also has the readiness section, the acceptance commands and the guards, with the languages of the tests it
+ * finds. It refuses to replace an existing `WORKFLOW.md` unless given `--force`. Tokens are `keychain:` references on macOS
+ * and `$NAME` references elsewhere, where the keychain does not exist; the sandbox is `seatbelt` on macOS and `none`
+ * elsewhere. Exits 0 once the file is written, whatever the doctor finds: a token not stored yet is the usual state of a new
+ * project, and the last lines say how to store it.
  */
 class InitCommand(
     private val host: Host,
@@ -52,10 +62,14 @@ class InitCommand(
     private val doctor: () -> CliktCommand = { DoctorCommand(host) },
     /** How long each read only git command of init may run before it is killed (Loop-511); tests give a short one. */
     private val gitTimeout: Duration = GIT_TIMEOUT,
+    /** Forgets what a person typed before a question was there; tests count the calls. */
+    private val dropTypedAhead: () -> Unit = { dropPending(System.`in`) },
 ) : GuardedCommand("init", host) {
-    private val yes by option("--yes", "-y", help = "Take every default, ask nothing").flag()
+    private val yes by option("--yes", "-y", help = "Take every default, ask nothing. On macOS, this turns on auto merge").flag()
 
     private val force by option("--force", help = "Replace an existing WORKFLOW.md").flag()
+
+    private val noAutoMerge by option("--no-auto-merge", help = "Keep auto merge off, with no question about it").flag()
 
     override fun help(context: Context): String =
         "Write a starter WORKFLOW.md in this folder from what it finds there, then run loop doctor on it"
@@ -74,7 +88,7 @@ class InitCommand(
             fail("cannot write $path: ${e.sentence()}")
         }
         val summary = "the ${choices.tracker.word} tracker, the ${choices.runner.kind} runner, ${choices.checkSummary()}"
-        echo("Wrote $path: $summary, ${choices.delivery.summary}.")
+        echo("Wrote $path: $summary, ${deliverySummary(choices, found)}.")
         if (!found.gitRepository) {
             echo("$folder is not a git repository with a commit, which the clone workspaces need.")
             echo("Run git init and commit, then run loop doctor.")
@@ -107,7 +121,27 @@ class InitCommand(
         throw ProgramResult(EXIT_STARTUP)
     }
 
+    /** The delivery in the line on the written file. On macOS it says who merges. */
+    private fun deliverySummary(
+        choices: StarterChoices,
+        found: StarterFound,
+    ): String =
+        when {
+            choices.delivery == StarterDelivery.AUTO_MERGE ->
+                if (found.tests.languages.isEmpty()) {
+                    "auto merge held until Loop can read your tests"
+                } else {
+                    "auto merge on for low risk changes into ${found.baseBranch}"
+                }
+            isMac(host) -> "${choices.delivery.summary}, auto merge off"
+            else -> choices.delivery.summary
+        }
+
     private fun ask(found: StarterFound): StarterChoices {
+        if (isMac(host)) {
+            SANDBOX_TEXT.forEach { echo(it) }
+            if (!yes) echo()
+        }
         val tracker =
             if (found.gitHubRepo == null) {
                 StarterTracker.FILES
@@ -120,14 +154,76 @@ class InitCommand(
         val defaultRunner = StarterRunner.entries.firstOrNull { found.cli[it] != null } ?: StarterRunner.CLAUDE_CODE
         val runner = choose("Runner, from the agent CLIs claude, codex and agy", StarterRunner.entries, defaultRunner) { it.kind }
         val check = askCheck(found)
-        val delivery =
-            if (found.gitHubRepo == null) {
-                StarterDelivery.HUMAN
-            } else {
-                val question = "Delivery, human for your approval or pull-request for a pull request after it"
-                choose(question, StarterDelivery.entries, StarterDelivery.HUMAN) { it.word }
-            }
+        val delivery = if (isMac(host)) askAutoMerge(found, tracker, runner, check) else askDelivery(found)
         return StarterChoices(tracker, runner, check, delivery)
+    }
+
+    /** The delivery with no sandbox, where init never offers auto merge. */
+    private fun askDelivery(found: StarterFound): StarterDelivery {
+        if (noAutoMerge) echo("--no-auto-merge changes nothing here: loop init turns on auto merge only on macOS.")
+        if (found.gitHubRepo == null) return StarterDelivery.HUMAN
+        val question = "Delivery, human for your approval or pull-request for a pull request after it"
+        return choose(question, listOf(StarterDelivery.HUMAN, StarterDelivery.PULL_REQUEST), StarterDelivery.HUMAN) { it.word }
+    }
+
+    /** Who merges: Loop after a yes to [AutoMergeQuestion], else the user, on GitHub when the repository is there. */
+    private fun askAutoMerge(
+        found: StarterFound,
+        tracker: StarterTracker,
+        runner: StarterRunner,
+        check: StarterCheck,
+    ): StarterDelivery {
+        echo()
+        val repo = found.gitHubRepo
+        val base = found.baseBranch
+        val off = if (repo == null) StarterDelivery.HUMAN else StarterDelivery.PULL_REQUEST
+        val reason =
+            when {
+                noAutoMerge -> "Auto merge is off, because of --no-auto-merge."
+                repo == null && found.remote == null ->
+                    "Auto merge is off: Loop found no GitHub remote for this folder. Add one, then run loop init --force."
+                repo == null ->
+                    "Auto merge is off: Loop looks only at the remote ${found.remote} here, and it is not on github.com. " +
+                        "To use auto merge, name your GitHub remote origin, then run loop init --force."
+                check.noAutoMerge != null -> check.noAutoMerge
+                base == null ->
+                    "Auto merge is off: Loop cannot tell your main branch. Check out a branch, then run loop init --force."
+                else -> null
+            }
+        val on =
+            if (reason != null || repo == null || base == null) {
+                reason?.let { echo(it) }
+                false
+            } else {
+                agrees(AutoMergeQuestion(repo, base, tracker, runner, check, found.tests, found.workflows))
+            }
+        if (on && found.tests.languages.isEmpty()) AutoMergeQuestion.HELD.forEach { echo(it) }
+        echo()
+        return if (on) StarterDelivery.AUTO_MERGE else off
+    }
+
+    /** Whether the user lets Loop merge by itself, asked once the whole text is printed. `--yes` is a yes. */
+    private fun agrees(autoMerge: AutoMergeQuestion): Boolean {
+        autoMerge.text().forEach { echo(it) }
+        if (yes) {
+            echo("Auto merge is on, because --yes agrees to it. To keep it off, run loop init --force --yes --no-auto-merge.")
+            return true
+        }
+        // With the output in a file, nobody saw the text, so Return agrees to nothing.
+        val typed = terminal.terminalInfo.inputInteractive && terminal.terminalInfo.outputInteractive
+        // A Return that was typed ahead answers nothing the person read.
+        if (typed) dropTypedAhead()
+        while (true) {
+            echo("${autoMerge.question} [yes]: ", trailingNewline = false)
+            when (val answer = AutoMergeQuestion.answer(readAnswer(), typed)) {
+                AutoMergeAnswer.Yes -> return true
+                is AutoMergeAnswer.No -> {
+                    answer.reason?.let { echo(it) }
+                    return false
+                }
+                AutoMergeAnswer.Unclear -> echo("Answer yes or no.")
+            }
+        }
     }
 
     /** One question with [options], the answer read from standard input; an empty line or the end of input takes [default]. */
@@ -179,8 +275,7 @@ class InitCommand(
     ): StarterCheck {
         // Without a sandbox, no host is closed and no cache is apart.
         if (!isMac(host)) {
-            val guards = CustomTool.guardsExample(baseBranch?.let(::yamlWord))
-            return StarterCheck(check.command, check.comment, custom = true, guards = guards, protectedPaths = check.protectedPaths)
+            return check.withTool(guards = CustomTool.guardsExample(baseBranch?.let(::yamlWord)))
         }
         val custom = CustomTool(host, tool)
         echo("Loop does not know the build tool of this project. Two questions for its sandbox follow, Return skips each.")
@@ -188,14 +283,10 @@ class InitCommand(
             askMore("Package hosts the build downloads from, such as registry.example.com:443, separated by commas", custom::hosts)
                 ?: return check
         val cache = askMore("Cache variable of the tool, such as TOOL_CACHE_DIR, to give it a folder of its own", custom::cache)
-        return StarterCheck(
-            check.command,
-            check.comment,
+        return check.withTool(
+            guards = CustomTool.testsExample(),
             sandbox = custom.sandbox(check.command, hosts, cache.orEmpty()),
             nextSteps = custom.closedTool(check.command),
-            custom = true,
-            guards = CustomTool.testsExample(),
-            protectedPaths = check.protectedPaths,
         )
     }
 
@@ -241,7 +332,8 @@ class InitCommand(
     /**
      * The token to store or export when it is missing, with where to make it and its permissions (Loop-516), then the
      * check command to set when the check is the placeholder and the lines of the project type, or what is not set up for
-     * a tool no type knows, then the sign in of a sandboxed runner unless the doctor found it [signedIn] (Loop-545), then the run.
+     * a tool no type knows, then the sign in of a sandboxed runner unless the doctor found it [signedIn] (Loop-545), then the
+     * first issue and the run.
      */
     private fun nextSteps(
         choices: StarterChoices,
@@ -259,7 +351,8 @@ class InitCommand(
                             "loop keychain init, then loop keychain set $TOKEN_SERVICE"
                         }
                     steps += "The GitHub token is not stored yet. Store it with $command."
-                    steps += KeychainSetCommand.TOKEN_HELP
+                    steps += "Make a fine grained GitHub token at $TOKEN_PAGE, limited to ${found.gitHubRepo}."
+                    steps += "Give it ${tokenPermissions(choices.tracker)}."
                 }
             } else if (host.env(TOKEN_VARIABLE) == null) {
                 steps += "The GitHub token is not set. Export it in the shell that starts loop run: export $TOKEN_VARIABLE=<token>."
@@ -271,19 +364,46 @@ class InitCommand(
         }
         steps += choices.check.nextSteps
         if (choices.check.custom) steps += CustomTool.nextSteps(choices.check, isMac(host), found.tests.languages.isNotEmpty())
+        if (choices.delivery == StarterDelivery.AUTO_MERGE) steps += AutoMergeQuestion.nextSteps(choices.check)
         if (isMac(host) && !signedIn) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
-        if (isMac(host)) {
-            steps += "Write an issue with a section \"## Acceptance criteria\". Give each criterion a command, such as: " +
-                "- [ ] `test -f hello.txt` passes"
-        }
         steps +=
-            if (choices.tracker == StarterTracker.GITHUB) {
+            if (isMac(host)) {
+                firstIssue(choices, found)
+            } else if (choices.tracker == StarterTracker.GITHUB) {
                 // Loop-518: a new repository has no ready-for-agent label, and Loop never creates it.
-                "Then create the label ready-for-agent on the repository when it is missing, put it on an issue and run " +
-                    "loop run --once."
+                listOf(
+                    "Then create the label ready-for-agent on the repository when it is missing, put it on an issue and run " +
+                        "loop run --once.",
+                )
             } else {
-                "Then label an issue ready-for-agent and run loop run --once."
+                listOf("Then label an issue ready-for-agent and run loop run --once.")
             }
+        return steps
+    }
+
+    /** The first issue on macOS, where Loop works only one with acceptance criteria, then the run and who merges. */
+    private fun firstIssue(
+        choices: StarterChoices,
+        found: StarterFound,
+    ): List<String> {
+        val gitHub = choices.tracker == StarterTracker.GITHUB
+        val issue = if (gitHub) "an issue" else "an issue file under $ISSUES_DIR"
+        val label = if (gitHub) "the label" else "the label ready-for-agent"
+        val steps = mutableListOf<String>()
+        // Loop-518: a new repository has no ready-for-agent label, and Loop never creates it.
+        if (gitHub) steps += "Create the label ready-for-agent on the repository when it is missing."
+        steps += "Write $issue with a section \"## Acceptance criteria\". Give each criterion a command, such as: " +
+            "- [ ] `test -f hello.txt` passes"
+        val auto = choices.delivery == StarterDelivery.AUTO_MERGE
+        if (auto) steps += "A criterion with no command is fine, but its result then waits for loop approve <issue>."
+        steps += "Put $label on the issue, run loop doctor, then loop run."
+        if (!auto) {
+            val merge = " Loop then opens the pull request, and you merge it on GitHub.".takeIf { found.gitHubRepo != null }
+            steps += "Each verified result waits for loop approve <issue>." + merge.orEmpty()
+            if (found.gitHubRepo != null && found.baseBranch != null && choices.check.noAutoMerge == null) {
+                steps += "To turn auto merge on, run loop init --force and answer yes. It replaces $WORKFLOW."
+            }
+        }
         return steps
     }
 
@@ -292,6 +412,12 @@ class InitCommand(
         const val ISSUES_DIR = ".loop/issues"
         const val TOKEN_SERVICE = "github-token"
         const val TOKEN_VARIABLE = "GITHUB_TOKEN"
+        const val TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new"
+
+        /** Reads what waits in [input], and never blocks. Loop reads answers byte by byte, so no other buffer holds a part. */
+        fun dropPending(input: InputStream) {
+            while (input.available() > 0) input.read()
+        }
 
         /** The longest a read only git command of init runs before it is killed. */
         val GIT_TIMEOUT = 10.seconds
@@ -302,9 +428,11 @@ class InitCommand(
 
 internal enum class StarterTracker(
     val word: String,
+    /** The terminal state of an issue whose pull request is merged. */
+    val mergedState: String,
 ) {
-    GITHUB("github"),
-    FILES("files"),
+    GITHUB("github", "closed"),
+    FILES("files", "done"),
 }
 
 internal enum class StarterRunner(
@@ -314,10 +442,12 @@ internal enum class StarterRunner(
     val cli: String,
     /** The argument of `loop sign-in`. */
     val signIn: String,
+    /** The model of the merge risk reviewer that runs on the same CLI, so that one sign in is enough. */
+    val reviewer: String,
 ) {
-    CLAUDE_CODE("claude-code", "claude", "claude-code"),
-    CODEX("codex-app-server", "codex", "codex"),
-    AGY("acp", "agy", "agy"),
+    CLAUDE_CODE("claude-code", "claude", "claude-code", "sonnet"),
+    CODEX("codex-app-server", "codex", "codex", "gpt-6.1-sol"),
+    AGY("acp", "agy", "agy", "gemini-4-neon-high"),
 }
 
 internal enum class StarterDelivery(
@@ -326,6 +456,9 @@ internal enum class StarterDelivery(
 ) {
     HUMAN("human", "delivered on your approval"),
     PULL_REQUEST("pull-request", "delivered as a pull request on your approval"),
+
+    /** Loop merges a low risk pull request by itself. Only [AutoMergeQuestion] gives it. */
+    AUTO_MERGE("auto-merge", "auto merge on"),
 }
 
 internal class StarterChoices(
@@ -334,7 +467,7 @@ internal class StarterChoices(
     val check: StarterCheck,
     val delivery: StarterDelivery,
 ) {
-    fun needsToken(): Boolean = tracker == StarterTracker.GITHUB || delivery == StarterDelivery.PULL_REQUEST
+    fun needsToken(): Boolean = tracker == StarterTracker.GITHUB || delivery != StarterDelivery.HUMAN
 
     fun checkSummary(): String = check.command?.let { "the check $it" } ?: "a placeholder check that fails until you set it"
 }
@@ -358,6 +491,8 @@ internal class StarterFound(
     val guardsBase: String? = baseBranch,
     /** The tests that the deny guards can read, looked for on macOS only: the Linux file has no guards. */
     val tests: ProjectTests = ProjectTests.NONE,
+    /** The workflows that run for a pull request to [baseBranch], read on macOS only, for auto merge. */
+    val workflows: ActionsWorkflows = ActionsWorkflows(emptyList(), emptyList()),
 ) {
     companion object {
         fun read(
@@ -379,16 +514,24 @@ internal class StarterFound(
                 } else {
                     ProjectTests.NONE
                 }
+            val baseBranch = fetchedBranch ?: currentBranch
             return StarterFound(
                 gitHubRepo = remote?.let { git.run("remote", "get-url", "--", it) }?.let(::gitHubRepoOf),
                 gitRepository = hasCommit,
                 cli = StarterRunner.entries.associateWith { tool(it.cli) },
                 check = checkOf(ProjectFolder(folder, host, tool)),
                 gitVersion = git.run("version"),
-                baseBranch = fetchedBranch ?: currentBranch,
+                baseBranch = baseBranch,
                 remote = remote,
                 guardsBase = if (isTop) guardsBaseOf(git, remote, fetchedBranch) ?: currentBranch else null,
                 tests = tests,
+                workflows =
+                    when {
+                        !InitCommand.isMac(host) -> ActionsWorkflows(emptyList(), emptyList())
+                        currentBranch == baseBranch -> ActionsWorkflows.of(folder, baseBranch)
+                        // The folder has the files of another branch.
+                        else -> ActionsWorkflows.UNKNOWN
+                    },
             )
         }
 
@@ -533,6 +676,11 @@ internal class StarterWorkflow(
 
     private val token = if (mac) "keychain:${InitCommand.TOKEN_SERVICE}" else "\$${InitCommand.TOKEN_VARIABLE}"
 
+    /** Whether the user agreed to auto merge and Loop reads no test: without `deny`, the engine holds each result. */
+    private val held = choices.delivery == StarterDelivery.AUTO_MERGE && found.tests.languages.isEmpty()
+
+    private val permissions = if (mac) tokenPermissions(choices.tracker) else "Issues read and write"
+
     private val tokenHelp =
         if (mac) {
             "Read from Loop's keychain file, where loop keychain set ${InitCommand.TOKEN_SERVICE} stores it."
@@ -563,7 +711,7 @@ internal class StarterWorkflow(
                 |  kind: github
                 |  provider:
                 |    repo: ${found.gitHubRepo}
-                |    # A fine grained token limited to this repository, with Issues read and write.
+                |    # A fine grained token limited to this repository, with $permissions.
                 |    # $tokenHelp
                 |    token: $token
                 |  active_states: [open]
@@ -585,14 +733,17 @@ internal class StarterWorkflow(
                 """.trimMargin()
         }
 
-    private fun workspace(): String =
-        """
-        |workspace:
-        |  # Each issue gets a clone of this repository there, outside your checkout, on a branch of its own.
-        |  root: ../${host.workingDir.fileName}-workspaces
-        |  git: clone
-        |
-        """.trimMargin()
+    private fun workspace(): String {
+        val root = "../${host.workingDir.fileName}-workspaces"
+        // The Linux file stays as it is for each user, so only macOS quotes a name that YAML would misread.
+        return """
+            |workspace:
+            |  # Each issue gets a clone of this repository there, outside your checkout, on a branch of its own.
+            |  root: ${if (mac && !PLAIN_ROOT.matches(root)) yamlQuoted(root) else root}
+            |  git: clone
+            |
+            """.trimMargin()
+    }
 
     private fun sandbox(): String {
         if (!mac) {
@@ -605,8 +756,9 @@ internal class StarterWorkflow(
                 """.trimMargin()
         }
         val lines = mutableListOf<String>()
-        lines += "# The agents, the checks and the hooks run in the macOS Seatbelt sandbox. If it blocks a run, write kind: none"
-        lines += "# and restart loop run; the agents then run unsandboxed."
+        lines += "# The agents, the checks and the hooks run in the macOS Seatbelt sandbox. If it blocks a run, see Loop's"
+        lines += "# docs/sandbox-and-auth.md. Never write kind: none while Loop merges by itself: without a sandbox, an agent has"
+        lines += "# all of your access."
         lines += "sandbox:"
         lines += "  kind: seatbelt"
         val setup = choices.check.sandbox
@@ -674,12 +826,37 @@ internal class StarterWorkflow(
             when (runner) {
                 StarterRunner.CLAUDE_CODE -> "  claude-code:\n    command: claude\n"
                 StarterRunner.CODEX -> "  codex:\n    command: codex app-server\n"
-                StarterRunner.AGY -> "  acp:\n    command: agy acp\n    preset: agy\n    model: $AGY_MODEL\n"
+                StarterRunner.AGY -> "  acp:\n    command: agy acp\n    preset: agy\n    model: ${StarterRunner.AGY.reviewer}\n"
             }
         return missing + "runner:\n  kind: ${runner.kind}\nrunners:\n" + section
     }
 
-    private fun kinds(): String {
+    private fun kinds(): String =
+        "# Loop mode: when the agent hands off, Loop runs the checks in its workspace, and delivers only a verified result.\n" +
+            "kinds:\n" +
+            "  code:\n" +
+            (if (mac) guardedChecks() else checks()) +
+            "    delivery:\n" +
+            (if (mac) macDelivery() else delivery())
+
+    private fun macDelivery(): String {
+        val block =
+            DeliveryBlock(
+                tracker = choices.tracker,
+                runner = choices.runner,
+                check = choices.check,
+                workflows = found.workflows,
+                repo = found.gitHubRepo,
+                base = found.baseBranch,
+                remote = found.remote,
+                token = token,
+                tokenHelp = tokenHelp,
+            )
+        return if (choices.delivery == StarterDelivery.AUTO_MERGE) block.auto() else block.human()
+    }
+
+    /** The delivery for Linux, where init offers no auto merge. */
+    private fun delivery(): String {
         val pullRequest =
             if (choices.delivery == StarterDelivery.PULL_REQUEST) {
                 "      # After your approval, Loop pushes the verified commit and opens a pull request. The token also needs\n" +
@@ -698,12 +875,7 @@ internal class StarterWorkflow(
             } else {
                 ""
             }
-        return "# Loop mode: when the agent hands off, Loop runs the checks in its workspace, and delivers only a verified result.\n" +
-            "kinds:\n" +
-            "  code:\n" +
-            (if (mac) guardedChecks() else checks()) +
-            "    delivery:\n" +
-            "      # human: a verified result waits for loop approve <issue>. loop init never turns on auto merge.\n" +
+        return "      # human: a verified result waits for loop approve <issue>. loop init never turns on auto merge.\n" +
             "      policy: human\n" +
             pullRequest
     }
@@ -742,7 +914,10 @@ internal class StarterWorkflow(
      */
     private fun testGuards(): List<String> {
         val languages = found.tests.languages
-        if (languages.isEmpty()) return choices.check.guards.ifEmpty { noTestFound() }
+        if (languages.isEmpty()) {
+            val example = choices.check.guards.ifEmpty { return noTestFound() }
+            return listOfNotNull("# Auto merge is held until the test guards are on: each result waits for you.".takeIf { held }) + example
+        }
         return listOfNotNull(
             "# A result that deletes, skips or weakens a test is refused. loop doctor shows the tests that Loop finds.",
             CustomTool.DENY,
@@ -751,13 +926,15 @@ internal class StarterWorkflow(
         )
     }
 
-    private fun noTestFound(): List<String> =
-        listOf(
-            "# The test guards are off: Loop found no test that it can read. When the project has tests, remove the # of the",
+    private fun noTestFound(): List<String> {
+        val off = if (held) "Auto merge is held" else "The test guards are off"
+        return listOf(
+            "# $off: Loop found no test that it can read. When the project has tests, remove the # of the",
             "# next two lines, name the language, and run loop doctor. Names and patterns: docs/custom-language.md",
             "#${CustomTool.DENY}",
             "#languages: [${found.tests.likely ?: "python"}]",
         )
+    }
 
     /** The check under its comment lines. With no command, it fails until the user sets one. */
     private fun check(): String {
@@ -774,7 +951,11 @@ internal class StarterWorkflow(
 
     private fun prompt(): String {
         val check =
-            choices.check.command?.let { "Run `$it` before you hand off: Loop runs it too, and delivers only a result that passes it." }
+            choices.check.command?.let {
+                "Run `${literal(
+                    it,
+                )}` before you hand off: Loop runs it too, and delivers only a result that passes it."
+            }
         val guarded =
             "Do not change WORKFLOW.md or a file under .github/workflows/ or .github/actions/: Loop stops the issue when you do. " +
                 "Do not delete, skip or weaken a test."
@@ -796,9 +977,17 @@ internal class StarterWorkflow(
         ).joinToString("\n\n", postfix = "\n")
     }
 
+    /** [command] in the template of the prompt, which would read a `{{` or a `{%` of it. */
+    private fun literal(command: String): String {
+        if ("{{" !in command && "{%" !in command) return command
+        // An endraw of the command would end the raw block early, so a new block starts inside each {% of it.
+        val text = if ("endraw" in command) command.replace("{%", "{{% endraw %}{% raw %}%") else command
+        return "{% raw %}$text{% endraw %}"
+    }
+
     private companion object {
         const val PLACEHOLDER = "echo 'set the check command' >&2; exit 1"
-        const val AGY_MODEL = "gemini-4-neon-high"
+        val PLAIN_ROOT = Regex("""\.\./[A-Za-z0-9_./~+-]*""")
         val PROTECT =
             listOf(
                 "# A change to one of these stops the issue.",
@@ -806,11 +995,3 @@ internal class StarterWorkflow(
             )
     }
 }
-
-/** [text] as a YAML string, quoted unless it is a plain word no YAML reader takes for a number, a boolean or null. */
-private fun yamlWord(text: String): String =
-    if (YAML_WORD.matches(text) && text.lowercase() !in YAML_KEYWORDS) text else "\"${yamlEscaped(text)}\""
-
-private val YAML_WORD = Regex("[A-Za-z][A-Za-z0-9_./-]*")
-
-private val YAML_KEYWORDS = setOf("true", "false", "yes", "no", "on", "off", "y", "n", "null")

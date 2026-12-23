@@ -339,6 +339,8 @@ internal class NodeProjectTest : InitCommandFixture() {
                 heldInAnyProject +
                     listOf(
                         "package.json",
+                        "ios/App.xcodeproj/project.pbxproj",
+                        "ios/App.xcworkspace/contents.xcworkspacedata",
                         "packages/web/package.json",
                         "package-lock.json",
                         "npm-shrinkwrap.json",

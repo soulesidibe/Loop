@@ -99,13 +99,14 @@ internal class SwiftProjectTest : InitCommandFixture() {
                         "Package.resolved",
                         ".swiftpm/configuration/mirrors.json",
                         ".swift-version",
+                        "ios/App.xcodeproj/project.pbxproj",
+                        "ios/App.xcworkspace/contents.xcworkspacedata",
                     ),
             free =
                 listOf(
                     "Sources/Widgets/Widget.swift",
                     "Sources/Widgets/Package+Name.swift",
                     "Tests/WidgetsTests/WidgetTests.swift",
-                    ".swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata",
                 ),
         )
     }
