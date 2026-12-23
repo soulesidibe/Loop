@@ -282,7 +282,10 @@ loop init
 - **The check command:** Loop runs this command before it delivers a result. `loop init` takes it from the build files:
   - **Gradle:** `./gradlew build`.
   - **Android:** `./gradlew --no-daemon testDebugUnitTest`, see [Android projects](#android-projects).
+  - **Maven:** `./mvnw -B verify`, or `mvn -B verify` with no wrapper, see [Maven projects](#maven-projects).
   - **npm:** an install of the dependencies, then `npm test`, see [npm projects](#npm-projects).
+  - **Go:** a build, then `go test`, see [Go projects](#go-projects).
+  - **Rust:** `cargo test --locked`, see [Rust projects](#rust-projects).
   - **Swift package:** `swift test`, see [Swift packages](#swift-packages).
   - **.NET:** `dotnet test`, see [.NET projects](#net-projects).
   - **Ruby:** `bundle install`, then the tests, see [Ruby projects](#ruby-projects).
@@ -328,6 +331,18 @@ On Linux, export it in the shell that starts `loop run`: `export GITHUB_TOKEN=<t
 
 `loop doctor` warns when the `ANDROID_HOME` of `sandbox.env` names a folder that does not exist.
 
+#### Maven projects
+
+The check is `./mvnw -B verify`. With no Maven wrapper in the project, it is `mvn -B verify`. On macOS, `loop init` also adds these lines to the `sandbox:` block:
+
+| Line | Why it is there |
+|---|---|
+| `MAVEN_USER_HOME: ~/.m2-loop` in `sandbox.env`, and `~/.m2-loop` in `sandbox.writable` | The sandbox closes `~/.m2`. The wrapper puts Maven in this folder, and Loop puts the local repository of Maven there. |
+| `~/Library/Java/JavaVirtualMachines` in `sandbox.read_home`, and the folders of `java` and `mvn` when they are in your home folder | A tool such as SDKMAN installs them there, and the sandbox closes the home folder. |
+| `repo.maven.apache.org:443` in `sandbox.network.allow` | Maven Central gives the plugins, the dependencies and Maven itself. |
+
+The sandboxed builds do not read your `~/.m2/settings.xml`, because it can hold passwords. If your build needs another repository, add its host to `sandbox.network.allow` and its URL to `pom.xml`. Use Maven 3.9 or later: an older `mvn` does not get Loop's network proxy, so it downloads nothing.
+
 #### npm projects
 
 A workspace is a new clone, so it has no `node_modules`. The check installs the dependencies first:
@@ -342,6 +357,52 @@ On macOS, `loop init` also adds these lines to the `sandbox:` block:
 | `NPM_CONFIG_CACHE: ~/.npm-loop` in `sandbox.env`, and `~/.npm-loop` in `sandbox.writable` | The sandbox closes `~/.npm`, and npm installs nothing when it cannot write its cache. |
 | The folders of `node` in `sandbox.read_home`, when `node` is in your home folder | A version manager such as nvm installs Node there, and the sandbox closes the home folder. |
 | `registry.npmjs.org:443` in `sandbox.network.allow` | The packages come from this host. |
+
+#### Go projects
+
+- **A module, with a `go.mod`:** `go build -o /dev/null ./... && go test ./...`. The `-o /dev/null` part keeps the built program out of the workspace.
+- **A Go workspace, with a `go.work`:** the same commands with `work` in place of `./...`. They cover every module of the workspace, and need Go 1.25 or later.
+
+On macOS, `loop init` also adds these lines to the `sandbox:` block:
+
+| Line | Why it is there |
+|---|---|
+| `GOPATH: ~/.go-loop` and `GOCACHE: ~/.go-loop/build` in `sandbox.env`, and `~/.go-loop` in `sandbox.writable` | The sandbox closes `~/go`, where Go keeps the modules, and Go builds nothing when it cannot write its cache. |
+| The folders of `go` in `sandbox.read_home`, when `go` is in your home folder | The sandbox closes the home folder. |
+| `GOFLAGS: "-buildvcs=false"` in `sandbox.env` | To put the commit in a program, `go build` starts git. Git stops when it cannot read your `~/.gitconfig`. |
+| `GOTOOLCHAIN: "local"` in `sandbox.env` | The sandboxed builds use the Go that you installed. They cannot download another version. |
+| `proxy.golang.org:443` and `sum.golang.org:443` in `sandbox.network.allow` | The modules and their checksums come from these hosts. |
+
+The sandbox blocks `storage.googleapis.com`, because an agent could reach any public bucket there. Go gets modules of more than about 10 MB from this host, such as `modernc.org/sqlite`. If your build needs one, add the host to `sandbox.network.allow`. You can also use a `vendor` folder.
+
+If the `go` line of `go.mod` names a newer Go than yours, install that version yourself.
+
+A private module does not come from these hosts, so the sandboxed builds cannot get it. Put it in a `vendor` folder.
+
+If `go.mod` or `go.work` names a folder outside the repository, such as `../kit`, you get the placeholder. A workspace is a clone of the repository alone, so it does not have this folder.
+
+#### Rust projects
+
+- **With a `Cargo.lock`:** `cargo test --locked`.
+- **With no `Cargo.lock`:** cargo first chooses the versions of the crates, from its cache or from the registry. Then `cargo test` runs.
+- **With `.config/nextest.toml` and `cargo-nextest` on your `PATH`:** `cargo nextest run` takes the place of `cargo test`. It does not run the tests in the documentation comments.
+
+`loop init` adds `--workspace` when `Cargo.toml` has both a `[workspace]` and a `[package]`. Without it, cargo tests only that package. A `default-members` list turns this off.
+
+On macOS, `loop init` also adds these lines to the `sandbox:` block:
+
+| Line | Why it is there |
+|---|---|
+| `CARGO_HOME: ~/.cargo-loop` in `sandbox.env`, and `~/.cargo-loop` in `sandbox.writable` | The sandbox closes `~/.cargo`, which can hold your registry token. |
+| `bin`, `config` and `config.toml` of `~/.cargo-loop` in `sandbox.read_only` | Cargo runs the tools and obeys the settings that it finds there. An agent must not change them for a later check. |
+| `~/.cargo/bin` in `sandbox.read_home`, and `RUSTUP_HOME` with its folder, when you use rustup | `cargo` and the toolchains are in these folders. |
+| `index.crates.io:443` and `static.crates.io:443` in `sandbox.network.allow` | The crates come from these hosts. |
+
+The sandboxed processes cannot install a Rust toolchain. If the project names one that you do not have, `loop init` tells you to install it.
+
+The sandbox blocks git hosts such as `github.com`. If a crate comes from one, `loop init` tells you, and writes the host in a comment of the `sandbox:` block. The check then starts with `HOME=$TMPDIR`, because cargo stops when it cannot read your `~/.gitconfig`. A crate with an `ssh://` URL cannot come through Loop's network proxy, so use its `https://` URL.
+
+A `path` or a workspace member outside the repository gives the placeholder, as for Go.
 
 #### Swift packages
 

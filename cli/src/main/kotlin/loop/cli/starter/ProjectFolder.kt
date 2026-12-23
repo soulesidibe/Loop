@@ -23,7 +23,23 @@ internal class ProjectFolder(
 
     /** The text of the file [name], or null when it cannot be read. */
     fun text(name: String): String? = runCatching { path.resolve(name).readText() }.getOrNull()
+
+    /**
+     * The folders under the home folder that the tool [name] of the `PATH` needs, as YAML values: [Host.toolFolders] and
+     * the whole [Host.installFolder] of [mark]. Empty for a tool that is not there or is outside the home folder.
+     */
+    fun installation(
+        name: String,
+        mark: String,
+    ): List<String> {
+        val path = tool(name) ?: return emptyList()
+        return (host.toolFolders(path) + listOfNotNull(host.installFolder(path, mark))).distinct().map(::yamlValue)
+    }
 }
+
+/** Whether [path], as a build file of the project's top folder names it, is outside that folder. */
+internal fun leavesProject(path: String): Boolean =
+    runCatching { Path.of(path).normalize() }.getOrNull()?.let { it.isAbsolute || it.startsWith("..") } == true
 
 /** The folders of the executable [tool] under the home folder, as `~/...`: its own and its real file's. */
 internal fun Host.toolFolders(tool: Path): List<String> =
