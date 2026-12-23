@@ -24,14 +24,19 @@ internal class StarterCheck(
     val nextSteps: List<String> = emptyList(),
     /** Whether a typed command runs the same tool, so that it needs the same [sandbox] and [nextSteps]. */
     private val runsTool: (command: String) -> Boolean = { false },
+    /** Whether no type knows the tool, so that init asks the user about it, see [CustomTool]. */
+    val custom: Boolean = false,
+    /** The lines after the checks on `verify.guards`, comments with their `#`. */
+    val guards: List<String> = emptyList(),
 ) {
     /** The check of a [command] the user typed in place of this one. */
     fun typed(command: String): StarterCheck =
-        if (runsTool(command)) StarterCheck(command, sandbox = sandbox, nextSteps = nextSteps) else StarterCheck(command)
+        if (runsTool(command)) StarterCheck(command, sandbox = sandbox, nextSteps = nextSteps) else StarterCheck(command, custom = true)
 
     companion object {
         /** The check of a folder where no type is found. */
-        val UNKNOWN = StarterCheck(null, comment = listOf("Set the check command, the one that builds and tests this project."))
+        val UNKNOWN =
+            StarterCheck(null, comment = listOf("Set the check command, the one that builds and tests this project."), custom = true)
 
         /** Whether a typed command starts with [tool], for [runsTool]. */
         fun startsWith(tool: String): (command: String) -> Boolean = { it == tool || it.startsWith("$tool ") }
@@ -74,8 +79,8 @@ internal class SandboxSetup(
         )
 
     companion object {
-        /** The setup of a check whose tool is not known. Its comment has always named the JDKs. */
-        val NONE = SandboxSetup(readHomeNames = listOf("the JDKs"))
+        /** The setup of a check whose tool is not known: the sandbox alone. */
+        val NONE = SandboxSetup()
     }
 }
 
