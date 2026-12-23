@@ -205,7 +205,7 @@ internal class CustomTool(
          */
         fun guardsExample(base: String?): List<String> =
             """
-            |# The test guards are off: Loop does not know the tests of this language. They refute a result that deletes tests,
+            |# The test guards are off: Loop cannot tell which tests this project has. They refute a result that deletes tests,
             |# skips them or weakens their assertions. To turn them on, change the patterns, remove the first # of each line
             |# from guards: on, and run loop doctor. For a language Loop knows, its name is enough: languages: [python]
             |# See $DOCS
@@ -214,7 +214,7 @@ internal class CustomTool(
             |${base?.takeIf { it != "main" }?.let { "#  base: $it\n" }.orEmpty()}#  languages:
             |#    - name: my-language
             |#      files: ["test/**/*.ext", "**/*_test.ext"]
-            |#      # Java regular expressions, one line at a time. The first group of test is the name of the test.
+            |#      # Java regular expressions. The first group of test is the name of the test.
             |#      test: '^\s*test\s+"([^"]+)"'
             |#      skip: '\bskip\b'
             |#      assertion: '\b(?:assert|expect)\w*'
