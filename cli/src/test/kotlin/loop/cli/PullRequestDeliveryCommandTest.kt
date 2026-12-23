@@ -113,7 +113,7 @@ class PullRequestDeliveryCommandTest {
             method == "GET" && path == pulls -> {
                 beforeFind()
                 val head = query.split("&").firstOrNull { it.startsWith("head=") }?.removePrefix("head=")
-                200 to JsonArray(listOfNotNull(open[head])).toString()
+                200 to JsonArray(listOfNotNull(open[head]?.let(::withHeadSha))).toString()
             }
             method == "POST" && path == pulls -> {
                 val number = open.size + 1
@@ -170,12 +170,14 @@ class PullRequestDeliveryCommandTest {
             // compare of main with a commit, from the ancestry in the bare repository.
             method == "GET" && path == "/api/repos/acme/widgets/git/matching-refs/heads/release/" -> 200 to "[]"
             method == "GET" && path.startsWith("/api/repos/acme/widgets/compare/main...") -> compare(path.substringAfter("..."))
+            method == "GET" && path.startsWith("$pulls/") && path.endsWith("/reviews") -> 200 to "[]"
             method == "GET" && path.startsWith("$pulls/") && path.substringAfter("$pulls/").all { it.isDigit() } -> {
                 val number = path.substringAfterLast('/')
                 val pull =
                     open.values.singleOrNull { it.getValue("number").jsonPrimitive.content == number }
                         ?: return 404 to """{"message":"Not Found"}"""
-                200 to withHeadSha(pull).toString()
+                val mergeable = mapOf("mergeable" to JsonPrimitive(true), "mergeable_state" to JsonPrimitive("clean"))
+                200 to JsonObject(withHeadSha(pull) + mergeable).toString()
             }
             else -> 404 to """{"message":"Not Found"}"""
         }
@@ -706,6 +708,80 @@ class PullRequestDeliveryCommandTest {
         assertTokenAbsent(repo)
     }
 
+    /**
+     * One issue with the acceptance [criteria] delivered and merged under `judgment_calls: wait` by two ticks of `loop run`,
+     * a script standing in for the merge risk reviewer, which rates every merge low.
+     */
+    private fun mergeWaitingForJudgmentCalls(criteria: String): TestRepo {
+        val dimensions =
+            listOf(
+                "alignment" to "aligned",
+                "impact" to "low",
+                "verification" to "strong",
+                "rollback_cost" to "two_way",
+                "error_detection" to "loud",
+            ).joinToString(
+                ", ",
+            ) { (name, verdict) -> """"$name": {"verdict": "$verdict", "reason": "$name looks $verdict", "files": []}""" }
+        val answer = """{"dimensions": {$dimensions}}"""
+        val result =
+            JsonObject(
+                mapOf("type" to JsonPrimitive("result"), "is_error" to JsonPrimitive(false), "result" to JsonPrimitive(answer)),
+            )
+        val reviewer = root.resolve("fake-claude")
+        reviewer.writeText("#!/bin/sh\ncat > /dev/null\ncat <<'ANSWER'\n$result\nANSWER\n")
+        Files.setPosixFilePermissions(reviewer, PosixFilePermissions.fromString("rwxr-xr-x"))
+        val repo = setUp("auto", merge = true)
+        fixture.issue("t-1", criteria = criteria)
+        fixture.workflow.writeText(
+            fixture.workflow
+                .readText()
+                .replace("runners:\n", "runners:\n  claude-code:\n    command: \"$reviewer\"\n")
+                .replace(
+                    "auto_merge: { enabled: true }",
+                    "auto_merge: { enabled: true, judgment_calls: wait }\n      risk: { reviewer: claude-sonnet-5-5 }",
+                ).replace(
+                    "      checks:\n",
+                    "      guards: { protect: [WORKFLOW.md], deny: [$EVERY_GUARD] }\n      checks:\n        - { type: acceptance_commands }\n        - { type: diff_policy }\n",
+                ),
+        )
+        repo.git("--git-dir", bare.toString(), "fetch", "--quiet", repo.dir.toString(), "main:main", cwd = root)
+        runOnce()
+        runOnce()
+        return repo
+    }
+
+    @Test
+    fun `judgment_calls wait, an issue whose criteria all have a command merges with no human touch`() {
+        mergeWaitingForJudgmentCalls("- [ ] `test -f hello.txt` passes.")
+
+        assertEquals(listOf("{\"count\":\"1\",\"criteria\":\"1\"}"), events("acceptance_commands_frozen"))
+        assertEquals(emptyList(), events("auto_merge_fallback"))
+        assertEquals(1, writes.count { it.first == "PUT /api/repos/acme/widgets/pulls/1/merge" }, writes.toString())
+        assertEquals("done", fixture.stateOf("t-1"))
+        assertEquals(emptyList(), events("human_touch"))
+    }
+
+    @Test
+    fun `judgment_calls wait, a criterion with no command keeps the merge for a human and the comment names it`() {
+        mergeWaitingForJudgmentCalls("- [ ] `test -f hello.txt` passes.\n- [ ] The greeting is friendly.")
+
+        assertContains(events("auto_merge_fallback").single(), "\"conditions\":\"judgment_calls\"")
+        assertTrue(writes.none { it.first.endsWith("/merge") }, "nothing is merged")
+        assertContains(
+            fixture.issueFile("t-1").readText(),
+            Regex("""Waiting for you because 1 acceptance criterion has no command:\s+- ` The greeting is friendly\. `"""),
+        )
+        val status = fixture.inProcess("status", fixture.workflow.toString(), env = env).also { results += it }
+        assertContains(status.stdout, "reason=approval")
+
+        approve()
+        runOnce()
+
+        assertEquals(1, writes.count { it.first == "PUT /api/repos/acme/widgets/pulls/1/merge" }, "the approval merges it")
+        assertEquals("done", fixture.stateOf("t-1"))
+    }
+
     /** Puts a commit of someone else on `main` of the bare remote, so the remote's `main` is ahead of the project's; that commit. */
     private fun advanceRemoteMain(
         repo: TestRepo,
@@ -938,6 +1014,9 @@ class PullRequestDeliveryCommandTest {
     }
 
     private companion object {
+        /** The deny guards an auto merge needs. */
+        const val EVERY_GUARD = "deleted_tests, added_skips, weaker_assertions"
+
         /** m2-26: the merge settings under `pull_request`, then the move once merged. */
         const val MERGE_CONFIG = "\n        merge: { method: merge, ci: none }\n      on_delivered: { move_to: done }"
     }

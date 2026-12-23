@@ -709,6 +709,13 @@ class WorkflowLoader(
         val deliverable = parseDeliverable(kindKey, kind)
         val requireSections = parseRequireSections(kindKey, verify, deliverable)
         val delivery = parseDelivery(kindKey, kind, trackerKind, deferred, keychainRefs, deliverable)
+        // Only acceptance_commands reads the criteria, so without it `wait` would count none and never wait.
+        if (delivery.autoMerge.judgmentCalls == JudgmentCallsMode.Wait && listed.none { it is CheckConfig.AcceptanceCommands }) {
+            throw WorkflowError.InvalidConfig(
+                "$kindKey.delivery.auto_merge.judgment_calls is wait, which needs the $ACCEPTANCE_COMMANDS check in " +
+                    "$kindKey.verify.checks, the check that reads the acceptance criteria",
+            )
+        }
         // Loop-221: an issue's base is its milestone's, so one guards base for every issue would diff a release branch
         // issue against it and count every commit of its milestone as the agent's.
         if (delivery.pullRequest?.milestoneBases?.isNotEmpty() == true &&
@@ -1209,7 +1216,7 @@ class WorkflowLoader(
      * m2-28: `kinds.<kind>.delivery.auto_merge`, off when absent. Present, a map whose `enabled` is `true` or `false`,
      * whose optional `protected_paths` replace the default globs, whose optional `extra_protected_paths` add to them, or
      * to the `protected_paths` written, whose optional `max_diff_lines` is positive, and whose optional `doc_paths`
-     * replace the default doc globs (bl-96).
+     * replace the default doc globs (bl-96). Its optional `judgment_calls` is `wait` or `allow`, `allow` when absent.
      */
     private fun parseAutoMerge(
         kindKey: String,
@@ -1233,6 +1240,11 @@ class WorkflowLoader(
             protectedPaths = (protectedPaths + extraProtectedPaths).distinctBy { it.lowercase() },
             maxDiffLines = autoMerge.positiveInt("$prefix.max_diff_lines", "max_diff_lines") ?: AutoMergeConfig.DEFAULT_MAX_DIFF_LINES,
             docPaths = autoMerge.paths("$prefix.doc_paths", "doc_paths") ?: AutoMergeConfig.DEFAULT_DOC_PATHS,
+            judgmentCalls =
+                autoMerge.string("$prefix.judgment_calls", "judgment_calls")?.let { written ->
+                    JudgmentCallsMode.entries.firstOrNull { it.wire == written.trim().lowercase() }
+                        ?: throw WorkflowError.InvalidConfig("$prefix.judgment_calls must be wait or allow, got \"$written\"")
+                } ?: JudgmentCallsMode.Allow,
         )
     }
 

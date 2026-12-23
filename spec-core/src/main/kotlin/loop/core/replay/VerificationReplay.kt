@@ -23,6 +23,7 @@ import loop.core.events.Verdict
 import loop.core.kinds.IssueKind
 import loop.core.log.KeyValueLog
 import loop.core.log.LogContext
+import loop.core.verify.AcceptanceCriterion
 import loop.core.verify.CheckRunner
 import loop.core.verify.EvidenceWriter
 import loop.core.verify.Fingerprinter
@@ -201,7 +202,7 @@ class VerificationReplay(
         override suspend fun freezeAcceptanceCommands(
             issueId: String,
             identifier: String,
-            commands: List<String>,
+            criteria: List<AcceptanceCriterion>,
             digest: String,
             record: suspend (EventDefinition, Map<String, String>) -> Unit,
         ): Result<FrozenCommands> = Result.failure(IllegalStateException(NO_WRITE))

@@ -50,6 +50,8 @@ import loop.core.merge.AutoMergeGate
 import loop.core.template.TemplateEngine
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
+import loop.core.verify.EvidenceFiles
+import loop.core.verify.JudgmentCalls
 import loop.core.verify.WorkspaceFingerprinter
 import loop.core.verify.WorkspaceGit
 import loop.core.waiting.Wait
@@ -66,6 +68,7 @@ import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.DenyGuard
 import loop.core.workflow.GuardsConfig
 import loop.core.workflow.HooksConfig
+import loop.core.workflow.JudgmentCallsMode
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
 import loop.core.workflow.MergeConfig
@@ -399,6 +402,7 @@ class AutoMergeOrchestratorTest {
         ledger: FakeLedger = FakeLedger(),
         runner: FakeRunner = FakeRunner(),
         events: (suspend (AttemptId) -> Result<List<RecordedEvent>>)? = null,
+        issueEvents: suspend (String) -> Result<List<RecordedEvent>> = { Result.success(emptyList()) },
         preflight: PreflightCheck = PreflightCheck { PreflightResult.Ok(workflow) },
         reviewerFor: (WorkflowFile) -> RiskReviewer? = { reviewer },
         logOut: (String) -> Unit = {},
@@ -431,6 +435,7 @@ class AutoMergeOrchestratorTest {
             deliveryFor = { remote },
             workspaceGit = workspaceGit,
             attemptEvents = events ?: { attempt -> Result.success(sink.events.filter { it.attemptId == attempt }) },
+            issueEvents = issueEvents,
             riskReviewerFor = reviewerFor,
             preflight = preflight,
             audits = AttemptAudits.ofEmptyHome(),
@@ -512,6 +517,7 @@ class AutoMergeOrchestratorTest {
         prepare: (FakeRemote) -> Unit = {},
         wait: (String) -> WaitingIssue = { autoWait(clean(it)) },
         events: ((String) -> (suspend (AttemptId) -> Result<List<RecordedEvent>>))? = null,
+        issueEvents: suspend (String) -> Result<List<RecordedEvent>> = { Result.success(emptyList()) },
         worktree: () -> String = { verifiedWorktree() },
         ledger: FakeLedger = FakeLedger(),
         preflight: ((WorkflowFile) -> PreflightCheck)? = null,
@@ -538,6 +544,7 @@ class AutoMergeOrchestratorTest {
                 reviewer,
                 ledger,
                 events = (events ?: { sha -> verifiedEvents(clean(sha)) })(verified),
+                issueEvents = issueEvents,
                 preflight = preflight?.invoke(workflow) ?: PreflightCheck { PreflightResult.Ok(workflow) },
                 reviewerFor = reviewerFor,
                 logOut = logOut,
@@ -1458,6 +1465,259 @@ class AutoMergeOrchestratorTest {
             val run = autoMerge(worktree = { verifiedWorktree(file = "scripts/release.sh", text = "echo\n") })
 
             assertFellBack(run, "protected_paths", "the diff touches scripts/release.sh (protected by scripts/)")
+        }
+
+    private fun recorded(
+        kind: String,
+        data: Map<String, String>,
+    ) = RecordedEvent(FIXED_NOW, PROJECT, kind, issueId = "id-t-1", attemptId = AttemptId("dead1"), data = data)
+
+    /**
+     * One auto merge of an issue described by [description], whose verification read [criteria] and left [calls] as
+     * judgment calls, saved as evidence unless [saved] is false, and which had [first] criteria at its first dispatch, null
+     * when an older Loop dispatched it. [verdictData] replaces fields of the verdict, [frozenLater] is the count of a second
+     * freeze, and [duringReview] runs in the reviewer with the tracker and a switch that reloads the workflow with `wait`.
+     */
+    private suspend fun TestScope.judged(
+        description: String?,
+        criteria: Int,
+        calls: List<String> = emptyList(),
+        first: Int? = criteria,
+        saved: Boolean = true,
+        mode: JudgmentCallsMode = JudgmentCallsMode.Wait,
+        verdictData: Map<String, String> = emptyMap(),
+        frozenLater: Int? = null,
+        duringReview: (suspend (FakeTracker, suspend () -> Unit) -> Unit)? = null,
+    ): Run {
+        fun workflowWith(mode: JudgmentCallsMode) =
+            workflow(
+                checks = listOf(CheckConfig.Command("./gradlew test"), everyGuard, CheckConfig.AcceptanceCommands()),
+                autoMerge = AutoMergeConfig(enabled = true, judgmentCalls = mode),
+            )
+        val tracker = FakeTracker(listOf(issue("t-1", description = description)))
+        lateinit var orchestrator: Orchestrator
+        var reloaded = false
+        val reviewer =
+            reviewer().apply {
+                during = {
+                    duringReview?.invoke(tracker) {
+                        reloaded = true
+                        orchestrator.tick()
+                    }
+                }
+            }
+        val evidence = "dead1.evidence-1.log"
+        if (calls.isNotEmpty() && saved) {
+            val files = EvidenceFiles(root.resolve("home"), SecretRedactor())
+            assertEquals(evidence, files.writeJudgmentCalls(PROJECT, AttemptId("dead1"), JudgmentCalls("git:x", calls)))
+        }
+        return autoMerge(
+            workflowWith(mode),
+            reviewer = reviewer,
+            tracker = tracker,
+            started = { orchestrator = it },
+            preflight = { started ->
+                val waits = workflowWith(JudgmentCallsMode.Wait).copy(sourceHash = "wait")
+                PreflightCheck { PreflightResult.Ok(if (reloaded) waits else started) }
+            },
+            events = { sha ->
+                {
+                    val listed = recorded("judgment_calls", mapOf("count" to "${calls.size}", "evidence" to evidence))
+                    val verdict =
+                        mapOf("verdict" to "verified", "fingerprint" to clean(sha), "criteria" to "$criteria") +
+                            (if (calls.isEmpty()) emptyMap() else mapOf("judgment_calls" to "${calls.size}")) +
+                            verdictData
+                    Result.success(listOfNotNull(listed.takeIf { calls.isNotEmpty() }, recorded("verdict", verdict)))
+                }
+            },
+            issueEvents = { id ->
+                assertEquals("id-t-1", id)
+                val data = mapOf("count" to "1") + listOfNotNull(first?.let { "criteria" to "$it" })
+                val later = frozenLater?.let { mapOf("count" to "1", "criteria" to "$it") }
+                Result.success(listOfNotNull(data, later).map { recorded("acceptance_commands_frozen", it) })
+            },
+        )
+    }
+
+    private fun criteria(vararg items: String) = "## Acceptance criteria\n\n" + items.joinToString("\n") { "- [ ] $it" } + "\n"
+
+    @Test
+    fun `judgment_calls wait, an issue whose criteria all have a command merges on its own`() =
+        runTest {
+            val run = judged(criteria("`make lint` passes."), criteria = 1)
+
+            assertEquals(1, run.remote.merges.size, "merged with no approval")
+        }
+
+    @Test
+    fun `condition judgment_calls, a criterion with no command falls back and the comment lists it redacted`() =
+        runTest {
+            val secret = "ghp_" + "a1B2c3D4e5".repeat(4).take(36)
+            val run =
+                judged(
+                    criteria("`make lint` passes.", "The copy is clear.", "The token $secret is gone."),
+                    criteria = 3,
+                    calls = listOf("The copy is clear.", "The token $secret is gone."),
+                )
+
+            assertFellBack(run, "judgment_calls", "2 acceptance criteria have no command, so no check proves them")
+            assertContains(
+                run.comment,
+                "Waiting for you because 2 acceptance criteria have no command:\n- ` The copy is clear. `\n- ` The token ",
+            )
+            assertTrue(secret !in run.comment, "the secret is redacted")
+        }
+
+    @Test
+    fun `judgment_calls allow, a criterion with no command does not stop the auto merge`() =
+        runTest {
+            val run =
+                judged(criteria("The copy is clear."), criteria = 1, calls = listOf("The copy is clear."), mode = JudgmentCallsMode.Allow)
+
+            assertEquals(1, run.remote.merges.size)
+        }
+
+    @Test
+    fun `condition judgment_calls, an issue with no criterion falls back`() =
+        runTest {
+            assertFellBack(judged("Fix it.", criteria = 0), "judgment_calls", "the issue has no acceptance criterion")
+        }
+
+    @Test
+    fun `condition judgment_calls, a text criterion deleted since the first dispatch falls back`() =
+        runTest {
+            val run = judged(criteria("`make lint` passes."), criteria = 1, first = 2)
+
+            assertFellBack(run, "judgment_calls", "the issue has 1 acceptance criterion, and it had 2 at its first dispatch")
+        }
+
+    @Test
+    fun `condition judgment_calls, an issue first dispatched by a Loop that kept no number falls back`() =
+        runTest {
+            val run = judged(criteria("`make lint` passes."), criteria = 1, first = null)
+
+            assertFellBack(run, "judgment_calls", "cannot read how many acceptance criteria the issue had at its first dispatch: ")
+        }
+
+    @Test
+    fun `condition judgment_calls, calls whose evidence is gone fall back and the comment says so`() =
+        runTest {
+            val run =
+                judged(criteria("The copy is clear."), criteria = 1, calls = listOf("The copy is clear."), saved = false)
+
+            assertFellBack(
+                run,
+                "judgment_calls",
+                "1 acceptance criterion has no command, so no check proves it, and the list cannot be read: ",
+            )
+        }
+
+    @Test
+    fun `condition judgment_calls, a criterion with no command added after the verification falls back and is listed`() =
+        runTest {
+            val run = judged(criteria("`make lint` passes.", "The copy is clear."), criteria = 1)
+
+            assertFellBack(run, "judgment_calls", "1 acceptance criterion with no command was added after the verification")
+            assertContains(run.comment, "Waiting for you because 1 acceptance criterion has no command:\n- ` The copy is clear. `\n")
+            assertContains(run.comment, "Loop runs a criterion that starts with a command")
+        }
+
+    @Test
+    fun `condition judgment_calls, a verdict whose judgment call count is no count falls back`() =
+        runTest {
+            val run = judged(criteria("`make lint` passes."), criteria = 1, verdictData = mapOf("judgment_calls" to "many"))
+
+            assertFellBack(run, "judgment_calls", "the verified verdict does not say how many acceptance criteria have no command")
+        }
+
+    @Test
+    fun `condition judgment_calls, a negative judgment call count falls back`() =
+        runTest {
+            val run = judged(criteria("`make lint` passes."), criteria = 1, verdictData = mapOf("judgment_calls" to "-1"))
+
+            assertFellBack(run, "judgment_calls", "the verified verdict does not say how many acceptance criteria have no command")
+        }
+
+    @Test
+    fun `condition judgment_calls, a negative count at the first dispatch falls back`() =
+        runTest {
+            val run = judged(criteria("`make lint` passes."), criteria = 1, first = -1)
+
+            assertFellBack(run, "judgment_calls", "cannot read how many acceptance criteria the issue had at its first dispatch: ")
+        }
+
+    @Test
+    fun `condition judgment_calls, the first freeze counts, not a later one`() =
+        runTest {
+            val run = judged(criteria("`make lint` passes."), criteria = 1, first = 2, frozenLater = 1)
+
+            assertFellBack(run, "judgment_calls", "the issue has 1 acceptance criterion, and it had 2 at its first dispatch")
+        }
+
+    @Test
+    fun `judgment_calls wait, a criterion with no command added while the reviewer runs falls back and is listed`() =
+        runTest {
+            val run =
+                judged(criteria("`make lint` passes."), criteria = 1, duringReview = { tracker, _ ->
+                    tracker.issues[0] = issue("t-1", description = criteria("`make lint` passes.", "The copy is clear."))
+                })
+
+            assertFellBack(run, "judgment_calls", "1 acceptance criterion with no command was added after the verification")
+            assertContains(run.comment, "- ` The copy is clear. `")
+        }
+
+    @Test
+    fun `judgment_calls wait, a criterion deleted while the reviewer runs falls back`() =
+        runTest {
+            val run =
+                judged(criteria("`make lint` passes.", "`make test` passes."), criteria = 2, duringReview = { tracker, _ ->
+                    tracker.issues[0] = issue("t-1", description = criteria("`make lint` passes."))
+                })
+
+            assertFellBack(run, "judgment_calls", "the issue has 1 acceptance criterion, and it had 2 at its first dispatch")
+        }
+
+    @Test
+    fun `a reload from judgment_calls allow to wait while the reviewer runs falls back`() =
+        runTest {
+            val run =
+                judged(
+                    criteria("The copy is clear."),
+                    criteria = 1,
+                    calls = listOf("The copy is clear."),
+                    mode = JudgmentCallsMode.Allow,
+                    duringReview = { _, reload -> reload() },
+                )
+
+            assertEquals(1, run.sink.all("config_reloaded").size, "the reload happened during the review")
+            assertFellBack(run, "judgment_calls", "1 acceptance criterion has no command, so no check proves it")
+            assertContains(run.comment, "- ` The copy is clear. `")
+        }
+
+    @Test
+    fun `judgment_calls allow, a criterion with no command added while the reviewer runs does not stop the auto merge`() =
+        runTest {
+            val run =
+                judged(criteria("`make lint` passes."), criteria = 1, mode = JudgmentCallsMode.Allow, duringReview = { tracker, _ ->
+                    tracker.issues[0] = issue("t-1", description = criteria("`make lint` passes.", "The copy is clear."))
+                })
+
+            assertEquals(1, run.remote.merges.size)
+        }
+
+    @Test
+    fun `events that cannot be read fail judgment_calls under wait only`() =
+        runTest {
+            val unread: (String) -> (suspend (AttemptId) -> Result<List<RecordedEvent>>) =
+                { { Result.failure(IllegalStateException("store is locked")) } }
+            val run =
+                autoMerge(
+                    workflow(autoMerge = AutoMergeConfig(enabled = true, judgmentCalls = JudgmentCallsMode.Wait)),
+                    events = unread,
+                )
+
+            assertTrue(run.fellBack())
+            assertEquals("verified,diff_base_pinned,judgment_calls", run.sink.all(AutoMergeFallback.name).single()["conditions"])
         }
 
     @Test

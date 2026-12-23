@@ -4,7 +4,9 @@ import loop.api.ActionsJobs
 import loop.api.ActionsRuns
 import loop.api.Mergeability
 import loop.api.PullRequestReviews
+import loop.core.channel.RequestComments
 import loop.core.events.IssueCommented
+import loop.core.events.PrintableText
 import loop.core.reactions.ChangesRequestedReaction
 import loop.core.verify.DiffEntry
 import loop.core.verify.ProtectedPaths
@@ -47,6 +49,12 @@ enum class AutoMergeCondition(
     DIFF_BASE_PINNED("diff_base_pinned"),
 
     /**
+     * Under `auto_merge.judgment_calls: wait`, every acceptance criterion has a command, and none was deleted since the
+     * first dispatch. Holds under `allow`, the default.
+     */
+    JUDGMENT_CALLS("judgment_calls"),
+
+    /**
      * No change request of a trusted reviewer stands, on any head (bl-265): GitHub keeps one in force until its reviewer
      * reviews again, whatever the agent pushed since. Read with CI, after the merge risk review, see
      * [AutoMerge.changeRequestFailure].
@@ -54,19 +62,48 @@ enum class AutoMergeCondition(
     NO_CHANGE_REQUEST("no_change_request"),
 }
 
-/** A [condition] that failed, with its [reason] in a line. */
+/**
+ * A [condition] that failed, with its [reason] in a line. [judgmentCalls] are the acceptance criteria with no command that
+ * [AutoMergeCondition.JUDGMENT_CALLS] waits for, redacted, listed in the comment.
+ */
 data class FailedCondition(
     val condition: AutoMergeCondition,
     val reason: String,
+    val judgmentCalls: List<String> = emptyList(),
 )
+
+/**
+ * What [AutoMergeCondition.JUDGMENT_CALLS] reads. The delivered verification read [verifiedCount] acceptance criteria,
+ * [verifiedCalls] of them with no command, each null when its verdict does not say, and [verifiedCallTexts] is their text
+ * from its evidence. The issue had [firstDispatchCount] criteria at its first dispatch. It has [currentCount] now, and
+ * [currentCalls] is the text of those with no command, redacted.
+ */
+data class CriteriaFacts(
+    val verifiedCount: Int?,
+    val verifiedCalls: Int?,
+    val verifiedCallTexts: Result<List<String>>,
+    val firstDispatchCount: Result<Int>,
+    val currentCount: Int,
+    val currentCalls: List<String>,
+) {
+    /**
+     * The [currentCalls] that the verification did not read, a reworded one included. Without [verifiedCallTexts] they
+     * cannot be told apart, so only those over [verifiedCalls] count.
+     */
+    val addedCalls: List<String> =
+        verifiedCallTexts.fold({ currentCalls - it.toSet() }, { currentCalls.drop(verifiedCalls ?: 0) })
+
+    /** The judgment calls a human has to decide: those the verification read, then the added ones. */
+    val callsToJudge: List<String> = verifiedCallTexts.fold({ it + addedCalls }, { currentCalls })
+}
 
 /**
  * What the auto merge conditions read (m2-28), gathered by the auto merge gate right before the merge: the attempt's
  * [verifiedVerdict], the [hiddenChecksPassed] of the wait against the kind's [holdouts], the delivered [fingerprint],
  * the [mergedHead] and the head the provider shows, [shownHead], the [denyGuards] of the kind's `diff_policy`, the
  * [diff] against the checked base, the [autoMerge] config, whether the attempt recorded `diff_base_unpinned`,
- * [unpinned], and the [testGlobs] of the guards' languages, whose files `diff_size` does not count (bl-96). The CI
- * condition reads [CiFacts] instead, later.
+ * [unpinned], and the [testGlobs] of the guards' languages, whose files `diff_size` does not count (bl-96). [criteria] is
+ * read under `judgment_calls: wait` only, null otherwise. The CI condition reads [CiFacts] instead, later.
  */
 data class AutoMergeFacts(
     val verifiedVerdict: Boolean,
@@ -81,6 +118,7 @@ data class AutoMergeFacts(
     val autoMerge: AutoMergeConfig,
     val unpinned: Boolean,
     val testGlobs: List<String> = emptyList(),
+    val criteria: CriteriaFacts? = null,
 )
 
 /**
@@ -128,8 +166,55 @@ object AutoMerge {
      */
     fun failures(facts: AutoMergeFacts): List<FailedCondition> =
         AutoMergeCondition.entries.filter { it !in READ_LAST }.mapNotNull { condition ->
-            reason(condition, facts)?.let { FailedCondition(condition, it) }
+            if (condition == AutoMergeCondition.JUDGMENT_CALLS) {
+                facts.criteria?.let(::judgmentCallsFailure)
+            } else {
+                reason(condition, facts)?.let { FailedCondition(condition, it) }
+            }
         }
+
+    /**
+     * The [AutoMergeCondition.JUDGMENT_CALLS] condition on [criteria], null when it holds. Read with the other hard
+     * conditions, and once more right before the merge, since the issue can change while the reviewer runs.
+     */
+    fun judgmentCallsFailure(criteria: CriteriaFacts): FailedCondition? =
+        criteriaReason(criteria)?.let { FailedCondition(AutoMergeCondition.JUDGMENT_CALLS, it, criteria.callsToJudge) }
+
+    /**
+     * Why [criteria] do not let the merge go without a human, null when they do. The first dispatch froze the commands, so
+     * with every criterion holding one, a lower count than then can only be a criterion someone deleted.
+     */
+    private fun criteriaReason(criteria: CriteriaFacts): String? {
+        val verified = criteria.verifiedCount ?: return "the verified verdict does not say how many acceptance criteria the issue had"
+        val calls = criteria.verifiedCalls ?: return "the verified verdict does not say how many acceptance criteria have no command"
+        val reasons = mutableListOf<String>()
+        if (calls > 0) {
+            val proves = if (calls == 1) "no check proves it" else "no check proves them"
+            reasons += "${withNoCommand(calls)}, so $proves"
+            criteria.verifiedCallTexts.exceptionOrNull()?.let { reasons += "the list cannot be read: ${firstLine(it)}" }
+        }
+        val added = criteria.addedCalls.size
+        if (added > 0) {
+            val were = if (added == 1) "acceptance criterion with no command was" else "acceptance criteria with no command were"
+            reasons += "$added $were added after the verification"
+        }
+        val count = minOf(verified, criteria.currentCount)
+        val first = criteria.firstDispatchCount.getOrNull()
+        when {
+            count == 0 -> reasons += "the issue has no acceptance criterion, so nothing says what the checks must prove"
+            first == null ->
+                reasons += "cannot read how many acceptance criteria the issue had at its first dispatch: " +
+                    firstLine(checkNotNull(criteria.firstDispatchCount.exceptionOrNull()))
+            count < first -> {
+                val has = if (count == 1) "1 acceptance criterion" else "$count acceptance criteria"
+                reasons += "the issue has $has, and it had $first at its first dispatch"
+            }
+        }
+        return reasons.joinToString(", and ").ifEmpty { null }
+    }
+
+    private fun withNoCommand(count: Int): String =
+        if (count == 1) "1 acceptance criterion has no command" else "$count acceptance criteria have no command"
 
     /**
      * The CI condition on [facts], null when it holds (send back 5 of PR #75, m3-15, m4-05). Under [CiMode.Actions] the
@@ -249,7 +334,7 @@ object AutoMerge {
                             "not the checked ${short(facts.mergedHead)}"
                     else -> null
                 }
-            AutoMergeCondition.CI, AutoMergeCondition.NO_CHANGE_REQUEST -> null
+            AutoMergeCondition.CI, AutoMergeCondition.NO_CHANGE_REQUEST, AutoMergeCondition.JUDGMENT_CALLS -> null
             AutoMergeCondition.NO_LOST_TESTS -> {
                 val missing = DenyGuard.entries.filter { it !in facts.denyGuards }
                 if (missing.isEmpty()) {
@@ -292,7 +377,7 @@ object AutoMerge {
 
     /**
      * The comment of a fallback on pull request [number]: why when the workflow no longer allows an auto merge,
-     * [stopped], the [failures] of the hard conditions, then the merge risk, its band and score and each dimension's
+     * [stopped], the [failures] of the hard conditions, the acceptance criteria with no command, then the merge risk, its band and score and each dimension's
      * verdict and reasons when [risk] was assessed, else why it was not, [riskSkipped]. It addresses the operator and
      * names no command, like the evidence summary.
      */
@@ -316,6 +401,15 @@ object AutoMerge {
                 appendLine("Failed conditions:")
                 failures.forEach { appendLine("- ${it.condition.wire}: ${it.reason}") }
             }
+            val calls = failures.flatMap { it.judgmentCalls }
+            if (calls.isNotEmpty()) {
+                appendLine()
+                appendLine("Waiting for you because ${withNoCommand(calls.size)}:")
+                calls.take(SHOWN).forEach { appendLine("- ${criterion(it)}") }
+                if (calls.size > SHOWN) appendLine("- and ${calls.size - SHOWN} more")
+                appendLine()
+                appendLine(RUNNABLE_EXAMPLE)
+            }
             appendLine()
             if (risk == null) {
                 appendLine("Merge risk: not assessed, ${riskSkipped ?: "unknown reason"}.")
@@ -333,9 +427,19 @@ object AutoMerge {
             append("Once approved, Loop runs the merge check again and merges.")
         }
 
+    /** One criterion in a line of the comment, cut when long and in a code span, so no mention or link of it renders. */
+    private fun criterion(text: String): String {
+        val line = PrintableText.oneLine(text)
+        val cut = PrintableText.cut(line, CRITERION_MAX)
+        return RequestComments.inert(if (cut.length < line.length) "$cut..." else line)
+    }
+
     private fun short(sha: String): String = sha.take(SHORT_SHA)
 
     private const val SHOWN = 10
+    private const val CRITERION_MAX = 200
+    private const val RUNNABLE_EXAMPLE =
+        "Loop runs a criterion that starts with a command in backticks and the word passes, such as: `./gradlew build` passes."
     private const val CHANGES_REQUESTED = "CHANGES_REQUESTED"
     private const val SHORT_SHA = 12
 }

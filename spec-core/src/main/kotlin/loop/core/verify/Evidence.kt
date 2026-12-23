@@ -46,7 +46,17 @@ data class Evidence(
 data class JudgmentCalls(
     val fingerprint: String,
     val criteria: List<String>,
-)
+) {
+    companion object {
+        /** The criteria in the [text] of the file [EvidenceFiles.writeJudgmentCalls] wrote, redacted as it was saved. */
+        fun texts(text: String): List<String> =
+            text
+                .substringAfter("\n\n", missingDelimiterValue = "")
+                .lines()
+                .filter { it.startsWith("- ") }
+                .map { it.removePrefix("- ") }
+    }
+}
 
 /**
  * The deliverable of one verification (m4-21): the [files] matching the kind's `deliverable.files`, in path order, and the

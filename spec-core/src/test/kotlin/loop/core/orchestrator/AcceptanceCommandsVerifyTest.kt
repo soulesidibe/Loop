@@ -484,10 +484,12 @@ class AcceptanceCommandsVerifyTest {
             assertEquals("m2-09", record.identifier)
             assertEquals(AcceptanceCriteria.digest(listOf("make lint", "npm test")), record.digest)
             assertEquals(2, record.count)
-            assertEquals(listOf(mapOf("count" to "2")), sink.data("acceptance_commands_frozen"))
+            assertEquals(listOf(mapOf("count" to "2", "criteria" to "4")), sink.data("acceptance_commands_frozen"))
             val kinds = sink.events.map { it.kind }
             assertEquals(true, kinds.indexOf("acceptance_commands_frozen") < kinds.indexOf("turn_started"), "before the agent runs")
             assertEquals("verified", sink.data("verdict").single()["verdict"])
+            assertEquals("4", sink.data("verdict").single()["criteria"])
+            assertEquals("2", sink.data("verdict").single()["judgment_calls"])
         }
 
     @Test

@@ -50,13 +50,14 @@ interface VerificationHost {
     val postedDeliverables: MutableSet<String>
 
     /**
-     * Freezes [commands], the acceptance command list of [issueId], when the issue has none yet (m2-09), recording
-     * through [record]. The list in the store, the one frozen at the first dispatch, or why the store could not give it.
+     * Freezes the commands of [criteria], the acceptance command list of [issueId], when the issue has none yet (m2-09),
+     * recording through [record]. The list in the store, the one frozen at the first dispatch, or why the store could not
+     * give it.
      */
     suspend fun freezeAcceptanceCommands(
         issueId: String,
         identifier: String,
-        commands: List<String>,
+        criteria: List<AcceptanceCriterion>,
         digest: String,
         record: suspend (EventDefinition, Map<String, String>) -> Unit,
     ): Result<FrozenCommands>

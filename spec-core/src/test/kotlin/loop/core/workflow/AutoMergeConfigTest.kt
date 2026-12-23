@@ -5,6 +5,7 @@ import loop.core.template.TemplateEngine
 import loop.core.verify.ProtectedPaths
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -239,5 +240,53 @@ class AutoMergeConfigTest {
             error("policy: auto\nauto_merge: { enabled: true, extra_protected_paths: [\" \"] }"),
         )
         assertContains(error("policy: auto\nauto_merge: { enabled: true, extra_protected_paths: Makefile }"), name)
+    }
+
+    /** A code kind under auto merge whose checks are [checks], with [judgmentCalls] as the line of its key. */
+    private fun withChecks(
+        checks: String,
+        judgmentCalls: String,
+    ): Path =
+        write("policy: auto\nauto_merge: { enabled: true$judgmentCalls }").also {
+            it.writeText(it.readText().replace("checks: []", "checks: $checks"))
+        }
+
+    @Test
+    fun `judgment_calls is allow without the key, and reads wait and allow`() {
+        val checks = "[{ type: acceptance_commands }]"
+
+        fun mode(line: String) =
+            loader
+                .load(withChecks(checks, line))
+                .getOrThrow()
+                .config.kinds
+                ?.code
+                ?.delivery
+                ?.autoMerge
+                ?.judgmentCalls
+
+        assertEquals(JudgmentCallsMode.Allow, mode(""))
+        assertEquals(JudgmentCallsMode.Allow, mode(", judgment_calls: allow"))
+        assertEquals(JudgmentCallsMode.Wait, mode(", judgment_calls: wait"))
+    }
+
+    @Test
+    fun `a judgment_calls that is neither wait nor allow is refused`() {
+        assertEquals(
+            "kinds.code.delivery.auto_merge.judgment_calls must be wait or allow, got \"maybe\"",
+            error("policy: auto\nauto_merge: { enabled: true, judgment_calls: maybe }"),
+        )
+    }
+
+    @Test
+    fun `judgment_calls wait needs the acceptance_commands check, allow does not`() {
+        val refused = loader.load(withChecks("[{ type: command, run: \"make test\" }]", ", judgment_calls: wait")).exceptionOrNull()
+
+        assertEquals(
+            "kinds.code.delivery.auto_merge.judgment_calls is wait, which needs the acceptance_commands check in " +
+                "kinds.code.verify.checks, the check that reads the acceptance criteria",
+            assertIs<WorkflowError.InvalidConfig>(refused).message,
+        )
+        loader.load(withChecks("[{ type: command, run: \"make test\" }]", ", judgment_calls: allow")).getOrThrow()
     }
 }

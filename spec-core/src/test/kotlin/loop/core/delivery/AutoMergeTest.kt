@@ -14,6 +14,7 @@ import loop.core.workflow.TestLanguage
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * m2-28: the hard conditions of an auto merge, each a veto. Each failing condition alone is named with its reason;
@@ -426,5 +427,214 @@ class AutoMergeTest {
         assertContains(text, "- protected_paths: the diff touches WORKFLOW.md (protected by WORKFLOW.md)")
         assertContains(text, "- diff_base_pinned:")
         assertContains(text, "Merge risk: not assessed, no risk reviewer is configured.")
+    }
+
+    /** An issue whose two criteria both hold a command, unchanged since its first dispatch. */
+    private val proven =
+        CriteriaFacts(
+            verifiedCount = 2,
+            verifiedCalls = 0,
+            verifiedCallTexts = Result.success(emptyList()),
+            firstDispatchCount = Result.success(2),
+            currentCount = 2,
+            currentCalls = emptyList(),
+        )
+
+    private fun judgmentFailure(criteria: CriteriaFacts): FailedCondition {
+        val failure = AutoMerge.failures(holding.copy(criteria = criteria)).single()
+        assertEquals(AutoMergeCondition.JUDGMENT_CALLS, failure.condition)
+        return failure
+    }
+
+    @Test
+    fun `judgment_calls holds when every criterion has a command, and is not read without facts`() {
+        assertEquals(emptyList(), AutoMerge.failures(holding.copy(criteria = proven)))
+        assertEquals(emptyList(), AutoMerge.failures(holding.copy(criteria = null)))
+    }
+
+    @Test
+    fun `a criterion with no command fails judgment_calls and is carried for the comment`() {
+        val one = judgmentFailure(proven.copy(verifiedCalls = 1, verifiedCallTexts = Result.success(listOf("The copy is clear."))))
+        assertEquals("1 acceptance criterion has no command, so no check proves it", one.reason)
+        assertEquals(listOf("The copy is clear."), one.judgmentCalls)
+
+        val two = judgmentFailure(proven.copy(verifiedCalls = 2, verifiedCallTexts = Result.success(listOf("A.", "B."))))
+        assertEquals("2 acceptance criteria have no command, so no check proves them", two.reason)
+        assertEquals(listOf("A.", "B."), two.judgmentCalls)
+    }
+
+    @Test
+    fun `judgment calls whose evidence cannot be read still fail, and the reason says so`() {
+        val failure = judgmentFailure(proven.copy(verifiedCalls = 2, verifiedCallTexts = Result.failure(IllegalStateException("no file"))))
+
+        assertEquals(
+            "2 acceptance criteria have no command, so no check proves them, and the list cannot be read: no file",
+            failure.reason,
+        )
+        assertEquals(emptyList(), failure.judgmentCalls)
+    }
+
+    @Test
+    fun `an issue with no criterion fails judgment_calls, at the verification or now`() {
+        val reason = "the issue has no acceptance criterion, so nothing says what the checks must prove"
+
+        assertEquals(
+            reason,
+            judgmentFailure(proven.copy(verifiedCount = 0, firstDispatchCount = Result.success(0), currentCount = 0)).reason,
+        )
+        assertEquals(reason, judgmentFailure(proven.copy(currentCount = 0)).reason)
+    }
+
+    @Test
+    fun `fewer criteria than at the first dispatch fail judgment_calls`() {
+        val reason = "the issue has 2 acceptance criteria, and it had 3 at its first dispatch"
+
+        assertEquals(reason, judgmentFailure(proven.copy(firstDispatchCount = Result.success(3))).reason)
+        assertEquals(
+            reason,
+            judgmentFailure(proven.copy(verifiedCount = 3, firstDispatchCount = Result.success(3))).reason,
+            "deleted after the verification",
+        )
+        assertEquals(
+            emptyList(),
+            AutoMerge.failures(holding.copy(criteria = proven.copy(firstDispatchCount = Result.success(1)))),
+            "more is fine",
+        )
+    }
+
+    @Test
+    fun `a deleted criterion is named beside the ones left with no command`() {
+        val failure =
+            judgmentFailure(
+                proven.copy(verifiedCalls = 1, verifiedCallTexts = Result.success(listOf("A.")), firstDispatchCount = Result.success(3)),
+            )
+
+        assertEquals(
+            "1 acceptance criterion has no command, so no check proves it, and the issue has 2 acceptance criteria, " +
+                "and it had 3 at its first dispatch",
+            failure.reason,
+        )
+    }
+
+    @Test
+    fun `a criterion with no command added after the verification fails judgment_calls`() {
+        assertEquals(
+            "1 acceptance criterion with no command was added after the verification",
+            judgmentFailure(proven.copy(currentCount = 3, currentCalls = listOf("The copy is clear."))).reason,
+        )
+    }
+
+    @Test
+    fun `a criterion with no command added after the verification is carried for the comment, after those it read`() {
+        val added = judgmentFailure(proven.copy(currentCount = 3, currentCalls = listOf("The copy is clear.")))
+        assertEquals(listOf("The copy is clear."), added.judgmentCalls)
+
+        val beside =
+            judgmentFailure(
+                proven.copy(
+                    verifiedCalls = 1,
+                    verifiedCallTexts = Result.success(listOf("A.")),
+                    currentCount = 3,
+                    currentCalls = listOf("B.", "A."),
+                ),
+            )
+        assertEquals(listOf("A.", "B."), beside.judgmentCalls)
+        assertEquals(
+            "1 acceptance criterion has no command, so no check proves it, and " +
+                "1 acceptance criterion with no command was added after the verification",
+            beside.reason,
+        )
+    }
+
+    @Test
+    fun `a criterion with no command reworded after the verification is carried in both wordings`() {
+        val failure =
+            judgmentFailure(
+                proven.copy(
+                    verifiedCalls = 1,
+                    verifiedCallTexts = Result.success(listOf("The copy is clear.")),
+                    currentCalls = listOf("The copy is fine."),
+                ),
+            )
+
+        assertEquals(listOf("The copy is clear.", "The copy is fine."), failure.judgmentCalls)
+        assertContains(failure.reason, "1 acceptance criterion with no command was added after the verification")
+    }
+
+    @Test
+    fun `judgment calls whose evidence cannot be read are carried as the issue holds them now`() {
+        val failure =
+            judgmentFailure(
+                proven.copy(
+                    verifiedCalls = 1,
+                    verifiedCallTexts = Result.failure(IllegalStateException("no file")),
+                    currentCalls = listOf("The copy is clear."),
+                ),
+            )
+
+        assertEquals(listOf("The copy is clear."), failure.judgmentCalls)
+        assertEquals(
+            "1 acceptance criterion has no command, so no check proves it, and the list cannot be read: no file",
+            failure.reason,
+        )
+    }
+
+    @Test
+    fun `counts that Loop cannot read fail judgment_calls`() {
+        assertEquals(
+            "the verified verdict does not say how many acceptance criteria have no command",
+            judgmentFailure(proven.copy(verifiedCalls = null)).reason,
+        )
+        assertEquals(
+            "the verified verdict does not say how many acceptance criteria the issue had",
+            judgmentFailure(proven.copy(verifiedCount = null)).reason,
+        )
+        assertEquals(
+            "cannot read how many acceptance criteria the issue had at its first dispatch: store is locked",
+            judgmentFailure(proven.copy(firstDispatchCount = Result.failure(IllegalStateException("store is locked")))).reason,
+        )
+    }
+
+    @Test
+    fun `the fallback comment lists the criteria with no command, in code spans, with an example of one Loop runs`() {
+        val failure =
+            FailedCondition(
+                AutoMergeCondition.JUDGMENT_CALLS,
+                "2 acceptance criteria have no command, so no check proves them",
+                listOf("`Foo` is documented, ask @octocat.", "A human reads the copy."),
+            )
+
+        val text = AutoMerge.fallbackComment("7", listOf(failure), null, "x")
+
+        assertContains(
+            text,
+            """
+            |- judgment_calls: 2 acceptance criteria have no command, so no check proves them
+            |
+            |Waiting for you because 2 acceptance criteria have no command:
+            |- ` 'Foo' is documented, ask @octocat. `
+            |- ` A human reads the copy. `
+            |
+            |Loop runs a criterion that starts with a command in backticks and the word passes, such as: `./gradlew build` passes.
+            """.trimMargin(),
+        )
+    }
+
+    @Test
+    fun `the fallback comment shows ten criteria at most and cuts a long one`() {
+        val calls = listOf("x".repeat(500)) + (2..12).map { "Criterion $it." }
+
+        val text = AutoMerge.fallbackComment("7", listOf(FailedCondition(AutoMergeCondition.JUDGMENT_CALLS, "r", calls)), null, "x")
+
+        assertContains(text, "- ` ${"x".repeat(200)}... `")
+        assertContains(text, "- ` Criterion 10. `\n- and 2 more")
+        assertTrue("Criterion 11." !in text)
+    }
+
+    @Test
+    fun `the fallback comment of another condition names no criterion`() {
+        val text = AutoMerge.fallbackComment("7", listOf(FailedCondition(AutoMergeCondition.DIFF_SIZE, "big")), null, "x")
+
+        assertTrue("acceptance criteri" !in text, text)
     }
 }

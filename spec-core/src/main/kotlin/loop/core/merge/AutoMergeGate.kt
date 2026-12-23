@@ -23,24 +23,31 @@ import loop.core.delivery.AutoMergeCondition
 import loop.core.delivery.AutoMergeFacts
 import loop.core.delivery.CiFacts
 import loop.core.delivery.CiWait
+import loop.core.delivery.CriteriaFacts
 import loop.core.delivery.DiffCut
 import loop.core.delivery.FailedCondition
 import loop.core.delivery.FittedPrompt
 import loop.core.delivery.MergeRisk
 import loop.core.delivery.RiskAssessment
 import loop.core.delivery.RiskBand
+import loop.core.events.AcceptanceCommands
+import loop.core.events.AcceptanceCommandsFrozen
 import loop.core.events.DiffBaseUnpinned
 import loop.core.events.EventDefinition
 import loop.core.events.MergeRiskAssessed
 import loop.core.events.Verdict
 import loop.core.reactions.ReactionsConfig
+import loop.core.verify.AcceptanceCriteria
 import loop.core.verify.CloneScope
 import loop.core.verify.DiffEntry
+import loop.core.verify.JudgmentCalls
+import loop.core.verify.judgmentCalls
 import loop.core.waiting.Wait
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
 import loop.core.workflow.CiNoRun
 import loop.core.workflow.DeliveryPolicy
+import loop.core.workflow.JudgmentCallsMode
 import loop.core.workflow.MergeConfig
 import loop.core.workflow.TestLanguage
 import loop.core.workflow.TokenCounters
@@ -52,6 +59,7 @@ import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
+import loop.core.events.JudgmentCalls as JudgmentCallsEvent
 
 /** What the auto merge gate decided (m2-28): merge, or fall back to the `human` policy with the reasons. */
 internal sealed interface GateOutcome {
@@ -87,6 +95,10 @@ internal sealed interface GateOutcome {
 internal class AutoMergeGate(
     private val git: MergeGit,
     private val attemptEvents: suspend (AttemptId) -> Result<List<RecordedEvent>>,
+    /** Every event of an issue, for the number of its acceptance criteria at the first dispatch. */
+    private val issueEvents: suspend (String) -> Result<List<RecordedEvent>>,
+    /** The text of an evidence file, by its name, for the judgment calls of a verification. */
+    private val evidenceText: (String) -> Result<String>,
     private val reviewerFor: (WorkflowFile) -> RiskReviewer?,
     private val attemptLedger: AttemptLedger,
     /**
@@ -133,17 +145,12 @@ internal class AutoMergeGate(
                 return fallBack(emptyList(), null, reason, reason)
             }
         val events = attemptEvents(wait.attemptId ?: AttemptId(NO_ATTEMPT))
-        val verifiedAt = wait.verifiedFingerprint ?: wait.fingerprint
         val list = events.getOrNull().orEmpty()
+        val verification = verificationOf(wait, list)
+        val waitsForJudgmentCalls = delivery.autoMerge.judgmentCalls == JudgmentCallsMode.Wait
         val facts =
             AutoMergeFacts(
-                verifiedVerdict =
-                    list.any {
-                        it.kind == Verdict.name &&
-                            it.data[Verdict.VERDICT] == VERIFIED &&
-                            it.data[Verdict.MERGE_CHECK] != "true" &&
-                            it.data[Verdict.FINGERPRINT] == verifiedAt
-                    },
+                verifiedVerdict = verification.isNotEmpty(),
                 hiddenChecksPassed = wait.checks.count { it.startsWith(HIDDEN_CHECK_LINE) },
                 holdouts = kind.holdout.size,
                 fingerprint = wait.fingerprint.orEmpty(),
@@ -155,12 +162,18 @@ internal class AutoMergeGate(
                 autoMerge = delivery.autoMerge,
                 unpinned = list.any { it.kind == DiffBaseUnpinned.name },
                 testGlobs = testGlobs,
+                criteria = if (waitsForJudgmentCalls) criteriaFacts(verification, issue) else null,
             )
         var failures = AutoMerge.failures(facts)
         events.exceptionOrNull()?.let { error ->
             // Fail closed: what the events would prove is not proven.
-            val reason = "cannot read the events of the attempt: ${error.message}"
-            val unread = setOf(AutoMergeCondition.VERIFIED, AutoMergeCondition.DIFF_BASE_PINNED)
+            val reason = eventsUnread(error)
+            val unread =
+                setOfNotNull(
+                    AutoMergeCondition.VERIFIED,
+                    AutoMergeCondition.DIFF_BASE_PINNED,
+                    AutoMergeCondition.JUDGMENT_CALLS.takeIf { waitsForJudgmentCalls },
+                )
             failures =
                 (failures.filter { it.condition !in unread } + unread.map { FailedCondition(it, reason) })
                     .sortedBy { it.condition.ordinal }
@@ -179,6 +192,98 @@ internal class AutoMergeGate(
         val reasons = late.map { "${it.condition.wire}: ${it.reason}" } + listOfNotNull(risk.fallBack)
         return fallBack(late, risk.assessment, risk.skipped, reasons.joinToString("; "))
     }
+
+    /**
+     * The `judgment_calls` condition again, right before the merge of [wait] the gate passed with [risk]: the reviewer can
+     * run for minutes, so [issue] and [workflow] are the ones read after it. The fallback when the condition no longer
+     * holds, null when the merge may go on, as without `wait`.
+     */
+    suspend fun judgmentCallsAfterReview(
+        wait: Wait.Merge,
+        issue: Issue,
+        workflow: WorkflowFile,
+        risk: RiskAssessment,
+    ): GateOutcome.FallBack? {
+        val mode =
+            workflow.config.kinds
+                ?.code
+                ?.delivery
+                ?.autoMerge
+                ?.judgmentCalls
+        if (mode != JudgmentCallsMode.Wait) return null
+        val failure =
+            attemptEvents(wait.attemptId ?: AttemptId(NO_ATTEMPT)).fold(
+                { AutoMerge.judgmentCallsFailure(criteriaFacts(verificationOf(wait, it), issue)) },
+                { FailedCondition(AutoMergeCondition.JUDGMENT_CALLS, eventsUnread(it)) },
+            ) ?: return null
+        return fallBack(listOf(failure), risk, null, "${failure.condition.wire}: ${failure.reason}")
+    }
+
+    /** The [events] of the attempt up to the verified verdict that [wait] delivers, empty when there is none. */
+    private fun verificationOf(
+        wait: Wait.Merge,
+        events: List<RecordedEvent>,
+    ): List<RecordedEvent> {
+        val verifiedAt = wait.verifiedFingerprint ?: wait.fingerprint
+        val verdictAt =
+            events.indexOfLast {
+                it.kind == Verdict.name &&
+                    it.data[Verdict.VERDICT] == VERIFIED &&
+                    it.data[Verdict.MERGE_CHECK] != "true" &&
+                    it.data[Verdict.FINGERPRINT] == verifiedAt
+            }
+        return events.take(verdictAt + 1)
+    }
+
+    private fun eventsUnread(error: Throwable): String = "cannot read the events of the attempt: ${error.message}"
+
+    /** A count an event holds, null when it is not one, so the condition that reads it fails. */
+    private fun count(value: String?): Int? = value?.toIntOrNull()?.takeIf { it >= 0 }
+
+    /**
+     * What the `judgment_calls` condition reads of [issue] under `wait`: the counts of the verified verdict, the last of
+     * [verification], the attempt's events up to it, the text of its judgment calls from the evidence saved just before it,
+     * the count frozen at the first dispatch, and the criteria the issue holds now.
+     */
+    private suspend fun criteriaFacts(
+        verification: List<RecordedEvent>,
+        issue: Issue,
+    ): CriteriaFacts {
+        val verdict = verification.lastOrNull()?.data.orEmpty()
+        // The verdict leaves the count out when there is no judgment call.
+        val calls = if (Verdict.JUDGMENT_CALLS in verdict) count(verdict[Verdict.JUDGMENT_CALLS]) else 0
+        val now = AcceptanceCriteria.of(issue.description)
+        return CriteriaFacts(
+            verifiedCount = count(verdict[Verdict.CRITERIA]),
+            verifiedCalls = calls,
+            verifiedCallTexts = if (calls == null || calls == 0) Result.success(emptyList()) else judgmentCallTexts(verification, calls),
+            firstDispatchCount = criteriaAtFirstDispatch(issue.id),
+            currentCount = now.size,
+            currentCalls = now.judgmentCalls.map(redactor::redact),
+        )
+    }
+
+    /** The [count] judgment calls of [verification] from the evidence file its last `judgment_calls` event names, redacted. */
+    private suspend fun judgmentCallTexts(
+        verification: List<RecordedEvent>,
+        count: Int,
+    ): Result<List<String>> {
+        val name =
+            verification.lastOrNull { it.kind == JudgmentCallsEvent.name }?.data?.get(JudgmentCallsEvent.EVIDENCE)
+                ?: return Result.failure(IllegalStateException("the verification saved none"))
+        return step {
+            val texts = JudgmentCalls.texts(evidenceText(name).getOrThrow())
+            check(texts.size == count) { "$name lists ${texts.size}" }
+            texts.map(redactor::redact)
+        }
+    }
+
+    /** How many acceptance criteria [issueId] had when its first dispatch froze its commands; a failure when nothing says it. */
+    private suspend fun criteriaAtFirstDispatch(issueId: String): Result<Int> =
+        provider { issueEvents(issueId) }.mapCatching { events ->
+            val frozen = events.firstOrNull { it.kind == AcceptanceCommandsFrozen.name }
+            checkNotNull(count(frozen?.data?.get(AcceptanceCommands.CRITERIA))) { "Loop recorded no number then" }
+        }
 
     /**
      * The change request condition of pull request [number] (bl-265), null when it holds or when [executor] reads no

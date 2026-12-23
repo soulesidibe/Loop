@@ -133,7 +133,9 @@ A long lived branch, `release/<name>`, where the issues of one milestone land. S
 _Avoid_: Feature branch, milestone branch
 
 **Auto merge condition**:
-One hard veto of conditional auto merge (m2-28, story 100). Loop reads the conditions right before the merge of a pull request that the `auto` policy approved. The conditions are `verified`, `merge_check`, `ci`, `no_lost_tests`, `protected_paths`, `diff_size`, `diff_base_pinned` and `no_change_request`. `no_change_request` (bl-265) means that no change request of a trusted reviewer stands, on any head. Loop reads it with `ci`, after the merge risk review. If any one condition fails, Loop falls back to the `human` policy, and the comment names the condition.
+One hard veto of conditional auto merge (m2-28, story 100). Loop reads the conditions right before the merge of a pull request that the `auto` policy approved. The conditions are `verified`, `merge_check`, `ci`, `no_lost_tests`, `protected_paths`, `diff_size`, `diff_base_pinned`, `judgment_calls` and `no_change_request`. If any one condition fails, Loop falls back to the `human` policy, and the comment names the condition.
+
+`judgment_calls` applies only with `auto_merge.judgment_calls: wait`. Loop reads it before the merge risk review and again right before the merge. `no_change_request` (bl-265) means that no change request of a trusted reviewer stands, on any head. Loop reads it with `ci`, after the merge risk review.
 _Avoid_: Merge gate (for one condition), rule, check (a check is part of the verify contract)
 
 **Merge risk assessment**:
@@ -173,7 +175,7 @@ What verification concludes about a submitted result from its checks: `verified`
 _Avoid_: Result, status, outcome
 
 **Judgment call**:
-An acceptance criterion with no command. No check can pass a judgment call. When a kind runs the commands of the acceptance criteria (`acceptance_commands`), Loop lists the judgment calls in the evidence for a human. Loop never counts them as passed.
+An acceptance criterion with no command. No check can pass a judgment call. When a kind runs the commands of the acceptance criteria (`acceptance_commands`), Loop lists the judgment calls in the evidence for a human. Loop never counts them as passed. With `auto_merge.judgment_calls: wait`, an Issue that has one waits for an approval. With `allow`, the default, a judgment call does not stop an auto merge.
 _Avoid_: Manual check, prose criterion
 
 **Frozen command list**:
