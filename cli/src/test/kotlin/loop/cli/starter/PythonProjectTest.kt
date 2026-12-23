@@ -17,7 +17,7 @@ import kotlin.test.assertFalse
 internal class PythonProjectTest : InitCommandFixture() {
     private val project1 = "[project]\nname = \"widgets\"\nversion = \"1.0\"\n"
     private val lock = "[[package]]\nname = \"pytest\"\nversion = \"9.0\"\n"
-    private val unittest = "import unittest\nclass One(unittest.TestCase):\n    pass\n"
+    private val unittest = "import unittest\nclass One(unittest.TestCase):\n    def test_one(self): pass\n"
 
     /** The check of a project that holds [written] alone. */
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
@@ -72,7 +72,7 @@ internal class PythonProjectTest : InitCommandFixture() {
 
     @Test
     fun `each lock file names its tool`() {
-        val pytest = "$project1[tool.pytest.ini_options]\n"
+        val pytest = "$project1[dependency-groups]\ndev = [\"pytest\"]\n"
         assertEquals("poetry install && poetry run pytest", check("poetry.lock" to lock, "pyproject.toml" to pytest))
         assertContains(sandboxBlock(), "    POETRY_VIRTUALENVS_IN_PROJECT: \"true\"\n")
         assertEquals("pdm sync && pdm run pytest", check("pdm.lock" to lock, "pyproject.toml" to pytest))
@@ -115,12 +115,14 @@ internal class PythonProjectTest : InitCommandFixture() {
 
     @Test
     fun `a test tool is found among the modules of one import`() {
-        val lines = "class One(unittest.TestCase):\n    pass\n"
-        val uv = arrayOf("uv.lock" to lock, "pyproject.toml" to project1)
+        val lines = "class One(TestCase):\n    def test_one(self): pass\n"
+        val uv = arrayOf("uv.lock" to lock, "pyproject.toml" to "$project1[dependency-groups]\ndev = [\"widgets\"]\n")
         assertEquals("uv run --locked python -m unittest discover", check(*uv, "test_one.py" to "import os.path, unittest\n$lines"))
-        assertEquals("uv run --locked python -m unittest discover", check(*uv, "test_one.py" to "from unittest import mock\n"))
-        assertEquals("uv run --locked pytest", check(*uv, "test_one.py" to "import os, pytest\n"))
-        assertEquals(null, check(*uv, "test_one.py" to "from widgets import unittest\n"))
+        assertEquals("uv run --locked python -m unittest discover", check(*uv, "test_one.py" to "from unittest import TestCase\n$lines"))
+        assertEquals(null, check(*uv, "test_one.py" to "import os, pytest\n"))
+        assertContains(written(), "# uv.lock holds pytest, but the group or the extra that installs it is not clear.")
+        assertEquals(null, check(*uv, "test_one.py" to "from widgets import unittest\n$lines"))
+        assertEquals(null, check(*uv, "test_one.py" to "from unittest import mock\ndef test_one(): pass\n"))
     }
 
     @Test
@@ -234,6 +236,121 @@ internal class PythonProjectTest : InitCommandFixture() {
             ),
             inside.lines().filter { it.isNotBlank() }.map { it.trim().removePrefix("- ") },
         )
+    }
+
+    @Test
+    fun `unittest starts where it finds the test files, since it enters packages only`() {
+        val uv = arrayOf("uv.lock" to "", "pyproject.toml" to project1)
+        val run = "uv run --locked python -m unittest discover"
+        assertEquals("$run -s tests/unit", check(*uv, "tests/unit/test_one.py" to unittest))
+        assertEquals("$run -s src", check(*uv, "src/widgets/test_one.py" to unittest, "src/widgets/__init__.py" to ""))
+        assertEquals(run, check(*uv, "test_one.py" to unittest, "tests/data.txt" to ""))
+        assertEquals("$run -s 'my tests'", check(*uv, "my tests/test_one.py" to unittest))
+        assertEquals(null, check(*uv, "test_one.py" to unittest, "tests/test_two.py" to unittest))
+        assertContains(written(), "# One run of unittest does not find the tests of the top folder, tests.")
+    }
+
+    @Test
+    fun `a Python project with no test, and one of a few scripts, give way to a later type`() {
+        val swift = "swift test --disable-sandbox"
+        assertEquals(swift, check("Package.swift" to "", "requirements.txt" to "mkdocs\n", "generate.py" to ""))
+        assertEquals(swift, check("Package.swift" to "", "requirements.txt" to "pytest\n", "generate.py" to ""))
+        assertEquals(swift, check("Package.swift" to "", "pyproject.toml" to project1))
+        val php = "composer.json" to "{\"scripts\": {\"test\": \"phpunit\"}}"
+        assertEquals("composer install --no-interaction && composer test", check(php, "requirements.txt" to "fabric\n", "deploy.py" to ""))
+        assertEquals(
+            "uv run --locked pytest",
+            check(
+                php,
+                "uv.lock" to lock,
+                "pyproject.toml" to "$project1[tool.uv]\ndev-dependencies=['pytest']",
+            ),
+        )
+    }
+
+    @Test
+    fun `pytest is found in a dotted key, an extra of Poetry and a uv workspace`() {
+        val dotted = "[project]\nname = \"widgets\"\noptional-dependencies.test = [\n  \"pytest\",\n]\nversion = \"1.0\"\n"
+        assertEquals("uv run --locked --extra test pytest", check("uv.lock" to lock, "pyproject.toml" to dotted, "conftest.py" to ""))
+        assertEquals(
+            "poetry install --extras test && poetry run pytest",
+            check(
+                "poetry.lock" to lock,
+                "pyproject.toml" to
+                    "[tool.poetry.dependencies]\npytest = {version = \"^7\", optional = true}\n[tool.poetry.extras]\ntest = [\"pytest\"]\n",
+            ),
+        )
+        val workspace = "[tool.uv.workspace]\nmembers = [\"packages/*\"]\n"
+        assertEquals(
+            "uv run --locked --all-packages pytest",
+            check("uv.lock" to lock, "pyproject.toml" to workspace, "packages/a/tests/conftest.py" to ""),
+        )
+    }
+
+    @Test
+    fun `a name of a group that a shell would read is not used`() {
+        val odd = "$project1[dependency-groups]\n\"test; touch x\" = [\"pytest\"]\n"
+        assertEquals(null, check("uv.lock" to lock, "pyproject.toml" to odd, "conftest.py" to ""))
+        assertFalse("touch x" in written(), written())
+    }
+
+    @Test
+    fun `pip installs the project once, and gets the placeholder when it would leave out test packages`() {
+        val ignore = ".gitignore" to ".venv\n"
+        val editable = " -r requirements.txt"
+        assertEquals(
+            "python3 -m venv .venv && ${WHEELS.format("$editable setuptools wheel", editable)}.venv/bin/python -m pytest",
+            check(ignore, "setup.py" to "", "requirements.txt" to "-e .[dev]\npytest\n"),
+        )
+        val extra = "$project1[project.optional-dependencies]\ntest = [\"pytest\"]\n"
+        assertEquals(null, check("pyproject.toml" to extra, "requirements.txt" to "-e .\n"))
+        assertContains(written(), "# test is the extra with pytest")
+        val hashes = "requirements.txt" to "flask==3 \\\n    --hash=sha256:00\n"
+        assertEquals(null, check(hashes, "app.py" to "", "conftest.py" to ""))
+        assertContains(written(), "# A requirements file has hashes")
+        assertEquals(null, check("setup.py" to "", "setup.cfg" to "[options.extras_require]\ntest =\n    pytest>=8\n    responses\n"))
+        assertContains(written(), "# The check does not install the test packages that setup.cfg lists.")
+        assertEquals(null, check("setup.py" to "", "conftest.py" to "", "requirements/test.txt" to "pytest\n"))
+        assertContains(written(), "that requirements/test.txt lists.")
+        assertEquals(null, check("Pipfile" to "[packages]\nflask = \"*\"\n", "test_one.py" to unittest))
+        assertContains(written(), "# There is no lock file to install from.")
+    }
+
+    @Test
+    fun `a build requirement with a marker keeps its quotes`() {
+        val built = "$project1[build-system]\nrequires = [\"setuptools\", \"tomli; python_version < '3.11'\", \"a; python_version < \\\"3\\\"\"]\n"
+        val command = check("pyproject.toml" to built, "conftest.py" to "").orEmpty()
+        // The YAML of the workflow has each backslash two times.
+        assertContains(command, " setuptools 'tomli; python_version < '\\\\''3.11'\\\\''' 'a; python_version < \"3\"'; ")
+    }
+
+    @Test
+    fun `an ignored venv folder is not the virtual environment of the check`() {
+        val files = arrayOf("requirements.txt" to "pytest\n", "app.py" to "")
+        assertContains(check(*files, ".gitignore" to "venv/\n").orEmpty(), "echo '*' > .venv/.gitignore")
+        assertFalse("echo" in check(*files, ".gitignore" to "/.venv/\n").orEmpty())
+    }
+
+    @Test
+    fun `the Python of an active virtual environment is not written, but the one it was made with`() {
+        val python = home.resolve("pythons/3.13/bin").createDirectories()
+        python
+            .resolve("python3")
+            .createFile()
+            .toFile()
+            .setExecutable(true)
+        val venv = home.resolve("app/.venv/bin").createDirectories()
+        venv.resolveSibling("pyvenv.cfg").writeText("home = $python\n")
+        val active = mapOf("python3" to venv.resolve("python3").createFile())
+        val command = check("requirements.txt" to "pytest\n", "app.py" to "", toolPaths = active).orEmpty()
+        assertContains(command, "export PATH=\"\$HOME/pythons/3.13/bin:\$PATH\" && python3 -m venv")
+        assertFalse("app/.venv" in written(), written())
+    }
+
+    @Test
+    fun `a very long string does not stop loop init`() {
+        val long = "$project1[tool.codespell]\nignore-words-list = \"${"word,".repeat(20_000)}\"\n[dependency-groups]\ndev = [\"pytest\"]\n"
+        assertEquals("uv run --locked pytest", check("uv.lock" to lock, "pyproject.toml" to long))
     }
 
     private companion object {

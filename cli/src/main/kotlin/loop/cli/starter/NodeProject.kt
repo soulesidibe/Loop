@@ -25,8 +25,7 @@ internal object NodeProject : ProjectType {
                 NPM_LOCKS.none { it in folder.names } && DenoProject.isIn(folder) -> return null
                 else -> "npm"
             }
-        val script = (json?.get("scripts") as? JsonObject)?.text("test").orEmpty()
-        val tested = script.isNotBlank() && NO_TEST !in script
+        val tested = hasTest(json)
         val check =
             when (tool) {
                 "pnpm" -> pnpm(folder, tested)
@@ -36,6 +35,12 @@ internal object NodeProject : ProjectType {
             }
         val runs = tested || (tool == "bun" && check.command != null)
         return check.takeIf { runs || !folder.hasLaterType(this) }
+    }
+
+    /** Whether [json], a `package.json`, has a `test` script, other than the one of `npm init`. */
+    fun hasTest(json: JsonObject?): Boolean {
+        val script = (json?.get("scripts") as? JsonObject)?.text("test").orEmpty()
+        return script.isNotBlank() && NO_TEST !in script
     }
 
     /**

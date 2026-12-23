@@ -17,7 +17,7 @@ internal object DenoProject : ProjectType {
         val config = CONFIGS.firstNotNullOfOrNull { folder.json(it) }
         val task =
             (config?.get("tasks") as? JsonObject)?.contains("test") == true ||
-                !(folder.json("package.json")?.get("scripts") as? JsonObject)?.text("test").isNullOrBlank()
+                NodeProject.hasTest(folder.json("package.json"))
         val permissions = (config?.get("test") as? JsonObject)?.containsKey("permissions") == true
         val frozen = if (LOCK in folder.names) " --frozen" else ""
         val own = "deno test$frozen" + if (permissions) " -P" else ""

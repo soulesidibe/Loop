@@ -13,6 +13,15 @@ internal val PROJECT_TYPES: List<ProjectType> =
         XcodeProject,
     )
 
-/** Whether a type after [type] in [PROJECT_TYPES] knows this folder, for a type that then gives way to it. */
-internal fun ProjectFolder.hasLaterType(type: ProjectType): Boolean =
-    PROJECT_TYPES.dropWhile { it != type }.drop(1).any { it.check(this) != null }
+/**
+ * Whether a type after [type] in [PROJECT_TYPES] knows this folder, for a type that then gives way to it. With [tested],
+ * only one that has a command for its check.
+ */
+internal fun ProjectFolder.hasLaterType(
+    type: ProjectType,
+    tested: Boolean = false,
+): Boolean =
+    PROJECT_TYPES.dropWhile { it != type }.drop(1).any { later ->
+        val check = later.check(this)
+        check != null && (!tested || check.command != null)
+    }

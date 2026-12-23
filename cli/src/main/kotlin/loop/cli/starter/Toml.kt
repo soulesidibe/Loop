@@ -12,14 +12,14 @@ internal class Toml(
     init {
         val tables = mutableMapOf<String, MutableMap<String, String>>("" to mutableMapOf())
         var table = ""
-        var key: String? = null
+        var open: Pair<String, String>? = null
         for (raw in text.lines()) {
             val line = withoutComment(raw).trim()
-            val open = key
+            val (inTable, key) = open ?: ("" to "")
             if (open != null) {
-                val value = tables.getValue(table).getValue(open) + "\n" + line
-                tables.getValue(table)[open] = value
-                if (balanced(value)) key = null
+                val value = tables.getValue(inTable).getValue(key) + "\n" + line
+                tables.getValue(inTable)[key] = value
+                if (balanced(value)) open = null
                 continue
             }
             val header = HEADER.matchEntire(line)
@@ -29,9 +29,12 @@ internal class Toml(
                 continue
             }
             val (name, value) = ENTRY.matchEntire(line)?.destructured ?: continue
-            val plain = name.trim().trim('"', '\'')
-            tables.getValue(table)[plain] = value
-            if (!balanced(value)) key = plain
+            // A dotted key, `optional-dependencies.test`, is a key of a table below this one.
+            val dotted = !name.startsWith('"') && !name.startsWith('\'') && '.' in name
+            val parent = if (dotted) listOf(table, name.substringBeforeLast('.')).filter { it.isNotEmpty() }.joinToString(".") else table
+            val plain = if (dotted) name.substringAfterLast('.') else name.trim('"', '\'')
+            tables.getOrPut(parent) { mutableMapOf() }[plain] = value
+            if (!balanced(value)) open = parent to plain
         }
         values = tables
     }
@@ -52,7 +55,8 @@ internal class Toml(
     fun strings(
         table: String,
         key: String,
-    ): List<String> = STRING.findAll(value(table, key).orEmpty()).map { it.groupValues[1] + it.groupValues[2] }.toList()
+    ): List<String> =
+        STRING.findAll(value(table, key).orEmpty()).map { ESCAPED.replace(it.groupValues[1], "$1") + it.groupValues[2] }.toList()
 
     private fun withoutComment(line: String): String {
         var at = 0
@@ -75,6 +79,9 @@ internal class Toml(
     private companion object {
         val HEADER = Regex("""\[{1,2}([^\[\]]+)]{1,2}""")
         val ENTRY = Regex("""([A-Za-z0-9_.-]+|"[^"]*"|'[^']*')\s*=\s*(.*)""")
-        val STRING = Regex(""""((?:\\.|[^"\\\n])*)"|'([^'\n]*)'""")
+        val STRING = Regex(""""((?:\\.|[^"\\\n])*+)"|'([^'\n]*)'""")
+
+        /** An escaped quote or backslash, the only escapes a requirement has. */
+        val ESCAPED = Regex("""\\(["\\])""")
     }
 }

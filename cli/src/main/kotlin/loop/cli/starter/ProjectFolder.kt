@@ -27,24 +27,30 @@ internal class ProjectFolder(
     /** The folders under the home folder that hold the executable [name] of the `PATH`, as YAML values, empty for none. */
     fun toolFolders(name: String): List<String> = tool(name)?.let(host::toolFolders).orEmpty().map(::yamlValue)
 
-    /**
-     * Whether a file whose name is [matching] and whose text is [holding] is in the first [MAX_DEPTH] levels, outside the
-     * hidden folders and those of dependencies and outputs.
-     */
+    /** Whether [files] finds one. */
     fun holdsFile(
         holding: ((text: String) -> Boolean)? = null,
         matching: (name: String) -> Boolean,
-    ): Boolean =
+    ): Boolean = files(holding, matching).any()
+
+    /**
+     * The files whose name is [matching] and whose text is [holding] in the first [MAX_DEPTH] levels, outside the hidden
+     * folders and those of dependencies and outputs.
+     */
+    fun files(
+        holding: ((text: String) -> Boolean)? = null,
+        matching: (name: String) -> Boolean,
+    ): Sequence<Path> =
         path
             .toFile()
             .walkTopDown()
             .maxDepth(MAX_DEPTH)
             .onEnter { it.toPath() == path || (!it.name.startsWith(".") && it.name !in SKIPPED && !Files.isSymbolicLink(it.toPath())) }
-            .any { file ->
+            .filter { file ->
                 matching(file.name) &&
                     file.isFile &&
                     (holding == null || holding(runCatching { file.readText() }.getOrDefault("")))
-            }
+            }.map { it.toPath() }
 
     private companion object {
         const val MAX_DEPTH = 6

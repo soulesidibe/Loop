@@ -69,5 +69,7 @@ internal class DenoProjectTest : InitCommandFixture() {
         assertEquals("deno task test", check(deno, node))
         assertEquals("npm ci --prefer-offline && npm test", check(deno, node, "package-lock.json" to "{}"))
         assertEquals("deno task test", check("deno.json" to "{}", node))
+        val none = "package.json" to """{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}"""
+        assertEquals("deno test", check("deno.json" to "{}", none, "one_test.ts" to ""))
     }
 }
