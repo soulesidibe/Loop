@@ -1,7 +1,5 @@
 package loop.cli.starter
 
-import loop.cli.InitCommandFixture
-import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteExisting
 import kotlin.io.path.writeText
@@ -11,29 +9,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 
 /** What `loop init` writes for a project of [DotNetProject]. */
-internal class DotNetProjectTest : InitCommandFixture() {
-    private fun file(
-        path: String,
-        text: String = "\n",
-    ) = project.resolve(path).also { it.parent.createDirectories() }.writeText(text)
-
+internal class DotNetProjectTest : ProjectTypeFixture() {
     private val testSdk = """<Project><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" /></Project>"""
 
     private fun solution(name: String = "Widgets.slnx") =
         file(name, """<Solution><Project Path="test/Widgets.Tests/Widgets.Tests.csproj" /></Solution>""")
 
     private fun tests(text: String = testSdk) = file("test/Widgets.Tests/Widgets.Tests.csproj", text)
-
-    /** The command written, or the placeholder's. */
-    private fun check(
-        osName: String = MAC,
-        toolPaths: Map<String, Path> = emptyMap(),
-    ): String {
-        val result = init("--force", "--yes", osName = osName, toolPaths = toolPaths)
-        assertEquals(0, result.statusCode, result.output)
-        assertLoads(osName)
-        return checkNotNull(Regex("""run: "(.+)" }""").find(written())).groupValues[1]
-    }
 
     @Test
     fun `a solution is tested with one MSBuild process, since the sandbox closes the sockets between several`() {
@@ -45,6 +27,15 @@ internal class DotNetProjectTest : InitCommandFixture() {
             assertEquals("dotnet test", check(LINUX), name)
             project.resolve(name).deleteExisting()
         }
+    }
+
+    @Test
+    fun `the user settings beside a project file are no second project`() {
+        gitRepository()
+        file("Widgets.Tests.csproj", testSdk)
+        file("Widgets.Tests.csproj.user", "<Project />")
+
+        assertEquals("dotnet test -m:1", check())
     }
 
     @Test

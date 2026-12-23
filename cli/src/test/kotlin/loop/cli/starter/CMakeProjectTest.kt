@@ -1,6 +1,5 @@
 package loop.cli.starter
 
-import loop.cli.InitCommandFixture
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
@@ -10,24 +9,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 
 /** What `loop init` writes for a project of [CMakeProject]. */
-internal class CMakeProjectTest : InitCommandFixture() {
-    private fun file(
-        path: String,
-        text: String,
-    ) = project.resolve(path).also { it.parent.createDirectories() }.writeText(text)
-
+internal class CMakeProjectTest : ProjectTypeFixture() {
     private fun cmake(
         lines: String = "enable_testing()",
         path: String = "CMakeLists.txt",
     ) = file(path, "cmake_minimum_required(VERSION 3.20)\nproject(widgets CXX)\n$lines\n")
-
-    /** The command written, or the placeholder's. */
-    private fun check(osName: String = MAC): String {
-        val result = init("--force", "--yes", osName = osName)
-        assertEquals(0, result.statusCode, result.output)
-        assertLoads(osName)
-        return checkNotNull(Regex("""run: "(.+)" }""").find(written())).groupValues[1]
-    }
 
     @Test
     fun `a CMake project with tests configures, builds and tests in the build folder that git ignores`() {

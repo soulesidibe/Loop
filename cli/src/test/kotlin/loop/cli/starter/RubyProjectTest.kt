@@ -1,6 +1,5 @@
 package loop.cli.starter
 
-import loop.cli.InitCommandFixture
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
@@ -10,24 +9,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 
 /** What `loop init` writes for a project of [RubyProject]. */
-internal class RubyProjectTest : InitCommandFixture() {
-    private fun file(
-        path: String,
-        text: String = "\n",
-    ) = project.resolve(path).also { it.parent.createDirectories() }.writeText(text)
-
+internal class RubyProjectTest : ProjectTypeFixture() {
     private fun gemfile(vararg gems: String) = file("Gemfile", "source \"https://rubygems.org\"\n${gems.joinToString("\n")}\n")
-
-    /** The command written, or the placeholder's. */
-    private fun check(
-        osName: String = MAC,
-        toolPaths: Map<String, Path> = emptyMap(),
-    ): String {
-        val result = init("--force", "--yes", osName = osName, toolPaths = toolPaths)
-        assertEquals(0, result.statusCode, result.output)
-        assertLoads(osName)
-        return checkNotNull(Regex("""run: "(.+)" }""").find(written())).groupValues[1]
-    }
 
     private fun assertPlaceholder(message: String) = assertContains(PLACEHOLDER, check(), message = message)
 
@@ -73,6 +56,8 @@ internal class RubyProjectTest : InitCommandFixture() {
             "Rake::TestTask.new(:unit)" to "unit",
             "Rake::TestTask.new(:unit)\nRake::TestTask.new :test" to "test",
             "Rake::TestTask.new(\"units\" => :build)" to "units",
+            "Rake::TestTask.new(\"test:unit\")" to "test:unit",
+            "Rake::TestTask.new :\"unit-fast\"" to "unit-fast",
             "task test: :compile do\nend" to "test",
             "task :test do\nend" to "test",
             "Rake::TestTask.new(name = \"checks\")" to "test",
@@ -190,6 +175,7 @@ internal class RubyProjectTest : InitCommandFixture() {
 
         check(toolPaths = mapOf("ruby" to Path.of("/usr/bin/ruby")))
         assertContains(written(), old)
+        assertContains(written(), "# many gems. Put a newer one first on the PATH, then run loop init --force.")
 
         check(toolPaths = mapOf("ruby" to Path.of("/opt/homebrew/opt/ruby/bin/ruby")))
         assertFalse(old in written(), written())

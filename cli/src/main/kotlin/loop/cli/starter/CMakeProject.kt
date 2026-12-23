@@ -13,8 +13,8 @@ internal object CMakeProject : ProjectType {
     override fun check(folder: ProjectFolder): StarterCheck? {
         if (LISTS !in folder.names) return null
         val preset = CMakePresets.command(folder)
-        val tested = preset != null || TESTS.containsMatchIn(withoutStrings(cmake(folder.text(LISTS).orEmpty())))
-        val sources = folder.filesNamed { it == LISTS || it.endsWith(".cmake") }.joinToString("\n") { cmake(it.projectText()) }
+        val tested = preset != null || TESTS.containsMatchIn(withoutStrings(withoutComments(folder.text(LISTS).orEmpty())))
+        val sources = folder.filesNamed { it == LISTS || it.endsWith(".cmake") }.joinToString("\n") { withoutComments(it.projectText()) }
         val archives = GITHUB_URL.containsMatchIn(sources)
         val closed = if (archives || GITHUB_GIT.containsMatchIn(sources)) gitHub(archives) else null
         val git = if (closed != null && folder.sandboxed) "$NO_GIT_CONFIG && " else ""
@@ -50,12 +50,7 @@ internal object CMakeProject : ProjectType {
 
     /** The commands with no preset, in `build` when git ignores it, else in a folder that ignores itself. */
     private fun plain(folder: ProjectFolder): String {
-        val ignored =
-            folder
-                .text(".gitignore")
-                .orEmpty()
-                .lines()
-                .any { IGNORED_BUILD.matches(it.trim()) }
+        val ignored = folder.ignored().any(IGNORED_BUILD::matches)
         val build = if (ignored) "build" else "build-loop"
         val make = if (ignored) "" else "mkdir -p $build && echo '*' > $build/.gitignore && "
         return "${make}cmake -S . -B $build && cmake --build $build && ctest --test-dir $build"
@@ -79,7 +74,7 @@ internal object CMakeProject : ProjectType {
     }
 
     /** [text] without its comments. A `#` in a string starts none. */
-    private fun cmake(text: String): String = STRING_OR_COMMENT.replace(text) { if (it.value.startsWith('"')) it.value else " " }
+    private fun withoutComments(text: String): String = STRING_OR_COMMENT.replace(text) { if (it.value.startsWith('"')) it.value else " " }
 
     private fun withoutStrings(cmake: String): String = STRING_OR_COMMENT.replace(cmake, "\"\"")
 

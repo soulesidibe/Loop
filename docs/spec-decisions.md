@@ -4672,7 +4672,7 @@ Tests: `spec-core/src/test/kotlin/loop/core/sandbox/MavenEnvTest.kt`, and `Maven
 
 **CMake:**
 
-- **The build folder must be ignored.** Loop refuses a result that leaves files that git does not track. When `.gitignore` does not name `build`, the check uses `build-loop` and writes a `.gitignore` in it.
+- **Git must ignore the build folder.** Loop refuses a result that leaves files that git does not track. When `.gitignore` does not name `build`, the check uses `build-loop` and writes a `.gitignore` in it.
 - **`--no-tests=error`.** Without it, `ctest` passes when it finds no test.
 
 **Ruby:**
@@ -4687,7 +4687,7 @@ Tests: `spec-core/src/test/kotlin/loop/core/sandbox/MavenEnvTest.kt`, and `Maven
 - **No folder of the Flutter SDK is open for writing.** The stamps in `bin/cache` name what Flutter downloads next, and `engine.realm` names the bucket. An agent that writes them chooses what your own `flutter` downloads, with no sandbox. `read_only` on these files does not help, because `bin/flutter` stops when it cannot write them.
 - **The check starts the program behind `bin/flutter`.** Only the script writes these files. `FLUTTER_ALREADY_LOCKED` stops the lock file of the program itself. Flutter sets this variable for each `flutter` that it starts. The paths are internal to the SDK. When a new Flutter moves them, the check fails and does not pass by accident.
 - **No copy of the SDK.** A copy for Loop also protects your SDK. But you must make it, and make it again after each update of Flutter.
-- **`~/.pub-cache/hosted` is open for reading.** Flutter looks for the packages of its own tool there at each start. When it finds none, it tries to repair its SDK. An old version of pub kept its sign-in one folder above, which stays closed.
+- **`~/.pub-cache/hosted` is open for reading.** Flutter looks for the packages of its own tool there at each start. When it finds none, it tries to repair its SDK. An old version of pub kept its sign-in in `~/.pub-cache`. So the sandbox opens only the folder `hosted`.
 
 The tests are in the `starter` folder of `cli/src/test/kotlin/loop/cli/`, with one file for each project type. These tests start none of the tools. We ran the real tools under `sandbox-exec` once, on an Intel Mac with macOS 26. Each project ran with the network of an attempt, and then in a new copy with no network.
 

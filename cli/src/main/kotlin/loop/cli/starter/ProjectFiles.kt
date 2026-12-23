@@ -1,6 +1,5 @@
 package loop.cli.starter
 
-import loop.cli.InitCommand
 import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -67,33 +66,6 @@ internal fun Path.projectText(): String = runCatching { if (fileSize() > MAX_BYT
 
 /** [text] as one word of a shell command, in single quotes when it needs them. */
 internal fun shellWord(text: String): String = if (PLAIN_WORD.matches(text)) text else "'" + text.replace("'", "'\\''") + "'"
-
-/**
- * What `loop init` says when [packages], a plural such as "The CMake dependencies", come from github.com, which stays
- * closed (decided 2026-12-20). [hosts] are those to open, and [listed] says that the setup opens other hosts already.
- */
-internal class GitHubClosed(
-    private val packages: String,
-    hosts: List<String> = listOf(GITHUB),
-    listed: Boolean = true,
-) {
-    val setup =
-        SandboxSetup(
-            closedHosts =
-                listOf(
-                    "$packages come from github.com, which stays closed: through it an agent could reach any repository",
-                    "there. To let the builds fetch them, ${if (listed) "add this to the list below." else "turn the next line into a setting."}",
-                ) + if (listed) hosts.map { "- $it" } else listOf("network: { allow: [${hosts.joinToString()}] }"),
-        )
-
-    val step: String =
-        "$packages come from github.com, which the sandbox blocks. " +
-            "See the comment under sandbox in ${InitCommand.WORKFLOW} to open it."
-
-    companion object {
-        const val GITHUB = "github.com:443"
-    }
-}
 
 /** Keeps git off the user's `~/.gitconfig`, which the sandbox closes and git stops on. */
 internal const val NO_GIT_CONFIG = "export GIT_CONFIG_GLOBAL=/dev/null"

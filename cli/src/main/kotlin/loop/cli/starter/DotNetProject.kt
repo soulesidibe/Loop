@@ -110,8 +110,12 @@ internal object DotNetProject : ProjectType {
         )
     }
 
-    private fun isProject(name: String): Boolean = PROJECT_FILE.containsMatchIn(name)
+    private fun isProject(name: String): Boolean = PROJECT_NAME.matches(name)
 
+    /** A project file, but not what an editor keeps beside it, as `Widgets.csproj.user`. */
+    private val PROJECT_NAME = Regex(""".+\.(?:cs|fs|vb)proj""")
+
+    /** A project file that a solution names. */
     private val PROJECT_FILE = Regex("""\.(?:cs|fs|vb)proj\b""")
 
     /** What a test project names: the SDK of the tests, or a framework that brings its own. */

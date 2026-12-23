@@ -27,7 +27,8 @@ internal object DartProject : ProjectType {
                 .joinToString("\n") { COMMENT.replace(it, "") }
         val flutter = FLUTTER_SDK.containsMatchIn(pubspec)
         val tool = if (flutter) "flutter" else "dart"
-        val sdk = Sdk.of(folder, tool)
+        val found = folder.tool(tool)?.let { Sdk(folder, it) }
+        val sdk = found?.takeIf { it.known }
         val closed = GitHubClosed("The Dart packages").takeIf { GITHUB_PACKAGE.containsMatchIn(pubspec) }
 
         val lock = if (folder.inClone("pubspec.lock")) " --enforce-lockfile" else ""
@@ -38,13 +39,14 @@ internal object DartProject : ProjectType {
         val direct = listOfNotNull(tool, "dart".takeIf { generated }).distinct().map(DIRECT::getValue).takeIf { sdk?.direct == true }
         val command = (listOfNotNull(home) + direct.orEmpty() + listOfNotNull(get, generate, "$tool test")).joinToString(" && ")
 
+        val workspace = WORKSPACE.containsMatchIn(pubspec)
         val tested =
             TEST_PACKAGE.containsMatchIn(pubspec) &&
                 "test" in folder.names &&
                 folder.filesNamed { it.endsWith("_test.dart") }.any { it.startsWith(folder.path.resolve("test")) }
         val reason =
             when {
-                !tested && WORKSPACE.containsMatchIn(pubspec) -> "The tests are in the packages of the workspace."
+                workspace -> "$tool test at the top runs no test of the packages of the workspace."
                 !tested -> "The project has no file test/**_test.dart that a package of $PUBSPEC runs."
                 generated -> "git ignores the code that build_runner writes, so a clone has none."
                 else -> null
@@ -54,7 +56,15 @@ internal object DartProject : ProjectType {
             comment = if (reason == null) emptyList() else listOf(reason, "Set the check command, such as", command),
             sandbox = SANDBOX + (sdk?.sandbox() ?: SandboxSetup()) + (closed?.setup ?: SandboxSetup()),
             nextSteps =
-                if (folder.sandboxed) listOfNotNull(NO_FLUTTER.takeIf { flutter && sdk == null }, closed?.step) else emptyList(),
+                if (folder.sandboxed) {
+                    listOfNotNull(
+                        NO_FLUTTER.takeIf { flutter && found == null },
+                        notInSdk(tool).takeIf { found != null && sdk == null },
+                        closed?.step,
+                    )
+                } else {
+                    emptyList()
+                },
             runsTool = { typed -> typed.split(' ').any { it == "dart" || it == "flutter" } },
         )
     }
@@ -82,6 +92,15 @@ internal object DartProject : ProjectType {
         /** Whether this is a Flutter SDK, whose programs the sandboxed check starts without their scripts. */
         val direct: Boolean = folder.sandboxed && root?.resolve("bin/internal/shared.sh")?.exists() == true
 
+        /**
+         * Whether the folders to open are known. They are not for the shim of a version manager, which starts a tool that is
+         * elsewhere. A `dart` outside the home folder needs none.
+         */
+        val known: Boolean =
+            direct ||
+                tool.name == "dart" &&
+                (folder.host.installFolder(tool, "version") != null || folder.host.toolFolders(tool).isEmpty())
+
         fun sandbox(): SandboxSetup {
             val host = folder.host
             if (!direct || root == null) {
@@ -90,6 +109,7 @@ internal object DartProject : ProjectType {
             }
             val home = host.underHome(root)
             val flutter = tool.name == "flutter"
+            val folders = listOfNotNull(home, if (flutter) ownPackages(root) else null).map(::yamlValue)
             return SandboxSetup(
                 comment =
                     listOf(
@@ -102,8 +122,8 @@ internal object DartProject : ProjectType {
                         SandboxVariable("FLUTTER_ALREADY_LOCKED", "true", "Flutter writes no lock file in its SDK.").takeIf { flutter },
                         SandboxVariable("FLUTTER_SUPPRESS_ANALYTICS", "true").takeIf { flutter },
                     ),
-                readHome = listOfNotNull(home, if (flutter) ownPackages(root) else null).map(::yamlValue),
-                readHomeNames = listOf("Flutter").filter { home != null },
+                readHome = folders,
+                readHomeNames = listOf("Flutter").filter { folders.isNotEmpty() },
             )
         }
 
@@ -117,17 +137,18 @@ internal object DartProject : ProjectType {
             return (cache ?: folder.host.home.resolve(".pub-cache")).resolve("hosted").takeIf { it.exists() }?.let(folder.host::underHome)
         }
 
-        companion object {
-            private val PUB_CACHE = Regex(""""pubCache":\s*"(file:[^"]+)"""")
-
-            fun of(
-                folder: ProjectFolder,
-                name: String,
-            ): Sdk? = folder.tool(name)?.let { Sdk(folder, it) }
+        private companion object {
+            val PUB_CACHE = Regex(""""pubCache":\s*"(file:[^"]+)"""")
         }
     }
 
     private const val PUBSPEC = "pubspec.yaml"
+
+    /** What `loop init` says of a [tool] that is a shim or another script, so that its SDK is not known. */
+    private fun notInSdk(tool: String) =
+        "The $tool on the PATH is not in its SDK, so ${InitCommand.WORKFLOW} opens no folder of the SDK. " +
+            "Put the bin folder of the SDK first on the PATH, then run loop init --force."
+
     private const val NO_FLUTTER =
         "flutter is not on the PATH, so ${InitCommand.WORKFLOW} opens no folder of its SDK. Put it there, then run loop init --force."
 

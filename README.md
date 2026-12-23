@@ -435,21 +435,23 @@ A `Gemfile` alone does not make a Ruby project, because many mobile apps have on
 | Files in `test/`, and `bin/rails` | `bin/rails test` |
 | Files in `test/`, and a test task in the `Rakefile` | `bundle exec rake test`, or the name of the task |
 
-With a `Gemfile.lock` in git, Bundler installs what it locks and never changes it. The file must name the platform of your Mac. If the check says that it does not, run the `bundle lock --add-platform` command of the message, and commit the file.
+With a `Gemfile.lock` in git, Bundler installs what it locks and never changes it. The file must name the platform of your Mac. If it does not, the check fails with a message that gives a `bundle lock --add-platform` command. Run this command. Then commit the file.
 
 On macOS, the gems and the settings of Bundler are in `~/.bundle-loop`. The open hosts are `rubygems.org:443` and `index.rubygems.org:443`. macOS puts its own Ruby 2.6 first in a check. So the command starts with the folder of the `ruby` that `loop init` found. Run `loop init` with the Ruby of the project first on your `PATH`.
 
-If your Rails tests use PostgreSQL or MySQL, start the server first, and set `host: 127.0.0.1` in `config/database.yml`. The sandbox closes the socket of the server.
+If your Rails tests use PostgreSQL or MySQL, start the server first. Then set `host: 127.0.0.1` in `config/database.yml`, because the sandbox closes the socket of the server.
 
 #### Dart and Flutter projects
 
 A `pubspec.yaml` that names the Flutter SDK is a Flutter project. All others are Dart projects. The check gets the packages, first from the cache and then from `pub.dev`. Then it runs `flutter test` or `dart test`. With a `pubspec.lock` in git, it adds `--enforce-lockfile`.
 
-You get the placeholder when `test/` has no `*_test.dart` file. You also get it when git ignores the code that `build_runner` writes.
+You get the placeholder when `test/` has no `*_test.dart` file. You also get it when git ignores the code that `build_runner` writes, and for a Dart workspace.
 
 On macOS, the packages are in `~/.pub-cache-loop`. This folder is also the home folder of the check, because Dart and Flutter stop when they cannot write their settings.
 
 The sandbox opens no folder of your Flutter SDK for writing. The scripts `bin/flutter` and `bin/dart` of the SDK write in it at each start. So the check starts the programs behind these scripts, with the shell functions `flutter` and `dart`. If you write your own check, keep these functions. An agent must use them too, because a plain `flutter` stops in the sandbox.
+
+`loop init` finds the SDK through the `flutter` or `dart` on your `PATH`. The shim of a version manager, such as asdf, does not show where the SDK is. In that case, put the `bin` folder of the SDK first on your `PATH`. Then run `loop init --force`.
 
 A sandboxed Flutter cannot update itself or download an engine file. After an update of Flutter, run `flutter test` once yourself.
 
@@ -462,7 +464,7 @@ A sandboxed Flutter cannot update itself or download an engine file. After an up
 
 You get the placeholder when the top `CMakeLists.txt` has no `enable_testing()` or `include(CTest)`. You also get it for a project of vcpkg or Conan, because they build outside the project.
 
-The sandbox blocks `github.com`. If your dependencies come from there, `loop init` tells you, and writes the setting that opens it in a comment. It does the same for gems and Dart packages from GitHub. An agent can then reach any public repository on GitHub.
+The sandbox blocks `github.com`. If your dependencies come from there, `loop init` tells you. It also writes a comment with the setting that opens `github.com`. With this setting, an agent can reach any public repository on GitHub. `loop init` writes the same comment for gems and Dart packages from GitHub.
 
 ### 3. Add a sample issue and run one tick
 

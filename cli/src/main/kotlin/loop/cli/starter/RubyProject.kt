@@ -52,7 +52,11 @@ internal object RubyProject : ProjectType {
         if (folder.path.resolve(RAILS).exists()) return "$RAILS test"
         val rakefile = RAKEFILES.firstOrNull { it in folder.names }?.let(folder::text)?.withoutComments() ?: return null
         val tasks =
-            TEST_TASK.findAll(rakefile).map { it.groupValues[1].ifEmpty { "test" } }.toList() +
+            TEST_TASK
+                .findAll(rakefile)
+                .map { it.groupValues[1] + it.groupValues[2] }
+                .map { it.ifEmpty { "test" } }
+                .toList() +
                 if (PLAIN_TEST_TASK.containsMatchIn(rakefile)) listOf("test") else emptyList()
         return (tasks.firstOrNull { it == "test" } ?: tasks.firstOrNull())?.let { "bundle exec rake $it" }
     }
@@ -76,8 +80,8 @@ internal object RubyProject : ProjectType {
         return listOfNotNull(
             "In a check, macOS puts its own old ruby first on the PATH. The first command puts yours back in front."
                 .takeIf { pathFirst(folder) != null },
-            "The ruby on the PATH is the one of macOS, 2.6, too old for many gems. Put a newer one first on the PATH of loop run."
-                .takeIf { system },
+            "The ruby on the PATH is the one of macOS, 2.6, too old for".takeIf { system },
+            "many gems. Put a newer one first on the PATH, then run loop init --force.".takeIf { system },
             "Start the database server of config/database.yml first, and set host: 127.0.0.1 there: the sandbox closes its socket."
                 .takeIf { server },
         )
@@ -147,7 +151,7 @@ internal object RubyProject : ProjectType {
     private val RSPEC_GEM = Regex("""(?<![\w-])rspec(?:-core|-rails)?(?![\w-])""")
 
     /** A test task of Rake or Minitest, with its name when it is a literal. */
-    private val TEST_TASK = Regex("""\b(?:Rake::TestTask\.new|Minitest::TestTask\.create)\b(?:\s*\(?\s*[:"'](\w+))?""")
+    private val TEST_TASK = Regex("""\b(?:Rake::TestTask\.new|Minitest::TestTask\.create)\b(?:\s*\(?\s*(?::(\w+)|:?["']([\w:.-]+)["']))?""")
     private val PLAIN_TEST_TASK = Regex("""\btask[\s(]+(?::test\b|test:|["']test["'])""")
 
     private val GITHUB_GEM = Regex("""\bgithub:\s|:github\s*=>|(?:\bgit:|:git\s*=>)\s*["'][^"']*\bgithub\.com[/:]""")

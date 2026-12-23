@@ -1,6 +1,5 @@
 package loop.cli.starter
 
-import loop.cli.InitCommandFixture
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -12,12 +11,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 
 /** What `loop init` writes for a project of [DartProject]. */
-internal class DartProjectTest : InitCommandFixture() {
-    private fun file(
-        path: String,
-        text: String = "\n",
-    ) = project.resolve(path).also { it.parent.createDirectories() }.writeText(text)
-
+internal class DartProjectTest : ProjectTypeFixture() {
     private fun dart(more: String = "") = file("pubspec.yaml", "name: widgets\ndev_dependencies:\n  test: ^1.25.6\n$more")
 
     private fun flutter(more: String = "") =
@@ -41,17 +35,6 @@ internal class DartProjectTest : InitCommandFixture() {
         checkNotNull(
             Regex("""  writable:\n((?:    - .*\n)+)""").find(sandboxBlock() + "\n"),
         ).groupValues[1].lines().filter { it.isNotBlank() }
-
-    /** The command written, or the placeholder's. */
-    private fun check(
-        osName: String = MAC,
-        toolPaths: Map<String, Path> = emptyMap(),
-    ): String {
-        val result = init("--force", "--yes", osName = osName, toolPaths = toolPaths)
-        assertEquals(0, result.statusCode, result.output)
-        assertLoads(osName)
-        return checkNotNull(Regex("""run: "(.+)" }""").find(written())).groupValues[1]
-    }
 
     /** The `bin` of a Flutter SDK in [folder]. */
     private fun flutterSdk(folder: Path): Path {
@@ -163,6 +146,11 @@ internal class DartProjectTest : InitCommandFixture() {
         assertContains(sandboxBlock(), "    FLUTTER_ROOT: \"${bin.parent}\"\n")
         assertEquals(listOf("    - ~/.pub-cache-loop"), writable())
         assertFalse("read_home" in sandboxBlock(), sandboxBlock())
+
+        home.resolve(".pub-cache/hosted").createDirectories()
+        check(toolPaths = mapOf("flutter" to link))
+        assertContains(sandboxBlock(), "  read_home:\n    - ~/.pub-cache/hosted\n")
+        assertContains(sandboxBlock(), "may read: the agent CLI and Flutter.")
     }
 
     @Test
@@ -200,6 +188,30 @@ internal class DartProjectTest : InitCommandFixture() {
     }
 
     @Test
+    fun `a flutter or dart outside its SDK, as the shim of a version manager, opens no folder and is named to the user`() {
+        gitRepository()
+        file("test/widget_test.dart")
+        val shims = home.resolve(".asdf/shims").createDirectories()
+        mapOf("flutter" to ::flutter, "dart" to ::dart).forEach { (tool, project) ->
+            project("")
+            val shim = shims.resolve(tool).also { it.writeText("#!/usr/bin/env bash\n") }
+
+            val result = init("--force", "--yes", toolPaths = mapOf(tool to shim))
+
+            assertContains(result.stdout, "The $tool on the PATH is not in its SDK")
+            assertFalse("read_home" in sandboxBlock(), sandboxBlock())
+            assertLoads(MAC)
+        }
+        val outside =
+            root
+                .resolve("cellar/bin")
+                .createDirectories()
+                .resolve("dart")
+                .also { it.writeText("") }
+        assertFalse("is not in its SDK" in init("--force", "--yes", toolPaths = mapOf("dart" to outside)).stdout)
+    }
+
+    @Test
     fun `a project with no clear test gets the placeholder, with the reason and the sandbox setup`() {
         gitRepository()
         val noTests = "The project has no file test/**_test.dart that a package of pubspec.yaml runs."
@@ -218,7 +230,11 @@ internal class DartProjectTest : InitCommandFixture() {
 
         project.resolve("test/widget_test.dart").deleteExisting()
         file("pubspec.yaml", "name: widgets\nworkspace:\n  - packages/a\n")
-        assertPlaceholder("The tests are in the packages of the workspace.")
+        val workspace = "dart test at the top runs no test of the packages of the workspace."
+        assertPlaceholder(workspace)
+        file("test/widget_test.dart")
+        file("pubspec.yaml", "name: widgets\nworkspace:\n  - packages/a\ndev_dependencies:\n  test: ^1.25.6\n")
+        assertPlaceholder(workspace)
 
         dart("  build_runner: ^2.10.0\n")
         file("test/widget_test.dart")
