@@ -4741,6 +4741,20 @@ warn  guards: zig, no test found in 7 files, the test pattern finds nothing. Fix
 
 The tests are in `spec-core/src/test/kotlin/loop/core/verify/TestCountsTest.kt` and `cli/src/test/kotlin/loop/cli/DoctorCommandTest.kt`.
 
+### A tool that `loop init` does not know (extension)
+
+`WORKFLOW.md` could already hold the setup of any language. But the user had to find each key and write it by hand. Now `loop init` helps with it, and [`custom-language.md`](custom-language.md) explains each part. A new language needs no new version of Loop.
+
+- **When it asks.** `loop init` asks two more questions when it finds no project type, or when the typed command is not of the tool that it found. It asks only at a terminal and only on macOS. An empty answer skips a question. With `--yes`, with no terminal, or when the input ends at the first of these questions, it writes the same file as before.
+- **The hosts.** Each answer must be a host name. `loop init` adds the port 443 to a name with no port. It refuses an IP address, because a private address needs `local: true`. It opens `github.com` when the user types it, with a comment on what an agent can then reach.
+- **The cache is a variable, not a folder.** The home folder of an agent is not the home folder of a check. So a tool that uses `~` by itself has two caches, and a check with no network finds nothing in its own. A variable of `sandbox.env` gives both the same folder. From `ZIG_GLOBAL_CACHE_DIR`, `loop init` makes `~/.zig-loop`. The answer can also name a folder, as `NAME=folder`.
+- **Folders it refuses for the cache.** These are the home folder, a folder that holds it, the folder of the project, and a folder that can hold a login. The last group has the secret folders of the profiles, `LOOP_HOME`, the homes of the agent CLIs, and the usual places of package managers, such as `~/.cargo` and `~/.m2`. `loop init` follows links first. `loop init` refuses the names that `sandbox.env` refuses, with the same reason.
+- **The tool itself.** When the `PATH` finds the first word of the command in the home folder, `loop init` adds its folder to `read_home`. It also adds the folder of the real file, and the `lib` folder next to a `bin` folder. It never opens the home folder itself or a folder that can hold a login. Then its last lines tell the user to move the tool.
+- **The test patterns stay off.** `loop init` writes an example of `verify.guards` as a comment. It becomes a setting when the user removes one `#` from each line. The example has `base` when the base branch is not `main`.
+- **`read_home` names what it holds.** For a tool that Loop does not know, and for Swift and Xcode, the comment named the JDKs. The list holds none there, so the comment now names only the agent CLI.
+
+The tests are in `cli/src/test/kotlin/loop/cli/starter/CustomToolTest.kt` and `cli/src/test/kotlin/loop/cli/CustomLanguageDocsTest.kt`. The second file loads every example of the page and checks its patterns.
+
 ## Spec changes log
 
 Each change of the pinned spec commit adds one entry, newest first: the date, the old and new commits, what changed upstream, and what Loop changed in response.
