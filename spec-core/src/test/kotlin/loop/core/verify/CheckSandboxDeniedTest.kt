@@ -201,7 +201,7 @@ class CheckSandboxDeniedTest {
             // Recorded with the check it belongs to, before the check's own end.
             assertTrue(recorded.indexOfFirst { it.first == SandboxDenied.name } < recorded.indexOfFirst { it.first == CheckFinished.name })
             val wrapped = sandbox.wrapped.single()
-            assertEquals(listOf("sh", "-lc", "true"), wrapped.command.argv)
+            assertEquals(sandboxedCheckCommand("true", wrapped.command.environment["PATH"]), wrapped.command.argv)
             assertEquals(workspace, wrapped.command.cwd)
             assertFalse(readsHoldouts(wrapped.profile), "a visible check reads the holdout folder")
         }

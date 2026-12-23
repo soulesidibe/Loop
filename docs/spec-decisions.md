@@ -1018,7 +1018,7 @@ kinds:
 
 **After a failed check** the next turn's guidance carries the findings, and an Attempt whose turns run out on a refutation fails with the reason `refuted` (m2-06, see [Verify findings](#verify-findings-extension-m2-06)). Each later submitted move reruns the full check list.
 
-**Running a check.** `sh -lc <run>` in the workspace, in its own process group, like a hook: the group is stopped when the shell exits, at the timeout, or on a cancel. Stall detection only watches runner events, so `timeout_ms` is the only limit on a check. Its env is the [agent environment](#agent-environment-extension-m1-05-m1-23-bl-01-and-m5-11) policy, allow based since m5-11: of the host env only the basic names and the names of `agent.env_allow`, never a `$VAR` the workflow references, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, plus `LOOP_ISSUE_ID`, `LOOP_ISSUE_IDENTIFIER`, `LOOP_WORKSPACE_KEY`, `LOOP_PROJECT_ID`, `LOOP_RUN_ID` and `LOOP_ATTEMPT_ID`. A check runs code the agent wrote, so it gets no secret the agent does not have, and no `LOOP_TOOL_CONFIG`, launcher or `agent.env`: it cannot queue tool requests, and it never shares the agent's per Attempt Gradle daemons. `PATH` is the host's.
+**Running a check.** `sh -lc <run>` in the workspace, in its own process group, like a hook: the group is stopped when the shell exits, at the timeout, or on a cancel. Stall detection only watches runner events, so `timeout_ms` is the only limit on a check. Its env is the [agent environment](#agent-environment-extension-m1-05-m1-23-bl-01-and-m5-11) policy, allow based since m5-11: of the host env only the basic names and the names of `agent.env_allow`, never a `$VAR` the workflow references, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, plus `LOOP_ISSUE_ID`, `LOOP_ISSUE_IDENTIFIER`, `LOOP_WORKSPACE_KEY`, `LOOP_PROJECT_ID`, `LOOP_RUN_ID` and `LOOP_ATTEMPT_ID`. A check runs code the agent wrote, so it gets no secret the agent does not have, and no `LOOP_TOOL_CONFIG`, launcher or `agent.env`: it cannot queue tool requests, and it never shares the agent's per Attempt Gradle daemons. `PATH` is the host's. In a sandbox, its order is kept too, see [The PATH of a sandboxed check](#the-path-of-a-sandboxed-check-fix).
 
 **Cancels.** With a session the drain runs inside the Attempt's turns, and in Loop mode a runner without a session drains there too, before the close path. So `loop stop` and reconciliation stop a running check: its group is stopped, `check_finished` records `canceled` = `true`, and the move is recorded as `tool_request_dropped`. Since m2-04 a `loop stop` keeps the Issue `Waiting(verify)`, so the next start runs the checks again and applies the move; reconciliation ends the wait (see [Waiting](#waiting-claim-state-extension-m2-04)).
 
@@ -1366,7 +1366,7 @@ kinds:
 
 | Type | Config | Passes when |
 |---|---|---|
-| `command` | `run` (required, non blank), `timeout_ms` (positive, one hour by default) | `sh -lc <run>` in the workspace exits 0 within its timeout (m2-03). |
+| `command` | `run` (required, non blank), `timeout_ms` (positive, one hour by default) | `sh -lc <run>` in the workspace exits 0 within its timeout (m2-03). In a sandbox, the [order of the `PATH`](#the-path-of-a-sandboxed-check-fix) is kept. |
 | `file_exists` | `path` (required) | The path is a file or a folder inside the workspace. |
 | `file_matches` | `path` and `pattern` (both required) | The regular expression `pattern` is found in the file at `path`, Java syntax, with `^` and `$` matching at each line. |
 | `diff_policy` | none, it reads `verify.guards` | The workspace's diff against its merge base with `guards.base` touches no path of `guards.protect`. |
@@ -4670,6 +4670,21 @@ The tests are in the `starter` folder, one file for each project type. `InitChec
 **A folder outside the repository.** A `replace` or `use` of Go can name one, and so can a `path` or a workspace member of Cargo. A workspace is a clone of the repository alone, so the check could never pass, and `loop init` writes the placeholder.
 
 Tests: `spec-core/src/test/kotlin/loop/core/sandbox/MavenEnvTest.kt`, and `MavenProjectTest.kt`, `GoProjectTest.kt` and `RustProjectTest.kt` in `cli/src/test/kotlin/loop/cli/starter/`.
+
+### The PATH of a sandboxed check (fix)
+
+A check starts in a login shell (`sh -lc`). On macOS, `/etc/profile` then runs `path_helper`, which puts `/usr/local/bin`, `/usr/bin` and `/bin` before all other folders. The sandbox closes `~/.profile`, so nothing put the order back. The check ran the `ruby`, `python3` or `git` of macOS, although the user has another one first on the `PATH`. On a Mac with Apple silicon, the tools in `/opt/homebrew/bin` also came last.
+
+Now a command in the sandbox of the checks gets the folders of its own `PATH` first, in their order. The `PATH` of the login shell comes after them.
+
+- **Where it applies.** Visible checks, holdout checks and the commands of `approvals.commands`, when the workflow has a sandbox. A check with `sandbox.kind: none` still runs as `sh -lc <run>`, because there `~/.profile` can put the order back. Nothing changes for the notice hooks and the commands of a resource.
+- **The login shell stays.** Loop can start with a short `PATH`, for example from `launchd`. The login shell then adds `/usr/local/bin` and the folders of `/etc/paths.d`. With `sh -c` alone, a check loses these folders.
+- **A short `PATH` has another order now.** With `PATH=/usr/bin:/bin`, `/usr/bin` comes before `/usr/local/bin`. Before, `/usr/local/bin` came first. Put the folder that you want first on the `PATH` of `loop run`.
+- **Only absolute folders go first.** An empty or relative entry of the `PATH`, such as `.`, is the workspace. An agent can put a program there with the name of a tool, and the check would run it.
+- **The command does not change.** It is one argument of the shell, so no quote or `$` in it is read twice. `/bin/sh` runs it, not the first `sh` on the `PATH`.
+- **A function or a variable of the login profile that is not exported** does not reach the command, because a second shell runs it.
+
+Tests: `spec-core/src/test/kotlin/loop/core/verify/CheckPathTest.kt`, and `cli/src/test/kotlin/loop/cli/CheckProfileSeatbeltTest.kt` under a real `sandbox-exec`.
 
 ### The languages a workflow names in `guards.languages` (extension)
 
