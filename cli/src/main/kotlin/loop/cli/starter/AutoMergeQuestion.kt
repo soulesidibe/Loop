@@ -107,8 +107,11 @@ internal class AutoMergeQuestion(
                 "Auto merge is held: each result waits for you until guards.deny is on in ${InitCommand.WORKFLOW}. The file says how.",
             )
 
-        /** The last line on the build files that Loop does not know, after a yes, or none for a [check] whose tool it knows. */
-        fun nextSteps(check: StarterCheck): List<String> =
+        /** The last lines after a yes: the iOS code that the [check] does not build, and the build files Loop does not know. */
+        fun nextSteps(check: StarterCheck): List<String> = XcodeProject.nextSteps(check) + unknownFiles(check)
+
+        /** The line on the build files that Loop does not know, or none for a [check] whose tool it knows. */
+        private fun unknownFiles(check: StarterCheck): List<String> =
             when {
                 !check.custom -> emptyList()
                 check.typeFiles ->

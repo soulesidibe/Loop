@@ -119,8 +119,8 @@ internal class GradleProjectTest : InitCommandFixture() {
                     "README.md",
                 ),
         )
-        assertContains(check.nextSteps, "The check does not build iosApp/, so a change there waits for you.")
-        assertEquals(1, check.nextSteps.size, "${check.nextSteps}")
+        assertContains(AutoMergeQuestion.nextSteps(check), "The check does not build iosApp/, so a change there waits for you.")
+        assertEquals(listOf("iosApp/"), check.unbuilt)
     }
 
     @Test
@@ -151,6 +151,12 @@ internal class GradleProjectTest : InitCommandFixture() {
                         "App/ContentView.swift",
                         "Bridge/Helper.m",
                         "Bridge/Wrap.mm",
+                        "Bridge/Bridge.h",
+                        "App/Main.storyboard",
+                        "App/Cell.xib",
+                        "App/Info.plist",
+                        "App/App.entitlements",
+                        "Config/Release.xcconfig",
                     ),
             free =
                 listOf(
@@ -159,8 +165,8 @@ internal class GradleProjectTest : InitCommandFixture() {
                 ),
         )
         assertContains(
-            check.nextSteps,
-            "The check does not build the Xcode project at the top, so a change to its Swift or Objective-C files waits for you.",
+            AutoMergeQuestion.nextSteps(check),
+            "The check does not build the Xcode project at the top, so a change to a Swift, Objective-C, interface or settings file waits for you.",
         )
     }
 
@@ -174,6 +180,6 @@ internal class GradleProjectTest : InitCommandFixture() {
             )
         assertContains(check.protectedPaths, "ios/")
         assertContains(check.protectedPaths, "macos/")
-        assertContains(check.nextSteps, "The check does not build ios/ and macos/, so a change there waits for you.")
+        assertContains(AutoMergeQuestion.nextSteps(check), "The check does not build ios/ and macos/, so a change there waits for you.")
     }
 }

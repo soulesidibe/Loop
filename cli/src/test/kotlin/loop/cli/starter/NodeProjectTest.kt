@@ -408,6 +408,6 @@ internal class NodeProjectTest : InitCommandFixture() {
                 "ios/App.xcworkspace/contents.xcworkspacedata" to "",
             )
         assertContains(check.protectedPaths, "ios/")
-        assertContains(check.nextSteps, "The check does not build ios/, so a change there waits for you.")
+        assertContains(AutoMergeQuestion.nextSteps(check), "The check does not build ios/, so a change there waits for you.")
     }
 }

@@ -336,7 +336,12 @@ On macOS, `loop init` first explains the sandbox. Before the last question, it e
 - You type a check command that uses `xcodebuild`, or that runs a script with `xcodebuild` in it. A check that uses a simulator does not run fully in the sandbox.
 - `loop init` cannot tell your base branch, for example on a detached `HEAD`.
 
-In another project that also has an Xcode project, such as `ios/App.xcodeproj`, the check does not build the Xcode project. For a Swift package, an Android, a Node, or a Dart or Flutter project, `loop init` protects these files. A change to an `.xcodeproj` or an `.xcworkspace` then waits for you. If you set an `xcodebuild` command in `WORKFLOW.md` later, turn off auto merge.
+In another project that also has an Xcode project, such as `ios/App.xcodeproj`, the check does not build the Xcode project. For a Swift package, a Gradle or Kotlin Multiplatform, an Android, a Node, or a Dart or Flutter project, `loop init` protects the iOS code:
+
+- **An Xcode project in a subfolder:** `loop init` protects the whole folder that contains it, such as `ios/`.
+- **An Xcode project at the top:** `loop init` protects the Swift, Objective-C, interface and settings files, such as `**/*.swift` and `**/*.plist`. For a Swift package, it does not, because the check builds the Swift files.
+
+A change to an `.xcodeproj`, an `.xcworkspace` or one of these files then waits for you. `loop init` looks for Xcode projects in the first five levels of folders. It does not look in the folders of dependencies and build outputs. For a deeper project, add its folder to `extra_protected_paths`. If you set an `xcodebuild` command in `WORKFLOW.md` later, turn off auto merge.
 
 When you agree but Loop finds no test that it can read, auto merge is held. Each result waits for you until you turn on `guards.deny` in `WORKFLOW.md`. A comment in the file says how.
 
@@ -374,6 +379,7 @@ At the end, `loop init` runs `loop doctor` on the new file. Then it prints what 
 - On Linux: the variable to export.
 - When the check is the placeholder: the check command to set.
 - When `loop init` does not know the tool: the parts that are not set up yet.
+- With auto merge, when the check does not build an Xcode project: the iOS code whose changes wait for you.
 - On macOS: the first issue to write, and who merges its result.
 
 With the `github` tracker or a pull request, Loop needs a GitHub token. Make a fine grained token at <https://github.com/settings/personal-access-tokens/new>. Limit it to the repository, with Issues read and write. For a pull request, with or without auto merge, also give it Contents read and write, Pull requests read and write, and Actions read. Then store it on macOS:

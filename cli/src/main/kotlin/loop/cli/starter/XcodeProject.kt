@@ -37,37 +37,34 @@ internal object XcodeProject : ProjectType {
     val FILES = listOf("**/*.xcodeproj/", "**/*.xcworkspace/")
 
     /**
-     * Protects the iOS code that another project type's check does not build: the whole folder holding an `.xcodeproj` or
-     * `.xcworkspace` (such as `ios/` or `iosApp/`), or Swift and Objective-C source files when the Xcode project sits at
-     * the top of the repository. Also adds a clear line to [StarterCheck.nextSteps] on macOS.
+     * [check] with the iOS code that it does not build protected: the whole folder that holds an `.xcodeproj` or an
+     * `.xcworkspace`, such as `ios/` or `iosApp/`, or the [topFiles] when one is at the top of the repository. A type whose
+     * check builds files of these kinds gives no [topFiles], since each change to them would wait.
      */
     fun protectMixed(
         check: StarterCheck,
         folder: ProjectFolder,
+        topFiles: List<String> = TOP_FILES,
     ): StarterCheck {
         val parents = xcodeParents(folder.path)
-        if (parents.isEmpty()) return check
-        val atRoot = "" in parents
-        val subfolders = minimalFolders(parents.filter { it.isNotEmpty() })
-        val extraPaths = subfolders.map { "$it/" } + if (atRoot) ROOT_SOURCES else emptyList()
-        val extraSteps =
-            if (folder.sandboxed) {
-                buildList {
-                    if (subfolders.isNotEmpty()) {
-                        val shown = subfolders.map { "$it/" }.joinedWith("and")
-                        add("The check does not build $shown, so a change there waits for you.")
-                    }
-                    if (atRoot) {
-                        add(
-                            "The check does not build the Xcode project at the top, so a change to its Swift or Objective-C " +
-                                "files waits for you.",
-                        )
-                    }
-                }
-            } else {
-                emptyList()
-            }
-        return check.withExtra(extraPaths, extraSteps)
+        val subfolders = minimalFolders(parents.filter { it.isNotEmpty() }).map { "$it/" }
+        val top = "" in parents && topFiles.isNotEmpty()
+        return check.withUnbuilt(
+            folders = subfolders + if (top) listOf(TOP) else emptyList(),
+            paths = subfolders + if (top) topFiles else emptyList(),
+        )
+    }
+
+    /** The last lines of `loop init` on the [StarterCheck.unbuilt] of [check], after a yes to auto merge. */
+    fun nextSteps(check: StarterCheck): List<String> {
+        // Nobody knows what a typed command of another tool builds.
+        val start = if (check.custom) "Your check may not build" else "The check does not build"
+        val subfolders = check.unbuilt - TOP
+        return listOfNotNull(
+            "$start ${subfolders.joinedWith("and")}, so a change there waits for you.".takeIf { subfolders.isNotEmpty() },
+            "$start the Xcode project at the top, so a change to a Swift, Objective-C, interface or settings file waits for you."
+                .takeIf { TOP in check.unbuilt },
+        )
     }
 
     /** Relative parent folders of every `.xcodeproj` or `.xcworkspace` under [root], `""` for the root itself. */
@@ -128,13 +125,33 @@ internal object XcodeProject : ProjectType {
     /** `xcodebuild` as a program, at any path, and not as a part of another name. */
     private val XCODEBUILD = Regex("""(?<![\w.-])xcodebuild(?![\w/-]|\.\w)""")
 
-    private val ROOT_SOURCES = listOf("**/*.swift", "**/*.m", "**/*.mm")
-    private const val MAX_DEPTH = 4
+    /** The top of the repository, in [StarterCheck.unbuilt]. */
+    private const val TOP = ""
+
+    /** The files of an Xcode project at the top, whose folder also holds the code that the check builds. */
+    private val TOP_FILES =
+        listOf(
+            "**/*.swift",
+            "**/*.h",
+            "**/*.m",
+            "**/*.mm",
+            "**/*.storyboard",
+            "**/*.xib",
+            "**/*.plist",
+            "**/*.entitlements",
+            "**/*.xcconfig",
+        )
+
+    /** A bundle is found above this level only: the walk does not enter a folder at its last level. */
+    private const val MAX_DEPTH = 6
     private const val MAX_ENTRIES = 20_000
+
+    /** Not `packages`, which holds the apps of a Node or a Dart monorepo. */
     private val SKIPPED_DIRS =
         setOf(
             "bin",
             "build",
+            "carthage",
             "deps",
             "deriveddata",
             "dist",
@@ -143,7 +160,6 @@ internal object XcodeProject : ProjectType {
             "node_modules",
             "obj",
             "out",
-            "packages",
             "pods",
             "target",
             "third_party",

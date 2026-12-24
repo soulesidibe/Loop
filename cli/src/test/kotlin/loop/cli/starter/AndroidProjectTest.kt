@@ -237,14 +237,14 @@ internal class AndroidProjectTest : InitCommandFixture() {
         val check =
             starterCheck(
                 "build.gradle.kts" to "plugins { id(\"com.android.application\") }\n",
-                "Ayyam.xcodeproj/project.pbxproj" to "",
+                "App.xcodeproj/project.pbxproj" to "",
             )
         assertContains(check.protectedPaths, "**/*.swift")
         assertContains(check.protectedPaths, "**/*.m")
         assertContains(check.protectedPaths, "**/*.mm")
         assertContains(
-            check.nextSteps,
-            "The check does not build the Xcode project at the top, so a change to its Swift or Objective-C files waits for you.",
+            AutoMergeQuestion.nextSteps(check),
+            "The check does not build the Xcode project at the top, so a change to a Swift, Objective-C, interface or settings file waits for you.",
         )
     }
 }
