@@ -37,6 +37,219 @@ internal object XcodeProject : ProjectType {
     val FILES = listOf("**/*.xcodeproj/", "**/*.xcworkspace/")
 
     /**
+     * Protected paths for a standalone Xcode/iOS project (added to `auto_merge.extra_protected_paths` once PR D wires
+     * `loop init` for iOS). Any change to these files waits for a human review.
+     */
+    val PROTECTED: List<String> =
+        StarterCheck.ANY_PROJECT +
+            listOf(
+                "**/*.xcodeproj/",
+                "**/*.xcworkspace/",
+                "**/*.xctestplan",
+                "**/*.xcconfig",
+                "**/*.entitlements",
+                "**/Info.plist",
+                "**/PrivacyInfo.xcprivacy",
+                "**/Package.swift",
+                "**/Package@swift-*.swift",
+                "**/Package.resolved",
+                "**/project.yml",
+                "**/Project.swift",
+                "**/Podfile",
+                "**/Podfile.lock",
+                "**/Cartfile",
+                "**/Cartfile.resolved",
+                "**/fastlane/",
+                "**/Fastfile",
+            )
+
+    /** Why an Xcode project gets a placeholder check instead of an automatic iOS check. */
+    enum class PlaceholderReason {
+        /** Tuist generates the project and may download plugins that the sandbox blocks. */
+        TUIST,
+
+        /** `Podfile` is present, but `Pods/` is not committed in git. */
+        PODS_NOT_COMMITTED,
+
+        /** Remote Swift packages exist, but no committed `Package.resolved` was found. */
+        MISSING_PACKAGE_RESOLVED,
+
+        /** A remote Swift package uses SSH, credentials, or a host other than `github.com`. */
+        UNSUPPORTED_REMOTE_PACKAGE,
+
+        /** No target supports iOS (macOS, tvOS, watchOS, or visionOS only). */
+        NON_IOS_PLATFORM,
+
+        /** No installed iOS simulator runtime is new enough for the project's deployment target. */
+        NO_MATCHING_RUNTIME,
+
+        /** The `.xcodeproj` could not be found or parsed. */
+        UNREADABLE_PROJECT,
+    }
+
+    /** Result of analyzing an Xcode folder for `loop init` without running `xcodebuild`. */
+    sealed class XcodePlan {
+        /**
+         * The project is ready for an automatic iOS check.
+         *
+         * When [appTargets] has more than one entry, interactive `loop init` asks the user to choose a scheme;
+         * `--yes` selects [defaultScheme] if non-null, else falls back to a placeholder.
+         */
+        data class Ready(
+            /** Relative path to the `.xcworkspace` or `.xcodeproj` passed to `-workspace` or `-project`. */
+            val containerPath: String,
+            /** True when [containerPath] is an `.xcworkspace`, false for `.xcodeproj`. */
+            val isWorkspace: Boolean,
+            /** True when `project.yml` is present and the `.xcodeproj` is ignored by git (`xcodegen generate`). */
+            val usesXcodeGen: Boolean,
+            /** True when the project has at least one iOS unit test target. */
+            val hasUnitTests: Boolean,
+            /** True when the project has at least one iOS UI test target. */
+            val hasUiTests: Boolean,
+            /** True when neither unit nor UI tests exist (build-only; auto merge held). */
+            val buildOnly: Boolean,
+            /** iOS app target names detected in the project. */
+            val appTargets: List<String>,
+            /** Shared scheme names found on disk. */
+            val sharedSchemes: List<String>,
+            /** Default scheme for single-app projects or `--yes` when one app matches the project name; null when ambiguous. */
+            val defaultScheme: String?,
+            /** True when the project uses Xcode 16+ file-system synchronized root groups. */
+            val usesSynchronizedFolders: Boolean,
+            /** Highest iOS deployment target required across iOS targets, or null. */
+            val requiredIosVersion: XcodeFiles.IosVersion?,
+            /** Public GitHub Swift packages mirrored by `SwiftPackageCopies`. */
+            val gitHubPackages: List<String>,
+        ) : XcodePlan()
+
+        /** The project requires a placeholder check with [reason] and a clear [message] for the user. */
+        data class Placeholder(
+            val reason: PlaceholderReason,
+            val message: String,
+        ) : XcodePlan()
+    }
+
+    /**
+     * Analyzes [files] into an [XcodePlan] without starting `xcodebuild`.
+     *
+     * Pass [installedIosRuntimes] to check deployment-target compatibility (null skips the runtime check; an empty
+     * list means no iOS runtime is installed).
+     */
+    fun analyze(
+        files: XcodeFiles,
+        installedIosRuntimes: List<XcodeFiles.IosVersion>? = null,
+    ): XcodePlan {
+        if (files.hasTuist && files.projectIgnored) {
+            return XcodePlan.Placeholder(
+                PlaceholderReason.TUIST,
+                "Tuist generates this Xcode project and may download plugins, which the sandbox blocks. Set the check command yourself.",
+            )
+        }
+        if (files.hasPodfile && !files.podsInClone) {
+            return XcodePlan.Placeholder(
+                PlaceholderReason.PODS_NOT_COMMITTED,
+                "Pods/ is not in git, and the sandbox closes the hosts of CocoaPods. Commit Pods/, or set your own command.",
+            )
+        }
+        val parsed = files.parsedProject
+        val usesXcodeGen = files.hasXcodeGen && files.projectIgnored
+        if (parsed == null) {
+            if (usesXcodeGen) {
+                // project.yml exists and the generated .xcodeproj is ignored and not yet present on disk.
+                val ws = files.primaryWorkspace
+                val container = ws?.name ?: "${files.folder.path.name}.xcodeproj"
+                return XcodePlan.Ready(
+                    containerPath = container,
+                    isWorkspace = ws != null,
+                    usesXcodeGen = true,
+                    hasUnitTests = false,
+                    hasUiTests = false,
+                    buildOnly = true,
+                    appTargets = emptyList(),
+                    sharedSchemes = files.sharedSchemes,
+                    defaultScheme = files.sharedSchemes.singleOrNull(),
+                    usesSynchronizedFolders = false,
+                    requiredIosVersion = null,
+                    gitHubPackages = emptyList(),
+                )
+            }
+            return XcodePlan.Placeholder(
+                PlaceholderReason.UNREADABLE_PROJECT,
+                "Loop could not read project.pbxproj for this Xcode project. Set the check command yourself.",
+            )
+        }
+
+        if (parsed.iosTargets.isEmpty()) {
+            return XcodePlan.Placeholder(
+                PlaceholderReason.NON_IOS_PLATFORM,
+                "${parsed.name} has no iOS target (macOS, tvOS, watchOS, or visionOS only). Set the check command yourself.",
+            )
+        }
+
+        val allRemote = files.parsedProjects.flatMap { it.remotePackages }.distinctBy { it.url }
+        val unsupported = allRemote.filterNot { it.isPublicGitHub }
+        if (unsupported.isNotEmpty()) {
+            return XcodePlan.Placeholder(
+                PlaceholderReason.UNSUPPORTED_REMOTE_PACKAGE,
+                "Loop mirrors only public https://github.com/ Swift packages, not ${unsupported.first().url}. Set the check command yourself.",
+            )
+        }
+        if (allRemote.isNotEmpty() && !files.packageResolvedInClone) {
+            return XcodePlan.Placeholder(
+                PlaceholderReason.MISSING_PACKAGE_RESOLVED,
+                "Remote Swift packages are listed without a committed Package.resolved. Commit Package.resolved, then run loop init --force.",
+            )
+        }
+
+        val requiredIos = parsed.requiredIosVersion
+        if (installedIosRuntimes != null && requiredIos != null && installedIosRuntimes.none { it >= requiredIos }) {
+            return XcodePlan.Placeholder(
+                PlaceholderReason.NO_MATCHING_RUNTIME,
+                "This Mac has no iOS runtime that ${parsed.name} supports (needs iOS $requiredIos). Install one in Xcode, Settings, Components.",
+            )
+        }
+
+        val useWorkspace = files.primaryWorkspace != null && (files.hasPodfile || files.workspaces.isNotEmpty())
+        val container =
+            if (useWorkspace) {
+                files.folder.path
+                    .relativize(files.primaryWorkspace!!)
+                    .toString()
+                    .replace('\\', '/')
+            } else {
+                files.folder.path
+                    .relativize(parsed.path)
+                    .toString()
+                    .replace('\\', '/')
+            }
+        val appNames = parsed.iosAppTargets.map { it.name }.sorted()
+        val hasUnitTests = parsed.iosUnitTestTargets.isNotEmpty()
+        val hasUiTests = parsed.iosUiTestTargets.isNotEmpty()
+        val defaultScheme =
+            when {
+                appNames.size == 1 -> appNames.single()
+                appNames.size > 1 -> appNames.firstOrNull { it == parsed.name }
+                files.sharedSchemes.size == 1 -> files.sharedSchemes.single()
+                else -> parsed.iosTargets.firstOrNull()?.name
+            }
+
+        return XcodePlan.Ready(
+            containerPath = container,
+            isWorkspace = useWorkspace,
+            usesXcodeGen = usesXcodeGen,
+            hasUnitTests = hasUnitTests,
+            hasUiTests = hasUiTests,
+            buildOnly = !hasUnitTests && !hasUiTests,
+            appTargets = appNames,
+            sharedSchemes = files.sharedSchemes,
+            defaultScheme = defaultScheme,
+            usesSynchronizedFolders = parsed.hasSynchronizedFolders,
+            requiredIosVersion = requiredIos,
+            gitHubPackages = allRemote.map { it.url },
+        )
+    }
+
+    /**
      * [check] with the iOS code that it does not build protected: the whole folder that holds an `.xcodeproj` or an
      * `.xcworkspace`, such as `ios/` or `iosApp/`, or the [topFiles] when one is at the top of the repository. A type whose
      * check builds files of these kinds gives no [topFiles], since each change to them would wait.
