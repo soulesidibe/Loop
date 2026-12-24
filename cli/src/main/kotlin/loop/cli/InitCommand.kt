@@ -13,6 +13,7 @@ import loop.cli.starter.AutoMergeAnswer
 import loop.cli.starter.AutoMergeQuestion
 import loop.cli.starter.CustomTool
 import loop.cli.starter.DeliveryBlock
+import loop.cli.starter.IosUiTestMode
 import loop.cli.starter.PROJECT_TYPES
 import loop.cli.starter.ProjectFolder
 import loop.cli.starter.ProjectTests
@@ -20,6 +21,8 @@ import loop.cli.starter.Read
 import loop.cli.starter.SANDBOX_TEXT
 import loop.cli.starter.StarterCheck
 import loop.cli.starter.TestLanguageFinder
+import loop.cli.starter.XcodeFiles
+import loop.cli.starter.XcodeProject
 import loop.cli.starter.joinedWith
 import loop.cli.starter.tokenPermissions
 import loop.cli.starter.toolFolders
@@ -64,6 +67,10 @@ class InitCommand(
     private val gitTimeout: Duration = GIT_TIMEOUT,
     /** Forgets what a person typed before a question was there; tests count the calls. */
     private val dropTypedAhead: () -> Unit = { dropPending(System.`in`) },
+    /** Installed iOS simulator runtime versions on this Mac (such as `"18.4"`), or null to skip the runtime check; tests inject a fake. */
+    private val iosRuntimes: () -> List<String>? = {
+        if (isMac(host)) XcodeFiles.installedIosRuntimes(host.rawEnv)?.map { it.toString() } else null
+    },
 ) : GuardedCommand("init", host) {
     private val yes by option("--yes", "-y", help = "Take every default, ask nothing. On macOS, this turns on auto merge").flag()
 
@@ -78,7 +85,7 @@ class InitCommand(
         val folder = host.workingDir
         val path = folder.resolve(WORKFLOW)
         if (Files.exists(path) && !force) fail("$path exists, give --force to replace it")
-        val found = StarterFound.read(folder, host, tool, gitTimeout)
+        val found = StarterFound.read(folder, host, tool, gitTimeout, ::parsedRuntimes)
         val choices = ask(found)
         val text = StarterWorkflow(choices, found, host).render()
         try {
@@ -239,7 +246,7 @@ class InitCommand(
             echo("$question [${word(default)}]: ", trailingNewline = false)
             val answer = readAnswer()?.lowercase()
             if (answer.isNullOrEmpty()) return default
-            options.firstOrNull { word(it) == answer || answer in aliases(word(it)) }?.let { return it }
+            options.firstOrNull { word(it).lowercase() == answer || answer in aliases(word(it)) }?.let { return it }
             echo("Answer ${words.joinedWith("or")}.")
         }
     }
@@ -256,12 +263,61 @@ class InitCommand(
     private fun askCheck(found: StarterFound): StarterCheck {
         val default = found.check
         if (yes) return default
-        val shown = default.command ?: "none found, a placeholder that fails until you set it"
+        val plan = default.iosPlan
+        if (plan != null) {
+            return askIosCheck(default, plan)
+        }
+        val shown = default.displaySummary ?: "none found, a placeholder that fails until you set it"
         echo("Check command, which builds and tests the project [$shown]: ", trailingNewline = false)
         val answer = readAnswer() ?: return default
         val isDefault = answer.isEmpty() || answer == default.command
-        val check = if (isDefault) default else default.typed(answer, ProjectFolder(host.workingDir, host, tool))
+        val check = if (isDefault) default else default.typed(answer, ProjectFolder(host.workingDir, host, ::parsedRuntimes, tool))
         return if (check.custom && terminal.terminalInfo.inputInteractive) askTool(check, found.baseBranch) else check
+    }
+
+    /** The installed iOS simulator runtimes as versions, or null to skip the runtime check. */
+    private fun parsedRuntimes(): List<XcodeFiles.IosVersion>? = iosRuntimes()?.mapNotNull(XcodeFiles.IosVersion::parse)
+
+    /** Interactive iOS scheme and 3-mode UI test selection for a ready Xcode project. */
+    private fun askIosCheck(
+        default: StarterCheck,
+        plan: XcodeProject.XcodePlan.Ready,
+    ): StarterCheck {
+        val folder = ProjectFolder(host.workingDir, host, ::parsedRuntimes, tool)
+        val schemeOptions = (plan.sharedSchemes + plan.appTargets).distinct()
+        val chosenScheme =
+            when {
+                plan.defaultScheme != null -> plan.defaultScheme
+                schemeOptions.isEmpty() -> null
+                else -> {
+                    // The question names each scheme: its default alone would hide the others.
+                    val question = "Xcode scheme to build and test, ${schemeOptions.joinedWith("or")}"
+                    choose(question, schemeOptions, schemeOptions.first()) { it }
+                }
+            }
+        val effectivePlan =
+            if (chosenScheme != null && chosenScheme != plan.defaultScheme) {
+                XcodeProject.forScheme(XcodeFiles(folder), plan, chosenScheme)
+            } else {
+                plan
+            }
+        val chosenMode =
+            if (effectivePlan.hasUiTests) {
+                echo()
+                XcodeProject.UI_TEST_MODE_TEXT.forEach { echo(it) }
+                choose("iOS UI test mode, sandboxed, unconfined or none", IosUiTestMode.entries, IosUiTestMode.SANDBOXED) { it.word }
+            } else {
+                IosUiTestMode.NONE
+            }
+        val configured = XcodeProject.starterCheckFor(effectivePlan, chosenScheme, chosenMode, folder)
+        val shown = configured.displaySummary ?: "none found, a placeholder that fails until you set it"
+        echo("Check command, or Return to keep [$shown]: ", trailingNewline = false)
+        val answer = readAnswer() ?: return configured
+        return if (answer.isEmpty() || answer == configured.command) {
+            configured
+        } else {
+            configured.typed(answer, folder)
+        }
     }
 
     /**
@@ -359,10 +415,13 @@ class InitCommand(
                 steps += KeychainSetCommand.TOKEN_HELP
             }
         }
-        if (choices.check.command == null) {
+        if (!choices.check.hasCheck) {
             steps += "The check is a placeholder that fails. Set the check command in $WORKFLOW before the first run."
         }
         steps += choices.check.nextSteps
+        if (choices.check.sandbox.gitIdentity && found.gitIdentity == null) {
+            steps += "Set your name and your email in sandbox.env of $WORKFLOW, where the comment asks: the commits of the agent need them."
+        }
         if (choices.check.custom) steps += CustomTool.nextSteps(choices.check, isMac(host), found.tests.languages.isNotEmpty())
         if (choices.delivery == StarterDelivery.AUTO_MERGE) steps += AutoMergeQuestion.nextSteps(choices.check)
         if (isMac(host) && !signedIn) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
@@ -469,8 +528,14 @@ internal class StarterChoices(
 ) {
     fun needsToken(): Boolean = tracker == StarterTracker.GITHUB || delivery != StarterDelivery.HUMAN
 
-    fun checkSummary(): String = check.command?.let { "the check $it" } ?: "a placeholder check that fails until you set it"
+    fun checkSummary(): String = check.displaySummary?.let { "the check $it" } ?: "a placeholder check that fails until you set it"
 }
+
+/** The name and the email that git gives the commits of the user. */
+internal data class GitIdentity(
+    val name: String,
+    val email: String,
+)
 
 /** What `loop init` reads from the folder and the machine. */
 internal class StarterFound(
@@ -493,6 +558,8 @@ internal class StarterFound(
     val tests: ProjectTests = ProjectTests.NONE,
     /** The workflows that run for a pull request to [baseBranch], read on macOS only, for auto merge. */
     val workflows: ActionsWorkflows = ActionsWorkflows(emptyList(), emptyList()),
+    /** The `user.name` and `user.email` that git has here, read only for a check whose sandbox needs them, else null. */
+    val gitIdentity: GitIdentity? = null,
 ) {
     companion object {
         fun read(
@@ -500,6 +567,7 @@ internal class StarterFound(
             host: Host,
             tool: (String) -> Path?,
             gitTimeout: Duration = InitCommand.GIT_TIMEOUT,
+            iosRuntimes: () -> List<XcodeFiles.IosVersion>? = { null },
         ): StarterFound {
             val git = GitReader(folder, host.rawEnv, gitTimeout)
             val top = git.run("rev-parse", "--show-toplevel")?.let { runCatching { Path(it).toRealPath() }.getOrNull() }
@@ -515,11 +583,12 @@ internal class StarterFound(
                     ProjectTests.NONE
                 }
             val baseBranch = fetchedBranch ?: currentBranch
+            val check = checkOf(ProjectFolder(folder, host, iosRuntimes, tool))
             return StarterFound(
                 gitHubRepo = remote?.let { git.run("remote", "get-url", "--", it) }?.let(::gitHubRepoOf),
                 gitRepository = hasCommit,
                 cli = StarterRunner.entries.associateWith { tool(it.cli) },
-                check = checkOf(ProjectFolder(folder, host, tool)),
+                check = check,
                 gitVersion = git.run("version"),
                 baseBranch = baseBranch,
                 remote = remote,
@@ -532,7 +601,15 @@ internal class StarterFound(
                         // The folder has the files of another branch.
                         else -> ActionsWorkflows.UNKNOWN
                     },
+                gitIdentity = if (check.sandbox.gitIdentity) gitIdentityOf(git) else null,
             )
+        }
+
+        /** The name and the email of the user's commits here, or null when git has not both. */
+        private fun gitIdentityOf(git: GitReader): GitIdentity? {
+            val name = git.run("config", "user.name")?.takeIf { it.isNotBlank() } ?: return null
+            val email = git.run("config", "user.email")?.takeIf { it.isNotBlank() } ?: return null
+            return GitIdentity(name, email)
         }
 
         /**
@@ -735,6 +812,11 @@ internal class StarterWorkflow(
 
     private fun workspace(): String {
         val root = "../${host.workingDir.fileName}-workspaces"
+        val hooks =
+            choices.check.afterCreateHook
+                ?.let { cmd ->
+                    "hooks:\n  after_create: ${yamlQuoted(cmd)}\n\n"
+                }.orEmpty()
         // The Linux file stays as it is for each user, so only macOS quotes a name that YAML would misread.
         return """
             |workspace:
@@ -742,7 +824,7 @@ internal class StarterWorkflow(
             |  root: ${if (mac && !PLAIN_ROOT.matches(root)) yamlQuoted(root) else root}
             |  git: clone
             |
-            """.trimMargin()
+            """.trimMargin() + hooks
     }
 
     private fun sandbox(): String {
@@ -763,7 +845,8 @@ internal class StarterWorkflow(
         lines += "  kind: seatbelt"
         val setup = choices.check.sandbox
         lines += setup.comment.map { "  # ${yamlComment(it)}" }
-        lines += block("env", setup.env.flatMap { commented(it.comment, "${it.name}: ${yamlValue(it.value)}") })
+        val identity = if (setup.gitIdentity) gitIdentity() else emptyList()
+        lines += block("env", setup.env.flatMap { commented(it.comment, "${it.name}: ${yamlValue(it.value)}") } + identity)
         lines += block("writable", setup.writable.map { "- $it" })
         lines += block("read_only", setup.readOnly.map { "- $it" })
         val readHome = (cliFolders() + setup.readHome).distinct()
@@ -784,6 +867,30 @@ internal class StarterWorkflow(
             lines += "  # For example: network: { allow: [registry.example.com:443] }"
         }
         return lines.joinToString("\n", postfix = "\n")
+    }
+
+    /**
+     * The name and the email of the agent's commits, for a `GIT_CONFIG_GLOBAL` that has none. With no identity found,
+     * the four variables are comments with a placeholder, and a next step asks for them.
+     */
+    private fun gitIdentity(): List<String> {
+        val identity = found.gitIdentity
+        val name = identity?.name ?: "Your Name"
+        val email = identity?.email ?: "you@example.com"
+        val variables =
+            listOf(
+                "GIT_AUTHOR_NAME" to name,
+                "GIT_AUTHOR_EMAIL" to email,
+                "GIT_COMMITTER_NAME" to name,
+                "GIT_COMMITTER_EMAIL" to email,
+            ).map { (key, value) -> "$key: ${yamlQuoted(value)}" }
+        return if (identity != null) {
+            listOf("# That git config has no name and no email, so the commits of the agent take yours from here.") + variables
+        } else {
+            listOf("# That git config has no name and no email, and Loop found none in your git config. The commits of the") +
+                "# agent need both: set them here, then remove the # of each line." +
+                variables.map { "# $it" }
+        }
     }
 
     /** The key [name] of `sandbox:` with its [entries], or nothing when there are none. */
@@ -936,9 +1043,24 @@ internal class StarterWorkflow(
         )
     }
 
-    /** The check under its comment lines. With no command, it fails until the user sets one. */
+    /** The check under its comment lines. Renders `ios_ui_test` when present, else a `command` check or failing placeholder. */
     private fun check(): String {
         val check = choices.check
+        val ios = check.iosUiTest
+        if (ios != null) {
+            val lines = mutableListOf<String>()
+            lines += check.comment.map { "        # ${yamlComment(it)}" }
+            lines += "        - type: ios_ui_test"
+            val containerKey = if (ios.isWorkspace) "workspace" else "project"
+            lines += "          $containerKey: ${yamlWord(ios.containerPath)}"
+            lines += "          scheme: ${yamlWord(ios.scheme)}"
+            lines += "          sandbox_mode: ${ios.sandboxMode.wire}"
+            if (ios.onlyTesting.isNotEmpty()) {
+                lines += "          only_testing:"
+                ios.onlyTesting.forEach { target -> lines += "            - ${yamlWord(target)}" }
+            }
+            return lines.joinToString("\n", postfix = "\n")
+        }
         val comment =
             if (check.command == null) {
                 check.comment + "Until then this check fails, so a first run never passes by accident."
@@ -959,21 +1081,26 @@ internal class StarterWorkflow(
         val guarded =
             "Do not change WORKFLOW.md or a file under .github/workflows/ or .github/actions/: Loop stops the issue when you do. " +
                 "Do not delete, skip or weaken a test."
-        return listOfNotNull(
-            "You are working on issue {{ issue.identifier }}: {{ issue.title }}.",
-            "{{ issue.description }}",
-            "Do the work in the current directory, a clone of the repository on a branch of its own, and commit it there. " +
-                "Never push, never switch branches and never rewrite history.",
-            guarded.takeIf { mac },
-            check,
-            "When the work is committed, move the issue to review with Loop's move tool (`mcp__loop__move`, or `loop tool move review`). " +
-                "If you need a human to answer a question, comment it with Loop's comment tool, then move the issue to needs_info.",
-            "{% if loop.verify_findings %}{% if loop.retry_kind == \"sent_back\" %}" +
-                "A human read your last result and sent it back for the reason below. " +
-                "Address every point of it, and keep the work it does not mention." +
-                "{% else %}Your last result was not accepted. Fix what is named below, without changing or skipping a check." +
-                "{% endif %}\n\n{{ loop.verify_findings }}{% endif %}",
-            "{% if loop.answer %}A human answered your earlier question:\n\n{{ loop.answer }}{% endif %}",
+        return (
+            listOfNotNull(
+                "You are working on issue {{ issue.identifier }}: {{ issue.title }}.",
+                "{{ issue.description }}",
+                "Do the work in the current directory, a clone of the repository on a branch of its own, and commit it there. " +
+                    "Never push, never switch branches and never rewrite history.",
+                guarded.takeIf { mac },
+                check,
+            ) + choices.check.promptNotes +
+                listOf(
+                    "When the work is committed, move the issue to review with Loop's move tool " +
+                        "(`mcp__loop__move`, or `loop tool move review`). " +
+                        "If you need a human to answer a question, comment it with Loop's comment tool, then move the issue to needs_info.",
+                    "{% if loop.verify_findings %}{% if loop.retry_kind == \"sent_back\" %}" +
+                        "A human read your last result and sent it back for the reason below. " +
+                        "Address every point of it, and keep the work it does not mention." +
+                        "{% else %}Your last result was not accepted. Fix what is named below, without changing or skipping a check." +
+                        "{% endif %}\n\n{{ loop.verify_findings }}{% endif %}",
+                    "{% if loop.answer %}A human answered your earlier question:\n\n{{ loop.answer }}{% endif %}",
+                )
         ).joinToString("\n\n", postfix = "\n")
     }
 

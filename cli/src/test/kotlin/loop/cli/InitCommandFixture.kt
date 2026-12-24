@@ -126,6 +126,8 @@ internal abstract class InitCommandFixture {
         terminal: Boolean = false,
         /** Whether the output is a terminal too, where a person reads the text before an answer. */
         outputTerminal: Boolean = terminal,
+        /** Installed iOS simulator runtimes for [XcodeProject] (such as `listOf("18.4")`), null to skip runtime version checks in tests. */
+        iosRuntimes: () -> List<String>? = { null },
     ): CliktCommandTestResult {
         val host = host(osName, env, security)
         val command =
@@ -135,6 +137,7 @@ internal abstract class InitCommandFixture {
                 doctor = doctor?.let { { it(host) } } ?: { FakeDoctor() },
                 gitTimeout = gitTimeout,
                 dropTypedAhead = { typedAheadDrops++ },
+                iosRuntimes = iosRuntimes,
             )
         return command.test(args.toList(), stdin = stdin, inputInteractive = terminal, outputInteractive = outputTerminal)
     }

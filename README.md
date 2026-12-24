@@ -704,13 +704,14 @@ For more:
 | `loop replay <attempt>` | Replay a recorded attempt with the current config (`--prompt` diffs the rendered prompt, `--verify` reruns checks). |
 | `loop operator mcp` | Serve a read only view of the project (status, waits, an issue's timeline, spend today) on stdio. The view is for Claude Code, Codex, Cursor or any MCP host, on the Mac that runs Loop. Refused inside an attempt. See [`docs/operator-mcp.md`](docs/operator-mcp.md). |
 
-Agent processes use `loop tool` (`move`, `comment`, `mcp`) internally, inside attempts. Run `loop <command> --help` for all options of any command.
+Agent processes use `loop tool` (`move`, `comment`, `mcp`, `run-ui-tests`) internally, inside attempts. Run `loop <command> --help` for all options of any command.
 
 ## Documentation
 
 ### Using Loop
 
 - [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md): setting up Seatbelt sandboxing, `loop sign-in`, `loop keychain`, network allow lists, and mid-run approvals.
+- [`docs/ios.md`](docs/ios.md): setting up iOS Xcode projects with `loop init`, the three UI test modes (`sandboxed`, `unconfined`, `none`), `run_ui_tests`, and pinned GitHub Swift packages.
 - [`docs/custom-language.md`](docs/custom-language.md): setting up a language or a build tool that Loop does not know.
 - [`docs/github-app.md`](docs/github-app.md): Loop posting as a GitHub App of your own, made with `loop github-app create`. GitHub then notifies you of its comments and pull requests.
 - [`docs/plugins/`](docs/plugins/README.md): index and configuration profiles for every tracker, runner, sandbox provider, resource provider, and exporter.

@@ -58,7 +58,7 @@ internal class AutoMergeQuestion(
             )
 
     private fun conditions(): List<String> {
-        val placeholder = if (check.command == null) ", a placeholder that fails until you set it," else ","
+        val placeholder = if (!check.hasCheck) ", a placeholder that fails until you set it," else ","
         return listOf(
             "your check passes$placeholder and so does the command of each acceptance criterion",
             "no test was deleted, skipped or weakened, as far as Loop can read your tests (${testsFound()})",

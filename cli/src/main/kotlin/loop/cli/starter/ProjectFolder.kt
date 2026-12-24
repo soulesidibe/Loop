@@ -17,9 +17,13 @@ import kotlin.io.path.readText
 internal class ProjectFolder(
     val path: Path,
     val host: Host,
+    /** Installed iOS simulator runtimes on this Mac, or null to skip the runtime check. */
+    val iosRuntimes: () -> List<XcodeFiles.IosVersion>?,
     /** The executable of a name on the `PATH`, or null. */
     val tool: (name: String) -> Path?,
 ) {
+    constructor(path: Path, host: Host, tool: (name: String) -> Path?) : this(path, host, { null }, tool)
+
     /** The names of the files and folders at the top. */
     val names: Set<String> = runCatching { path.listDirectoryEntries().map { it.name }.toSet() }.getOrDefault(emptySet())
 

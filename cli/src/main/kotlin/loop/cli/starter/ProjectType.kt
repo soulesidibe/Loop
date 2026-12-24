@@ -1,5 +1,25 @@
 package loop.cli.starter
 
+import loop.core.workflow.IosSandboxMode
+
+/** Structured `type: ios_ui_test` check written by `loop init` for an iOS Xcode project. */
+internal data class IosUiTestStarter(
+    val containerPath: String,
+    val isWorkspace: Boolean,
+    val scheme: String,
+    val sandboxMode: IosSandboxMode = IosSandboxMode.Sandboxed,
+    val onlyTesting: List<String> = emptyList(),
+)
+
+/** The three iOS UI test choices offered by `loop init` when a project has a UI test target. */
+internal enum class IosUiTestMode(
+    val word: String,
+) {
+    SANDBOXED("sandboxed"),
+    UNCONFINED("unconfined"),
+    NONE("none"),
+}
+
 /**
  * A type of project that `loop init` knows, such as Gradle or a Swift package. A new type is one file with an object of
  * this interface, one line in [PROJECT_TYPES] and one test file: no other code of `loop init` names a type.
@@ -40,7 +60,26 @@ internal class StarterCheck(
     val typeFiles: Boolean = protectedPaths.any { it !in ANY_PROJECT },
     /** The folders with an Xcode project that the check does not build, such as `ios/`, empty text for the top. */
     val unbuilt: List<String> = emptyList(),
+    /** Structured `type: ios_ui_test` check, null for a `command` check or placeholder. */
+    val iosUiTest: IosUiTestStarter? = null,
+    /** Ready Xcode analysis used by interactive `loop init` to ask for scheme and UI test mode. */
+    val iosPlan: XcodeProject.XcodePlan.Ready? = null,
+    /** Optional `hooks.after_create` command (such as `xcodegen generate`). */
+    val afterCreateHook: String? = null,
+    /** Extra prompt paragraphs added to `WORKFLOW.md` for this check (such as `run_ui_tests` guidance). */
+    val promptNotes: List<String> = emptyList(),
 ) {
+    /** True when this check runs a real command or `ios_ui_test` check (false for a failing placeholder). */
+    val hasCheck: Boolean get() = command != null || iosUiTest != null
+
+    /** Short description shown in `loop init` prompts and summaries. */
+    val displaySummary: String?
+        get() =
+            command ?: iosUiTest?.let { ui ->
+                val scope = if (ui.onlyTesting.isNotEmpty()) ", ${ui.onlyTesting.joinToString(", ")}" else ""
+                "ios_ui_test ${ui.scheme} (${ui.sandboxMode.wire}$scope)"
+            }
+
     /**
      * The check of a [command] the user typed in place of this one, for the project in [folder]. It keeps the
      * [protectedPaths] when it runs another tool: `make check` or a script often starts the tool of the type, and init
@@ -83,6 +122,10 @@ internal class StarterCheck(
                 noAutoMerge = noAutoMerge,
                 typeFiles = typeFiles,
                 unbuilt = folders,
+                iosUiTest = iosUiTest,
+                iosPlan = iosPlan,
+                afterCreateHook = afterCreateHook,
+                promptNotes = promptNotes,
             )
         }
 
@@ -103,6 +146,10 @@ internal class StarterCheck(
             noAutoMerge = noAutoMerge,
             typeFiles = typeFiles,
             unbuilt = unbuilt,
+            iosUiTest = iosUiTest,
+            iosPlan = iosPlan,
+            afterCreateHook = afterCreateHook,
+            promptNotes = promptNotes,
         )
 
     companion object {
@@ -158,6 +205,11 @@ internal class SandboxSetup(
      * open it. When this project is known to need the host, say it in [StarterCheck.nextSteps] too.
      */
     val closedHosts: List<String> = emptyList(),
+    /**
+     * Whether [env] gives git a config with no name and no email. The agent gets the same config, so init also writes
+     * the name and the email of the user in `sandbox.env`, for the commits of the agent.
+     */
+    val gitIdentity: Boolean = false,
 ) {
     /** This setup with [other] after it, for a type that builds on another one. */
     operator fun plus(other: SandboxSetup): SandboxSetup =
@@ -170,6 +222,7 @@ internal class SandboxSetup(
             readHomeNames = readHomeNames + other.readHomeNames,
             hosts = hosts + other.hosts,
             closedHosts = closedHosts + other.closedHosts,
+            gitIdentity = gitIdentity || other.gitIdentity,
         )
 
     companion object {
