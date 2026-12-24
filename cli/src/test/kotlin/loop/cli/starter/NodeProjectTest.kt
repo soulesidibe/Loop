@@ -398,4 +398,16 @@ internal class NodeProjectTest : InitCommandFixture() {
             assertEquals(check.protectedPaths, starterCheck("package.json" to test, lock to "").protectedPaths, lock)
         }
     }
+
+    @Test
+    fun `a React Native project protects its ios folder and tells the user`() {
+        val check =
+            starterCheck(
+                "package.json" to """{"name": "app", "scripts": {"test": "jest"}}""",
+                "ios/App.xcodeproj/project.pbxproj" to "",
+                "ios/App.xcworkspace/contents.xcworkspacedata" to "",
+            )
+        assertContains(check.protectedPaths, "ios/")
+        assertContains(check.nextSteps, "The check does not build ios/, so a change there waits for you.")
+    }
 }

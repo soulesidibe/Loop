@@ -60,6 +60,28 @@ internal class StarterCheck(
         )
     }
 
+    /** This check with additional [extraPaths] and [extraSteps], keeping all other fields and [runsTool]. */
+    fun withExtra(
+        extraPaths: List<String>,
+        extraSteps: List<String>,
+    ): StarterCheck =
+        if (extraPaths.isEmpty() && extraSteps.isEmpty()) {
+            this
+        } else {
+            StarterCheck(
+                command = command,
+                comment = comment,
+                sandbox = sandbox,
+                nextSteps = nextSteps + extraSteps,
+                runsTool = runsTool,
+                custom = custom,
+                guards = guards,
+                protectedPaths = (protectedPaths + extraPaths).distinctBy { it.lowercase() },
+                noAutoMerge = noAutoMerge,
+                typeFiles = typeFiles,
+            )
+        }
+
     /** This check with what init knows of its tool, which no type knows. Its [protectedPaths] and [noAutoMerge] stay. */
     fun withTool(
         guards: List<String>,
