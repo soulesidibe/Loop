@@ -6,11 +6,16 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import org.w3c.dom.Element
+import org.xml.sax.InputSource
+import org.xml.sax.helpers.DefaultHandler
 import java.io.ByteArrayOutputStream
+import java.io.StringReader
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
+import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
 import kotlin.io.path.isDirectory
@@ -94,20 +99,29 @@ internal class XcodeFiles(
         val iosUnitTestTargets: List<Target> get() = iosTargets.filter { it.kind == TargetKind.UNIT_TEST }
         val iosUiTestTargets: List<Target> get() = iosTargets.filter { it.kind == TargetKind.UI_TEST }
 
-        /** Highest iOS deployment target required across iOS targets, or null when none is declared. */
-        val requiredIosVersion: IosVersion? get() = iosTargets.mapNotNull { it.iosDeploymentTarget }.maxOrNull()
-
-        /** True when Xcode 16+ synchronized folders or folder references exist in the project. */
+        /** True when the project has an Xcode 16+ synchronized folder. A classic folder reference is none. */
         val hasSynchronizedFolders: Boolean get() = synchronizedGroups.isNotEmpty()
     }
 
-    /** Top-level `.xcworkspace` bundles at the root, sorted by name. */
-    val workspaces: List<Path> =
+    /** One shared `.xcscheme`: its name and the target it is for, null when its file does not say. */
+    private data class SharedScheme(
+        val name: String,
+        val target: String?,
+    )
+
+    /** The `.xcodeproj` bundles of each top-level `.xcworkspace` that a clone holds, by its path, sorted by name. */
+    private val projectsOfWorkspaces: Map<Path, List<Path>> =
         folder.names
             .filter { it.endsWith(XCWORKSPACE) }
             .sorted()
             .map { folder.path.resolve(it) }
-            .filter { it.isDirectory() }
+            .filter { it.isDirectory() && folder.inClone(it.resolve(WORKSPACE_DATA)) }
+            .associateWith { workspace ->
+                parseWorkspaceProjects(workspace)
+                    .map { folder.path.resolve(it).normalize() }
+                    .filter { it.startsWith(folder.path) && it != folder.path.resolve(PODS_PROJECT) && it.isDirectory() }
+                    .distinct()
+            }
 
     /** Top-level `.xcodeproj` bundles at the root, sorted by name. */
     val projects: List<Path> =
@@ -117,96 +131,94 @@ internal class XcodeFiles(
             .map { folder.path.resolve(it) }
             .filter { it.isDirectory() }
 
-    val hasXcodeGen: Boolean = "project.yml" in folder.names || "project.yaml" in folder.names
+    /** `xcodegen generate` reads `project.yml` only, not `project.yaml`. */
+    val hasXcodeGen: Boolean = "project.yml" in folder.names
     val hasTuist: Boolean = "Project.swift" in folder.names || "Workspace.swift" in folder.names || "Tuist" in folder.names
     val hasPodfile: Boolean = "Podfile" in folder.names
-    val podsInClone: Boolean = "Pods" in folder.names && folder.inClone(folder.path.resolve("Pods/Pods.xcodeproj"))
+    val podsInClone: Boolean = "Pods" in folder.names && folder.inClone(folder.path.resolve(PODS_PROJECT))
     val hasFastlane: Boolean = "fastlane" in folder.names || "Fastfile" in folder.names
 
-    /** True when the folder looks like an Xcode project (including XcodeGen or Tuist before generation). */
-    val isXcodeProject: Boolean = workspaces.isNotEmpty() || projects.isNotEmpty() || hasXcodeGen || hasTuist
+    /** True when the folder looks like an Xcode project, one that XcodeGen or Tuist has not made yet included. */
+    val isXcodeProject: Boolean = projects.isNotEmpty() || folder.names.any { it.endsWith(XCWORKSPACE) } || hasXcodeGen || hasTuist
 
     /**
-     * Primary `.xcworkspace` to build when CocoaPods is committed or a non-project workspace exists, else null.
-     * Prefers a workspace whose name matches a root `.xcodeproj`, otherwise the first workspace alphabetically.
+     * The top-level `.xcworkspace` to build, or null for none. It names an Xcode project of this folder: one that holds
+     * only packages builds no app. A workspace named as a project at the top comes first, then the first by name.
      */
     val primaryWorkspace: Path? by lazy {
         val projectBasenames = projects.map { it.name.removeSuffix(XCODEPROJ) }.toSet()
-        workspaces.firstOrNull { it.name.removeSuffix(XCWORKSPACE) in projectBasenames } ?: workspaces.firstOrNull()
+        val usable = projectsOfWorkspaces.filterValues { it.isNotEmpty() }.keys
+        usable.firstOrNull { it.name.removeSuffix(XCWORKSPACE) in projectBasenames } ?: usable.firstOrNull()
     }
 
-    /** `.xcodeproj` paths referenced by [primaryWorkspace] (excluding `Pods/Pods.xcodeproj`), else root [projects]. */
-    val workspaceProjects: List<Path> by lazy {
-        val ws = primaryWorkspace ?: return@lazy projects
-        val refs =
-            parseWorkspaceProjects(ws)
-                .filterNot { it.invariantSeparatorsPathString().equals("Pods/Pods.xcodeproj", ignoreCase = true) }
-                .map { folder.path.resolve(it).normalize() }
-                .filter { it.startsWith(folder.path) && it.isDirectory() }
-        if (refs.isNotEmpty()) refs else projects
-    }
+    /** The projects of [primaryWorkspace] without that of CocoaPods, or those at the top when there is no workspace. */
+    val workspaceProjects: List<Path> by lazy { primaryWorkspace?.let(projectsOfWorkspaces::getValue) ?: projects }
 
-    /** Primary `.xcodeproj` to inspect (first workspace-referenced project or first root project). */
+    /** The main `.xcodeproj`: the one named as the workspace, else the first with an iOS app, else the first. */
     val primaryProject: Path? by lazy {
         val wsName = primaryWorkspace?.name?.removeSuffix(XCWORKSPACE)
-        workspaceProjects.firstOrNull { wsName != null && it.name.removeSuffix(XCODEPROJ) == wsName }
+        workspaceProjects.firstOrNull { it.name.removeSuffix(XCODEPROJ) == wsName }
+            ?: workspaceProjects.firstOrNull { parsed[it]?.iosAppTargets?.isNotEmpty() == true }
             ?: workspaceProjects.firstOrNull()
     }
 
-    /** True when every `.xcodeproj` is missing or ignored by `.gitignore` (so a fresh clone does not hold it). */
+    /** The projects that `xcodebuild` opens: all those of [primaryWorkspace], or [primaryProject] alone. */
+    private val openedProjects: List<Path> by lazy {
+        if (primaryWorkspace != null) workspaceProjects else listOfNotNull(primaryProject)
+    }
+
+    /** True when there is no `.xcodeproj`, or `.gitignore` names one that `xcodebuild` opens, so that a clone lacks it. */
     val projectIgnored: Boolean by lazy {
-        val proj = primaryProject ?: return@lazy true
-        !folder.inClone(proj.resolve("project.pbxproj"))
+        openedProjects.isEmpty() || openedProjects.any { !folder.inClone(it.resolve("project.pbxproj")) }
     }
 
-    /** Shared `.xcscheme` names across [primaryWorkspace] and [workspaceProjects], sorted and deduplicated. */
-    val sharedSchemes: List<String> by lazy {
-        val bundles = listOfNotNull(primaryWorkspace) + workspaceProjects
-        bundles
+    private val schemes: List<SharedScheme> by lazy {
+        (listOfNotNull(primaryWorkspace) + openedProjects)
             .flatMap { bundle ->
-                val dir = bundle.resolve("xcshareddata/xcschemes")
-                if (!dir.isDirectory()) {
-                    emptyList()
-                } else {
-                    runCatching { dir.listDirectoryEntries("*.xcscheme") }
-                        .getOrDefault(emptyList())
-                        .filter { it.isRegularFile() }
-                        .map { it.name.removeSuffix(".xcscheme") }
-                }
-            }.distinct()
-            .sorted()
-    }
-
-    /** Candidate `Package.resolved` paths for this workspace or project that exist on disk. */
-    val packageResolvedFiles: List<Path> by lazy {
-        val candidates =
-            buildList {
-                primaryWorkspace?.let { add(it.resolve("xcshareddata/swiftpm/Package.resolved")) }
-                for (proj in workspaceProjects) {
-                    add(proj.resolve("project.xcworkspace/xcshareddata/swiftpm/Package.resolved"))
-                }
-                add(folder.path.resolve("Package.resolved"))
+                runCatching { bundle.resolve("xcshareddata/xcschemes").listDirectoryEntries("*.xcscheme") }.getOrDefault(emptyList())
             }
-        candidates.distinct().filter { it.isRegularFile() }
+            // The generator that makes an ignored project makes its schemes too.
+            .filter { it.isRegularFile() && (projectIgnored || folder.inClone(it)) }
+            .map { SharedScheme(it.name.removeSuffix(".xcscheme"), schemeTarget(it)) }
+            .distinct()
+            .sortedBy { it.name }
     }
 
-    /** True when at least one `Package.resolved` exists and is not ignored by `.gitignore`. */
-    val packageResolvedInClone: Boolean by lazy {
-        packageResolvedFiles.any { folder.inClone(it) }
+    /** Shared `.xcscheme` names of [primaryWorkspace] and the projects it opens, sorted, each once. */
+    val sharedSchemes: List<String> by lazy { schemes.map { it.name }.distinct() }
+
+    /**
+     * The scheme of the app or framework [target], or null when several shared ones are for it and none has its name.
+     * Xcode makes a scheme named as the target only when no shared scheme is for that target.
+     */
+    fun schemeOf(target: String): String? {
+        val shared = schemes.filter { it.target == target }.map { it.name }.distinct()
+        return if (shared.isEmpty() || target in shared) target else shared.singleOrNull()
     }
+
+    /**
+     * The `Package.resolved` that `xcodebuild` reads, when a clone holds it: that of the workspace it opens, or of the one
+     * inside the project. That of a `Package.swift` at the top, or of a project inside a workspace, does not count.
+     */
+    private val packageResolved: Path? by lazy {
+        val workspace = primaryWorkspace ?: primaryProject?.resolve("project.xcworkspace")
+        workspace
+            ?.resolve("xcshareddata/swiftpm/Package.resolved")
+            ?.takeIf { it.isRegularFile() && folder.inClone(it) }
+    }
+
+    /** The packages that `Package.resolved` pins, those that other packages need included, or null without a readable one. */
+    val pinnedPackages: List<RemotePackage>? by lazy { packageResolved?.let { parsePins(it.projectText()) } }
+
+    private val parsed: Map<Path, PbxProject?> by lazy { workspaceProjects.associateWith { parsePbxProject(it, plistToJson) } }
 
     /** Parsed `project.pbxproj` of [primaryProject], or null when absent or unreadable. */
-    val parsedProject: PbxProject? by lazy {
-        val proj = primaryProject ?: return@lazy null
-        parsePbxProject(proj, plistToJson)
-    }
+    val parsedProject: PbxProject? by lazy { primaryProject?.let { parsed[it] } }
 
-    /** All parsed projects referenced by the workspace (or the root project). */
-    val parsedProjects: List<PbxProject> by lazy {
-        workspaceProjects.mapNotNull { parsePbxProject(it, plistToJson) }
+    /** Every project that `xcodebuild` opens, or null when there is none or one cannot be read. */
+    val parsedProjects: List<PbxProject>? by lazy {
+        openedProjects.map { parsed[it] ?: return@lazy null }.takeIf { it.isNotEmpty() }
     }
-
-    private fun Path.invariantSeparatorsPathString(): String = toString().replace('\\', '/')
 
     companion object {
         const val XCODEPROJ = ".xcodeproj"
@@ -214,31 +226,84 @@ internal class XcodeFiles(
         private const val MAX_PLIST_BYTES = 16L * 1024 * 1024
         private const val PLUTIL_TIMEOUT_SECONDS = 5L
         private val PLUTIL = Path.of("/usr/bin/plutil")
-        private val WORKSPACE_REF = Regex("""location\s*=\s*"(?:group|container):([^"]+\.xcodeproj)"""")
+        private const val WORKSPACE_DATA = "contents.xcworkspacedata"
+        private const val PODS_PROJECT = "Pods/Pods.xcodeproj"
 
         private const val PRODUCT_APP = "com.apple.product-type.application"
-        private const val PRODUCT_ON_DEMAND_APP = "com.apple.product-type.application.on-demand-install-capable"
+        private const val PRODUCT_APP_CLIP = "com.apple.product-type.application.on-demand-install-capable"
         private const val PRODUCT_UNIT_TEST = "com.apple.product-type.bundle.unit-test"
         private const val PRODUCT_UI_TEST = "com.apple.product-type.bundle.ui-testing"
         private val PRODUCT_FRAMEWORK =
             setOf(
                 "com.apple.product-type.framework",
+                "com.apple.product-type.framework.static",
                 "com.apple.product-type.library.static",
                 "com.apple.product-type.library.dynamic",
             )
 
-        /** Reads `.xcodeproj` paths from `<workspace>/contents.xcworkspacedata`. */
+        /**
+         * The `.xcodeproj` paths that `<workspace>/contents.xcworkspacedata` names, relative to the folder of the
+         * workspace. A `group:` location is relative to the groups around it, a `container:` one to that folder.
+         */
         internal fun parseWorkspaceProjects(workspace: Path): List<Path> {
-            val dataFile = workspace.resolve("contents.xcworkspacedata")
-            if (!dataFile.isRegularFile()) return emptyList()
-            val text = dataFile.projectText()
-            if (text.isEmpty()) return emptyList()
-            return WORKSPACE_REF
-                .findAll(text)
-                .map { it.groupValues[1].trim() }
-                .filter { it.isNotEmpty() && !leavesProject(it) }
-                .map { Path.of(it) }
-                .toList()
+            val root = xmlRoot(workspace.resolve(WORKSPACE_DATA)) ?: return emptyList()
+            val found = mutableListOf<String>()
+
+            fun read(
+                parent: Element,
+                base: String,
+            ) {
+                for (child in parent.childElements()) {
+                    val location = child.getAttribute("location")
+                    val path = location.substringAfter(':', "").trim()
+                    val full =
+                        when (location.substringBefore(':')) {
+                            "group", "" -> listOf(base, path).filter { it.isNotEmpty() }.joinToString("/")
+                            "container" -> path
+                            else -> continue
+                        }
+                    if (child.tagName == "Group") read(child, full)
+                    if (child.tagName == "FileRef" && full.endsWith(XCODEPROJ)) found += full
+                }
+            }
+            read(root, "")
+            return found.filterNot(::leavesProject).map { Path.of(it).normalize() }
+        }
+
+        /** The target of a shared scheme: the first that it builds. That of an extension also builds the app, after it. */
+        private fun schemeTarget(scheme: Path): String? {
+            val references = xmlRoot(scheme)?.getElementsByTagName("BuildActionEntry")?.item(0) as? Element ?: return null
+            val reference = references.getElementsByTagName("BuildableReference").item(0) as? Element
+            return reference?.getAttribute("BlueprintName")?.takeIf { it.isNotEmpty() }
+        }
+
+        /** The root element of the XML [file], or null when it cannot be read. A document type is refused, so no entity is read. */
+        private fun xmlRoot(file: Path): Element? {
+            val text = file.projectText().ifEmpty { return null }
+            return runCatching {
+                val factory = DocumentBuilderFactory.newInstance()
+                factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                // The default handler prints each error to the terminal of the user.
+                val builder = factory.newDocumentBuilder().apply { setErrorHandler(DefaultHandler()) }
+                builder.parse(InputSource(StringReader(text))).documentElement
+            }.getOrNull()
+        }
+
+        private fun Element.childElements(): List<Element> = (0 until childNodes.length).mapNotNull { childNodes.item(it) as? Element }
+
+        /** The packages of a `Package.resolved` of version 1, 2 or 3, or null when [text] is none. */
+        internal fun parsePins(text: String): List<RemotePackage>? {
+            val root = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return null
+            val pins = (root["pins"] ?: (root["object"] as? JsonObject)?.get("pins")) as? JsonArray ?: return null
+            return pins
+                .mapNotNull { it as? JsonObject }
+                // A local package that is a git repository: nothing is fetched.
+                .filter { it.str("kind") != "localSourceControl" }
+                .mapNotNull { pin ->
+                    // A pin of a package registry has no location.
+                    val url = pin.str("location") ?: pin.str("repositoryURL") ?: pin.str("identity") ?: return@mapNotNull null
+                    RemotePackage(url, isPublicGitHub = pin.str("kind") != "registry" && isPublicGitHubUrl(url))
+                }
         }
 
         /** Parses `<project>.xcodeproj/project.pbxproj` using [readPlist]. */
@@ -324,14 +389,16 @@ internal class XcodeFiles(
 
         private fun classifyProductType(productType: String?): TargetKind =
             when {
-                productType == PRODUCT_APP || productType == PRODUCT_ON_DEMAND_APP -> TargetKind.APP
+                productType == PRODUCT_APP -> TargetKind.APP
                 productType == PRODUCT_UNIT_TEST -> TargetKind.UNIT_TEST
                 productType == PRODUCT_UI_TEST -> TargetKind.UI_TEST
                 productType in PRODUCT_FRAMEWORK -> TargetKind.FRAMEWORK
                 productType != null &&
                     (
                         productType.startsWith("com.apple.product-type.app-extension") ||
-                            productType == "com.apple.product-type.extensionkit-extension"
+                            productType == "com.apple.product-type.extensionkit-extension" ||
+                            // It ships inside an app, so it is no second app to choose from.
+                            productType == PRODUCT_APP_CLIP
                     ) ->
                     TargetKind.EXTENSION
                 else -> TargetKind.OTHER
@@ -470,13 +537,15 @@ internal object OpenStepPlist {
             parser.skipTrivia()
             val root = parser.parseValue() as? JsonObject ?: return null
             parser.skipTrivia()
-            root
+            root.takeIf { parser.atEnd }
         }.getOrNull()
 
     private class Parser(
         private val input: String,
     ) {
         private var pos = 0
+
+        val atEnd: Boolean get() = pos >= input.length
 
         fun skipTrivia() {
             while (pos < input.length) {

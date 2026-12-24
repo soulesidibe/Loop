@@ -16,8 +16,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Tests for [XcodeFiles] and [XcodeProject.analyze] covering every row of the Xcode project decision table,
- * synchronized folder references vs classic groups, `plutil` parity on macOS, and protected paths.
+ * Tests for [XcodeFiles] and [XcodeProject.analyze]: the plan of each kind of Xcode project, synchronized folders vs classic groups, `plutil` parity on macOS, and protected paths.
  *
  * No test invokes `xcodebuild`.
  */
@@ -195,7 +194,7 @@ internal class XcodeFilesTest {
     private val uiTestTarget = TargetSpec("AppUITests", "com.apple.product-type.bundle.ui-testing")
 
     @Test
-    fun `row 1 - single iOS app with unit tests and UI tests is ready with scheme and both test flags`() {
+    fun `single iOS app with unit tests and UI tests is ready with scheme and both test flags`() {
         val f =
             folder(
                 "single-app",
@@ -216,7 +215,7 @@ internal class XcodeFilesTest {
     }
 
     @Test
-    fun `row 2 - multiple iOS apps pick project-name match for defaultScheme, or null when none matches`() {
+    fun `multiple iOS apps pick project-name match for defaultScheme, or null when none matches`() {
         val twoMatching =
             folder(
                 "two-apps-match",
@@ -251,7 +250,7 @@ internal class XcodeFilesTest {
     }
 
     @Test
-    fun `row 3 - UI-tests-only and no-tests projects are distinguished accurately`() {
+    fun `UI-tests-only and no-tests projects are distinguished accurately`() {
         val uiOnly =
             folder(
                 "ui-only",
@@ -274,7 +273,7 @@ internal class XcodeFilesTest {
     }
 
     @Test
-    fun `row 4 - installed iOS runtimes older than deployment target produce NO_MATCHING_RUNTIME placeholder`() {
+    fun `installed iOS runtimes older than deployment target produce NO_MATCHING_RUNTIME placeholder`() {
         val f =
             folder(
                 "needs-ios-27",
@@ -298,7 +297,7 @@ internal class XcodeFilesTest {
     }
 
     @Test
-    fun `row 5 - XcodeGen with git-ignored xcodeproj sets usesXcodeGen`() {
+    fun `XcodeGen with git-ignored xcodeproj sets usesXcodeGen`() {
         val withGenerated =
             folder(
                 "xcodegen-generated",
@@ -316,13 +315,16 @@ internal class XcodeFilesTest {
                 ".gitignore" to "*.xcodeproj\n",
                 "project.yml" to "name: App\n",
             )
-        val plan2 = assertIs<XcodeProject.XcodePlan.Ready>(XcodeProject.analyze(XcodeFiles(withoutGenerated)))
-        assertTrue(plan2.usesXcodeGen)
-        assertTrue(plan2.buildOnly)
+        val plan2 = assertIs<XcodeProject.XcodePlan.Placeholder>(XcodeProject.analyze(XcodeFiles(withoutGenerated)))
+        assertEquals(XcodeProject.PlaceholderReason.PROJECT_NOT_GENERATED, plan2.reason)
+
+        // xcodegen generate finds project.yml only.
+        val otherName = folder("xcodegen-yaml", "project.yaml" to "name: App\n")
+        assertEquals(XcodeProject.PlaceholderReason.UNREADABLE_PROJECT, reasonOf(otherName))
     }
 
     @Test
-    fun `row 6 - Tuist with git-ignored xcodeproj produces TUIST placeholder`() {
+    fun `Tuist with git-ignored xcodeproj produces TUIST placeholder`() {
         val f =
             folder(
                 "tuist-app",
@@ -336,7 +338,7 @@ internal class XcodeFilesTest {
     }
 
     @Test
-    fun `rows 7 and 8 - Podfile with committed Pods uses workspace, ignored Pods gives PODS_NOT_COMMITTED`() {
+    fun `Podfile with committed Pods uses workspace, ignored Pods gives PODS_NOT_COMMITTED`() {
         val wsData =
             """
             |<?xml version="1.0" encoding="UTF-8"?>
@@ -372,7 +374,7 @@ internal class XcodeFilesTest {
     }
 
     @Test
-    fun `rows 9 and 10 - remote GitHub packages need committed Package resolved and non-GitHub or SSH are refused`() {
+    fun `remote GitHub packages need committed Package resolved and non-GitHub or SSH are refused`() {
         val missingResolved =
             folder(
                 "missing-resolved",
@@ -426,7 +428,7 @@ internal class XcodeFilesTest {
     }
 
     @Test
-    fun `row 11 - macOS, tvOS, and watchOS-only projects produce NON_IOS_PLATFORM placeholder`() {
+    fun `macOS, tvOS, and watchOS-only projects produce NON_IOS_PLATFORM placeholder`() {
         for (sdk in listOf("macosx", "appletvos", "watchos")) {
             val f =
                 folder(
@@ -445,7 +447,7 @@ internal class XcodeFilesTest {
     }
 
     @Test
-    fun `row 12 - fastlane beside an iOS project still produces a ready plan`() {
+    fun `fastlane beside an iOS project still produces a ready plan`() {
         val f =
             folder(
                 "with-fastlane",
@@ -493,6 +495,198 @@ internal class XcodeFilesTest {
         assertFalse(classicParsed.hasSynchronizedFolders)
     }
 
+    private fun ready(folder: ProjectFolder) = assertIs<XcodeProject.XcodePlan.Ready>(XcodeProject.analyze(XcodeFiles(folder)))
+
+    private fun reasonOf(
+        folder: ProjectFolder,
+        runtimes: List<XcodeFiles.IosVersion>? = null,
+    ) = assertIs<XcodeProject.XcodePlan.Placeholder>(XcodeProject.analyze(XcodeFiles(folder), runtimes)).reason
+
+    /** A shared scheme that builds [targets], in this order. */
+    private fun scheme(vararg targets: String): String =
+        targets.joinToString("", "<Scheme><BuildAction><BuildActionEntries>", "</BuildActionEntries></BuildAction></Scheme>") {
+            """<BuildActionEntry><BuildableReference BlueprintName = "$it"/></BuildActionEntry>"""
+        }
+
+    private fun workspace(content: String) = """<?xml version="1.0" encoding="UTF-8"?><Workspace version = "1.0">$content</Workspace>"""
+
+    @Test
+    fun `defaultScheme is the shared scheme of the app, since Xcode then makes none named as the target`() {
+        val project = "App.xcodeproj/project.pbxproj" to pbxproj(listOf(appTarget, unitTestTarget))
+        val schemes = "App.xcodeproj/xcshareddata/xcschemes"
+
+        assertEquals("App-Dev", ready(folder("renamed", project, "$schemes/App-Dev.xcscheme" to scheme("App"))).defaultScheme)
+        // The scheme of an extension builds the app too, and is not the scheme of the app.
+        assertEquals("App", ready(folder("widget", project, "$schemes/Widget.xcscheme" to scheme("Widget", "App"))).defaultScheme)
+        val two = arrayOf(project, "$schemes/App-Dev.xcscheme" to scheme("App"), "$schemes/App-Prod.xcscheme" to scheme("App"))
+        assertNull(ready(folder("two-schemes", *two)).defaultScheme)
+        assertEquals("App", ready(folder("three-schemes", *two, "$schemes/App.xcscheme" to scheme("App"))).defaultScheme)
+        assertEquals(
+            "App",
+            ready(
+                folder(
+                    "ignored-scheme",
+                    project,
+                    "$schemes/Mine.xcscheme" to scheme("App"),
+                    ".gitignore" to "Mine.xcscheme\n",
+                ),
+            ).defaultScheme,
+        )
+    }
+
+    @Test
+    fun `an App Clip is no second app, and a framework project takes the scheme of the framework`() {
+        val clip = TargetSpec("Clip", "com.apple.product-type.application.on-demand-install-capable")
+        val withClip = ready(folder("clip", "Shop.xcodeproj/project.pbxproj" to pbxproj(listOf(clip, appTarget))))
+        assertEquals(listOf("App"), withClip.appTargets)
+        assertEquals("App", withClip.defaultScheme)
+
+        val kit = TargetSpec("Kit", "com.apple.product-type.framework")
+        assertEquals("Kit", ready(folder("kit", "Lib.xcodeproj/project.pbxproj" to pbxproj(listOf(unitTestTarget, kit)))).defaultScheme)
+    }
+
+    @Test
+    fun `a workspace gives the targets of all its projects, in nested groups too`() {
+        val suite =
+            ready(
+                folder(
+                    "nested",
+                    "Suite.xcworkspace/contents.xcworkspacedata" to
+                        workspace(
+                            """<FileRef location = "group:Core/Core.xcodeproj"/>
+                            <Group location = "group:Apps" name = "Apps"><FileRef location = "group:R&amp;D.xcodeproj"/></Group>
+                            <FileRef location = "container:../Outside.xcodeproj"/>""",
+                        ),
+                    "Core/Core.xcodeproj/project.pbxproj" to
+                        pbxproj(listOf(TargetSpec("Core", "com.apple.product-type.framework"), unitTestTarget), iosTarget = "18.0"),
+                    "Apps/R&D.xcodeproj/project.pbxproj" to pbxproj(listOf(appTarget)),
+                ),
+            )
+        assertEquals("Suite.xcworkspace", suite.containerPath)
+        assertEquals(listOf("App"), suite.appTargets)
+        assertEquals("App", suite.defaultScheme)
+        assertTrue(suite.hasUnitTests)
+        assertEquals(XcodeFiles.IosVersion(18, 0), suite.requiredIosVersion)
+    }
+
+    @Test
+    fun `an unreadable project of the workspace gives a placeholder`() {
+        val f =
+            folder(
+                "half-read",
+                "App.xcworkspace/contents.xcworkspacedata" to
+                    workspace("""<FileRef location = "group:App.xcodeproj"/><FileRef location = "group:Kit.xcodeproj"/>"""),
+                "App.xcodeproj/project.pbxproj" to pbxproj(listOf(appTarget)),
+                "Kit.xcodeproj/project.pbxproj" to "<<<<<<< HEAD\n",
+            )
+        assertEquals(XcodeProject.PlaceholderReason.UNREADABLE_PROJECT, reasonOf(f))
+    }
+
+    @Test
+    fun `a workspace that git ignores or that names no project is not built`() {
+        val project = "App.xcodeproj/project.pbxproj" to pbxproj(listOf(appTarget))
+        val data = "App.xcworkspace/contents.xcworkspacedata"
+        val named = data to workspace("""<FileRef location = "group:App.xcodeproj"/>""")
+
+        assertEquals("App.xcodeproj", ready(folder("ignored-ws", project, named, ".gitignore" to "*.xcworkspace\n")).containerPath)
+        assertEquals(
+            "App.xcodeproj",
+            ready(folder("packages-ws", project, data to workspace("""<FileRef location = "group:Kit"/>"""))).containerPath,
+        )
+        // The project alone does not link with the pods.
+        val pods =
+            folder(
+                "pods-ws",
+                project,
+                named,
+                ".gitignore" to "*.xcworkspace\n",
+                "Podfile" to "",
+                "Pods/Pods.xcodeproj/project.pbxproj" to "",
+            )
+        assertEquals(XcodeProject.PlaceholderReason.PODS_NOT_COMMITTED, reasonOf(pods))
+    }
+
+    @Test
+    fun `of several projects without a workspace, the one with an iOS app is built`() {
+        val f =
+            folder(
+                "two-projects",
+                "Admin.xcodeproj/project.pbxproj" to
+                    pbxproj(listOf(TargetSpec("Admin", "com.apple.product-type.application")), sdkRoot = "macosx", iosTarget = null),
+                "Phone.xcodeproj/project.pbxproj" to pbxproj(listOf(appTarget)),
+            )
+        assertEquals("Phone.xcodeproj", ready(f).containerPath)
+    }
+
+    @Test
+    fun `a project that git ignores needs XcodeGen to be in a clone`() {
+        val f = folder("ignored-project", ".gitignore" to "*.xcodeproj\n", "App.xcodeproj/project.pbxproj" to pbxproj(listOf(appTarget)))
+        assertEquals(XcodeProject.PlaceholderReason.PROJECT_NOT_IN_GIT, reasonOf(f))
+    }
+
+    @Test
+    fun `an empty list of runtimes gives a placeholder for a project without a deployment target too`() {
+        val f = folder("no-target", "App.xcodeproj/project.pbxproj" to pbxproj(listOf(appTarget), iosTarget = null))
+        assertEquals(XcodeProject.PlaceholderReason.NO_MATCHING_RUNTIME, reasonOf(f, emptyList()))
+        assertIs<XcodeProject.XcodePlan.Ready>(XcodeProject.analyze(XcodeFiles(f), listOf(XcodeFiles.IosVersion(17))))
+    }
+
+    @Test
+    fun `only the Package resolved that xcodebuild reads counts`() {
+        val project =
+            "App.xcodeproj/project.pbxproj" to pbxproj(listOf(appTarget), packages = listOf("https://github.com/apple/swift-log.git"))
+        val pins = """{"pins":[],"version":2}"""
+        assertEquals(
+            XcodeProject.PlaceholderReason.MISSING_PACKAGE_RESOLVED,
+            reasonOf(folder("resolved-of-package", project, "Package.resolved" to pins)),
+        )
+        val inWorkspace =
+            folder(
+                "resolved-of-project",
+                project,
+                "App.xcworkspace/contents.xcworkspacedata" to workspace("""<FileRef location = "group:App.xcodeproj"/>"""),
+                "App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" to pins,
+            )
+        assertEquals(XcodeProject.PlaceholderReason.MISSING_PACKAGE_RESOLVED, reasonOf(inWorkspace))
+    }
+
+    @Test
+    fun `the pins of Package resolved hold the packages that other packages need`() {
+        fun pinned(
+            name: String,
+            pins: String,
+        ) = folder(
+            name,
+            "App.xcodeproj/project.pbxproj" to pbxproj(listOf(appTarget), packages = listOf("https://github.com/acme/kit")),
+            "App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" to pins,
+        )
+        val kit = """{"kind":"remoteSourceControl","location":"https://github.com/acme/kit"}"""
+
+        val all =
+            ready(pinned("v2", """{"pins":[$kit,{"kind":"remoteSourceControl","location":"https://github.com/acme/dep"}],"version":2}"""))
+        assertEquals(listOf("https://github.com/acme/kit", "https://github.com/acme/dep"), all.gitHubPackages)
+
+        val refused = XcodeProject.PlaceholderReason.UNSUPPORTED_REMOTE_PACKAGE
+        assertEquals(
+            refused,
+            reasonOf(pinned("v1", """{"object":{"pins":[{"repositoryURL":"https://gitlab.com/acme/dep"}]},"version":1}""")),
+        )
+        assertEquals(
+            refused,
+            reasonOf(pinned("registry", """{"pins":[{"identity":"acme.dep","kind":"registry","location":""}],"version":3}""")),
+        )
+        assertEquals(XcodeProject.PlaceholderReason.MISSING_PACKAGE_RESOLVED, reasonOf(pinned("broken", "<<<<<<< HEAD")))
+    }
+
+    @Test
+    fun `the message on a refused package holds no token of its address`() {
+        val url = "https://user:s3cret@example.com/acme/kit?token=s3cret"
+        val f = folder("token", "App.xcodeproj/project.pbxproj" to pbxproj(listOf(appTarget), packages = listOf(url)))
+        val plan = assertIs<XcodeProject.XcodePlan.Placeholder>(XcodeProject.analyze(XcodeFiles(f)))
+        assertTrue("https://example.com/acme/kit" in plan.message, plan.message)
+        assertFalse("s3cret" in plan.message, plan.message)
+    }
+
     @Test
     fun `OpenStepPlist and macOS plutil parse the same project identically`() {
         val content =
@@ -524,6 +718,7 @@ internal class XcodeFilesTest {
                 "Config/Release.xcconfig",
                 "App/App.entitlements",
                 "App/Info.plist",
+                "Widget-Info.plist",
                 "App/PrivacyInfo.xcprivacy",
                 "Package.swift",
                 "Package.resolved",
@@ -531,6 +726,8 @@ internal class XcodeFilesTest {
                 "Project.swift",
                 "Podfile",
                 "Podfile.lock",
+                "Pods/Target Support Files/Pods-App/Pods-App-frameworks.sh",
+                "Tuist/Package.swift",
                 "Cartfile",
                 "Cartfile.resolved",
                 "fastlane/Fastfile",
