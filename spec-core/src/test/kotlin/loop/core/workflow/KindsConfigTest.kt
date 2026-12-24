@@ -162,7 +162,7 @@ class KindsConfigTest {
         assertEquals("kinds.code.verify.checks[0].type is required", check("{ run: ./x.sh }"))
         assertEquals(
             "kinds.code.verify.checks[0].type \"http\" is not supported, " +
-                "use command, file_exists, file_matches, diff_policy, changed_line_coverage or acceptance_commands",
+                "use command, file_exists, file_matches, diff_policy, changed_line_coverage, acceptance_commands or ios_ui_test",
             check("{ type: http, run: ./x.sh }"),
         )
         assertEquals("kinds.code.verify.checks[0].run is required", check("{ type: command }"))
@@ -238,7 +238,7 @@ class KindsConfigTest {
         assertEquals("kinds.code.verify.holdout[0].run is required", holdout("[{ type: command }]"))
         assertEquals(
             "kinds.code.verify.holdout[0].type \"shell\" is not supported, " +
-                "use command, file_exists, file_matches, diff_policy, changed_line_coverage or acceptance_commands",
+                "use command, file_exists, file_matches, diff_policy, changed_line_coverage, acceptance_commands or ios_ui_test",
             holdout("[{ type: shell, run: ./x.sh }]"),
         )
     }
@@ -423,7 +423,7 @@ class KindsConfigTest {
             check("{ $type, reports: [r.xml], min_percent: most }"),
         )
         assertEquals("$name.base must not be blank", check("{ $type, reports: [r.xml], min_percent: 80, base: \" \" }"))
-        assertTrue(check("{ type: coverage }").endsWith("diff_policy, changed_line_coverage or acceptance_commands"))
+        assertTrue(check("{ type: coverage }").endsWith("diff_policy, changed_line_coverage, acceptance_commands or ios_ui_test"))
     }
 
     @Test

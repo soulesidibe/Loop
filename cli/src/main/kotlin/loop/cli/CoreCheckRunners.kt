@@ -5,6 +5,7 @@ import loop.core.verify.CloneRoots
 import loop.core.verify.CloneScope
 import loop.core.verify.CoreCheckRunner
 import loop.core.verify.GitSandboxes
+import loop.core.verify.IosUiTestRunner
 import loop.core.workflow.WorkflowFile
 
 /**
@@ -20,4 +21,11 @@ internal fun coreCheckRunnerOf(
     workflow: WorkflowFile,
     sandbox: Result<CheckSandbox>? = null,
     gitSandboxes: GitSandboxes = GitSandboxes.NONE,
-): CoreCheckRunner = CoreCheckRunner(clones = CloneRoots.of(CloneScope.of(workflow)), sandbox = sandbox, gitSandboxes = gitSandboxes)
+    iosUiTestRunner: IosUiTestRunner? = null,
+): CoreCheckRunner =
+    CoreCheckRunner(
+        clones = CloneRoots.of(CloneScope.of(workflow)),
+        sandbox = sandbox,
+        gitSandboxes = gitSandboxes,
+        iosUiTestRunner = iosUiTestRunner,
+    )

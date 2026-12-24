@@ -40,6 +40,7 @@ class LoopMcpServerTest {
         resources: ResourceHandler? = null,
         ask: AskHandler? = null,
         followup: FollowupHandler? = null,
+        uiTests: UiTestHandler? = null,
     ) {
         private val input = Pipe.open()
         private val output = Pipe.open()
@@ -64,6 +65,7 @@ class LoopMcpServerTest {
                             resources,
                             ask,
                             followup,
+                            uiTests = uiTests,
                         )
                     }
                 } finally {
@@ -116,9 +118,10 @@ class LoopMcpServerTest {
         resources: ResourceHandler? = null,
         ask: AskHandler? = null,
         followup: FollowupHandler? = null,
+        uiTests: UiTestHandler? = null,
         block: suspend Client.() -> Unit,
     ) {
-        val client = Client(handler, move, comment, trimmer, resources, ask, followup)
+        val client = Client(handler, move, comment, trimmer, resources, ask, followup, uiTests)
         try {
             runBlocking { client.block() }
         } finally {
@@ -673,6 +676,50 @@ class LoopMcpServerTest {
                 assertEquals(true, refusal.getValue("isError").jsonPrimitive.boolean, "$refusal")
                 assertTrue(refusal.text().endsWith("Nothing queued."), refusal.text())
             }
+        }
+    }
+
+    @Test
+    fun `with a ui test handler the server lists run_ui_tests and passes only_testing filters`() {
+        val received = mutableListOf<List<String>>()
+        withClient(
+            uiTests =
+                UiTestHandler { onlyTesting ->
+                    received += onlyTesting
+                    ToolReply("passed")
+                },
+        ) {
+            initialize()
+            val tools =
+                request("tools/list", "{}")
+                    .getValue("result")
+                    .jsonObject
+                    .getValue("tools")
+                    .jsonArray
+            val names =
+                tools.map {
+                    it.jsonObject
+                        .getValue("name")
+                        .jsonPrimitive.content
+                }
+            assertContains(names, "run_ui_tests")
+
+            val emptyCall = request("tools/call", """{"name":"run_ui_tests","arguments":{}}""").getValue("result").jsonObject
+            val filteredCall =
+                request(
+                    "tools/call",
+                    """{"name":"run_ui_tests","arguments":{"only_testing":["AppUITests/HomeTests/testTap"]}}""",
+                ).getValue("result").jsonObject
+            val badCall =
+                request("tools/call", """{"name":"run_ui_tests","arguments":{"only_testing":[123]}}""")
+                    .getValue("result")
+                    .jsonObject
+
+            assertEquals("passed", emptyCall.text())
+            assertEquals("passed", filteredCall.text())
+            assertEquals(listOf(emptyList(), listOf("AppUITests/HomeTests/testTap")), received)
+            assertEquals(true, badCall.getValue("isError").jsonPrimitive.boolean)
+            assertTrue(badCall.text().endsWith("Nothing ran."), badCall.text())
         }
     }
 

@@ -15,6 +15,7 @@ import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
 import loop.core.workflow.CiNoRun
 import loop.core.workflow.DenyGuard
+import loop.core.workflow.IosSandboxMode
 
 /**
  * One hard condition of an auto merge (m2-28, story 100), by its [wire] name: each one is a veto, and any one failing
@@ -180,12 +181,14 @@ object AutoMerge {
         }
 
     /**
-     * Whether any check in [checks] uses an unconfined iOS simulator, such as a `command` check declaring
-     * `resource: ios-simulator`: agent code then runs outside the sandbox, so auto merge never merges.
+     * Whether any check in [checks] uses an unconfined iOS simulator: either a `command` check declaring
+     * `resource: ios-simulator` or an `ios_ui_test` check with `sandbox_mode: unconfined`. Agent code then runs
+     * outside the sandbox, so auto merge never merges.
      */
     fun hasUnconfinedSimulator(checks: List<CheckConfig>): Boolean =
         checks.any { check ->
-            check is CheckConfig.Command && check.resource?.trim()?.equals(IOS_SIMULATOR_RESOURCE, ignoreCase = true) == true
+            (check is CheckConfig.Command && check.resource?.trim()?.equals(IOS_SIMULATOR_RESOURCE, ignoreCase = true) == true) ||
+                (check is CheckConfig.IosUiTest && check.sandboxMode == IosSandboxMode.Unconfined)
         }
 
     /** The [AutoMergeCondition.UNCONFINED_SIMULATOR] failure when [checks] holds an unconfined simulator, else null. */

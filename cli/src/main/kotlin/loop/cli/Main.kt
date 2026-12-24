@@ -57,7 +57,7 @@ class ToolCommand(
     host: Host,
 ) : CliktCommand(name = "tool") {
     init {
-        subcommands(ToolMoveCommand(host), ToolCommentCommand(host), ToolMcpCommand(host))
+        subcommands(ToolMoveCommand(host), ToolCommentCommand(host), ToolMcpCommand(host), ToolRunUiTestsCommand(host))
     }
 
     override fun help(context: Context): String = "Commands for the agent process of an attempt"
@@ -174,7 +174,7 @@ internal val SUBCOMMAND_NAMES =
         "init",
     )
 
-internal val TOOL_SUBCOMMANDS = setOf("move", "comment", "mcp")
+internal val TOOL_SUBCOMMANDS = setOf("move", "comment", "mcp", "run-ui-tests")
 
 internal val OPERATOR_SUBCOMMANDS = setOf("mcp")
 

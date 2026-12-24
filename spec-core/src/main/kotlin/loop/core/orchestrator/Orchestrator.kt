@@ -2900,6 +2900,12 @@ class Orchestrator(
                         // m5-44: what the guard reads of the issue and of the agent's work.
                         issue = IssueFacts.of(issue.title, issue.description),
                         changedFiles = ::changedFiles,
+                        iosUiTestCheck =
+                            kind
+                                ?.config
+                                ?.checks
+                                ?.filterIsInstance<CheckConfig.IosUiTest>()
+                                ?.firstOrNull(),
                     )
                 brokerEnv = broker?.grant(grant).orEmpty()
                 // Loop-160: an agent that prints its env puts no live token in the attempt's records.

@@ -40,6 +40,7 @@ import loop.core.audit.NetworkAudit
 import loop.core.broker.AttemptTokens
 import loop.core.broker.BrokerResources
 import loop.core.broker.BrokerSocket
+import loop.core.broker.BrokerUiTests
 import loop.core.broker.NetworkProxyBroker
 import loop.core.broker.SocketBroker
 import loop.core.broker.ToolBroker
@@ -409,7 +410,13 @@ class RunCommand(
         // the holdout profile, the only one that reads the holdout folder.
         val checksOf = { wf: WorkflowFile ->
             val allowed = agentEnvAllowedNames(wf)
-            val runner = coreCheckRunnerOf(wf, checkSandboxFor(wf, host), GitSandboxes { gitSandboxes.of(wf) })
+            val runner =
+                coreCheckRunnerOf(
+                    wf,
+                    checkSandboxFor(wf, host),
+                    GitSandboxes { gitSandboxes.of(wf) },
+                    iosUiTestRunner = iosUiTestRunnerOf(host),
+                )
             CheckRunner.byProcess {
                 check,
                 cwd,
@@ -533,8 +540,17 @@ class RunCommand(
                 // m5-44: the guard reads the counts of the attempt's denials.
                 denials = { project -> store.eventsOfKinds(project, AttemptDenials.KINDS).map { stored -> stored.map { it.event } } },
             )
+        val uiTests = BrokerUiTests(envForAttempt = { agentEnvironment(host.rawEnv, allowedAt.get()) })
         val toolBroker =
-            ToolBroker({ token -> tokens.of(token) }, brokerSink, redactor, clock, resources = brokerResources, approvals = approvals)
+            ToolBroker(
+                { token -> tokens.of(token) },
+                brokerSink,
+                redactor,
+                clock,
+                resources = brokerResources,
+                approvals = approvals,
+                uiTests = uiTests,
+            )
         val brokerSocket =
             BrokerSocket
                 .open(brokerBase(host.rawEnv), toolBroker::answer) { reason ->

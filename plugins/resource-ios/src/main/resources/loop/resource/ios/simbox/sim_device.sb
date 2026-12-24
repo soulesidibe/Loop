@@ -1,0 +1,47 @@
+(version 1)
+(allow default)
+(deny file-read* (literal "/private/etc/shells"))
+(deny file-read* (subpath (param "HOME")))
+(allow file-read-metadata (subpath (param "HOME")))
+; Deny the contents of Loop's own entries in the shared temp folders, as Loop's other profiles do, but this run's staging
+(deny file-read*
+  (regex #"^/private/tmp/loop")
+  (regex #"^/private/var/folders/[^/]+/[^/]+/T/loop"))
+(allow file-read-metadata (regex #"^/private/tmp/loop"))
+(allow file-read*
+  (subpath (param "DEVICE"))
+  (subpath (param "LOGS"))
+  (subpath (param "STAGE")))
+(deny file-write*)
+(allow file-write*
+  (subpath (param "DEVICE"))
+  (subpath (param "LOGS"))
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (regex #"^/dev/tty")
+  (literal "/dev/ptmx")
+  (literal "/dev/dtracehelper")
+  (regex #"^/private/var/tmp/com\.apple\.launchd\.")
+  (subpath (string-append "/private/var/tmp/com.apple.CoreSimulator.SimDevice." (param "UDID")))
+  (regex #"^/private/var/folders/"))
+(deny file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/loop"))
+; Signal only processes of this simulator, never the host's
+(deny signal)
+(allow signal (target same-sandbox))
+(deny network*)
+(allow network-bind network-inbound (local unix-socket))
+(allow network-outbound
+  (subpath (param "DEVICE"))
+  (literal "/private/var/run/syslog")
+  (regex #"^/private/var/tmp/com\.apple\.launchd\.")
+  (subpath (string-append "/private/var/tmp/com.apple.CoreSimulator.SimDevice." (param "UDID"))))
+;__LOOP_LOCALHOST_RULE__
+(deny mach-lookup
+  (global-name "com.apple.CoreSimulator.CoreSimulatorService")
+  (global-name "com.apple.CoreSimulator.SimLaunchHost-arm64")
+  (global-name "com.apple.CoreSimulator.SimLaunchHost-x86_64")
+  (global-name "com.apple.pasteboard.1")
+  (global-name "com.apple.pbs.fetch_services"))
+(deny appleevent-send)
+(deny lsopen)
+(deny job-creation)

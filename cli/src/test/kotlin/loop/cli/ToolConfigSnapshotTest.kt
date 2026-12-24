@@ -128,5 +128,40 @@ class ToolConfigSnapshotTest {
             JsonObject(mapOf("repo" to JsonPrimitive("octocat/Hello-World"))),
             Json.parseToJsonElement(text).jsonObject.getValue("provider"),
         )
+        assertFalse(config.hasUiTests)
+    }
+
+    @Test
+    fun `the snapshot sets has_ui_tests when an ios_ui_test check is configured`() {
+        val file = root.resolve("WORKFLOW.md")
+        file.writeText(
+            """
+            |---
+            |tracker:
+            |  kind: files
+            |sandbox:
+            |  kind: none
+            |runner:
+            |  kind: command
+            |runners:
+            |  command:
+            |    command: agent.sh
+            |kinds:
+            |  code:
+            |    verify:
+            |      checks:
+            |        - type: ios_ui_test
+            |          project: App.xcodeproj
+            |          scheme: App
+            |---
+            |Work on {{ issue.identifier }}
+            """.trimMargin(),
+        )
+        val workflow = WorkflowLoader(env = emptyMap(), home = root).load(file).getOrThrow()
+        val target = root.resolve("tool-config.json")
+        ToolConfigSnapshotWriter.write(target, ProjectId("p1"), workflow, listOf("todo", "done"))
+
+        val config = readToolConfig(target).getOrThrow()
+        assertEquals(true, config.hasUiTests)
     }
 }

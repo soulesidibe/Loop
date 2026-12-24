@@ -75,6 +75,7 @@ object BrokerRules {
             BrokerTools.RELEASE_RESOURCE to setOf("name"),
             BrokerTools.TOOL_OUTPUT to setOf("name", "text"),
             BrokerTools.REQUEST_APPROVAL to setOf("action", "reason"),
+            BrokerTools.RUN_UI_TESTS to setOf("only_testing"),
         )
 
     /** Every key of the protocol. */

@@ -1573,9 +1573,10 @@ class WorkflowLoader(
                 val timeoutMs = check.positiveLong("$name.timeout_ms", "timeout_ms") ?: CheckConfig.DEFAULT_TIMEOUT_MS
                 CheckConfig.AcceptanceCommands(timeoutMs)
             }
+            IOS_UI_TEST -> parseIosUiTest(name, check)
             else -> throw WorkflowError.InvalidConfig(
                 "$name.type \"$type\" is not supported, " +
-                    "use command, file_exists, file_matches, diff_policy, $CHANGED_LINE_COVERAGE or $ACCEPTANCE_COMMANDS",
+                    "use command, file_exists, file_matches, diff_policy, $CHANGED_LINE_COVERAGE, $ACCEPTANCE_COMMANDS or $IOS_UI_TEST",
             )
         }
     }
@@ -1617,6 +1618,106 @@ class WorkflowLoader(
         val base = check.string("$name.base", "base") ?: guards?.base ?: GuardsConfig.DEFAULT_BASE
         if (base.isBlank()) throw WorkflowError.InvalidConfig("$name.base must not be blank")
         return CheckConfig.ChangedLineCoverage(globs, minPercent, base.trim())
+    }
+
+    /** Parses `type: ios_ui_test`, validating paths, scheme, sandbox_mode, and optional test filters. */
+    private fun parseIosUiTest(
+        name: String,
+        check: YamlMap,
+    ): CheckConfig.IosUiTest {
+        check.entries.keys
+            .map { it.content }
+            .firstOrNull { it !in IOS_UI_TEST_KEYS }
+            ?.let { unknown ->
+                throw WorkflowError.InvalidConfig(
+                    "$name.$unknown is not supported by $IOS_UI_TEST, use ${IOS_UI_TEST_KEYS.joinToString(", ")}",
+                )
+            }
+
+        fun relativeBundle(
+            key: String,
+            suffix: String,
+        ): String? {
+            val raw = check.string("$name.$key", key) ?: return null
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) throw WorkflowError.InvalidConfig("$name.$key must not be blank")
+            if (trimmed.any { it.isISOControl() }) {
+                throw WorkflowError.InvalidConfig("$name.$key must not hold control characters")
+            }
+            if (trimmed.startsWith("/")) {
+                throw WorkflowError.InvalidConfig("$name.$key must be relative to the workspace, got $trimmed")
+            }
+            val parts = trimmed.split('/').filter { it.isNotEmpty() && it != "." }
+            if (parts.isEmpty() || ".." in parts) {
+                throw WorkflowError.InvalidConfig("$name.$key must stay inside the workspace, got $trimmed")
+            }
+            val normalized = parts.joinToString("/")
+            if (!normalized.endsWith(suffix)) {
+                throw WorkflowError.InvalidConfig("$name.$key must end with $suffix, got $normalized")
+            }
+            return normalized
+        }
+
+        val project = relativeBundle("project", ".xcodeproj")
+        val workspace = relativeBundle("workspace", ".xcworkspace")
+        if ((project == null) == (workspace == null)) {
+            throw WorkflowError.InvalidConfig("$name requires exactly one of project or workspace")
+        }
+        val scheme =
+            check.string("$name.scheme", "scheme")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: throw WorkflowError.InvalidConfig("$name.scheme is required")
+        if (scheme.startsWith("-") || scheme.any { it.isISOControl() }) {
+            throw WorkflowError.InvalidConfig("$name.scheme \"$scheme\" is not valid")
+        }
+        val sandboxMode =
+            check.string("$name.sandbox_mode", "sandbox_mode")?.let { raw ->
+                IosSandboxMode.entries.firstOrNull { it.wire == raw.trim().lowercase() }
+                    ?: throw WorkflowError.InvalidConfig("$name.sandbox_mode must be sandboxed or unconfined, got \"$raw\"")
+            } ?: IosSandboxMode.Sandboxed
+        val deviceType =
+            check.string("$name.device_type", "device_type")?.let { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("-") || trimmed.any { it.isISOControl() }) {
+                    throw WorkflowError.InvalidConfig("$name.device_type \"$raw\" is not valid")
+                }
+                trimmed
+            }
+        val runtime =
+            check.string("$name.runtime", "runtime")?.let { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("-") || trimmed.any { it.isISOControl() }) {
+                    throw WorkflowError.InvalidConfig("$name.runtime \"$raw\" is not valid")
+                }
+                trimmed
+            }
+        val onlyTesting =
+            check
+                .strings("$name.only_testing", "only_testing")
+                ?.let { list ->
+                    if (list.size > IosTestIdentifiers.MAX_COUNT) {
+                        throw WorkflowError.InvalidConfig("$name.only_testing holds more than ${IosTestIdentifiers.MAX_COUNT} entries")
+                    }
+                    list.map { raw ->
+                        val trimmed = raw.trim()
+                        if (!IosTestIdentifiers.isValid(trimmed)) {
+                            throw WorkflowError.InvalidConfig("$name.only_testing holds invalid test identifier \"$raw\"")
+                        }
+                        trimmed
+                    }
+                }.orEmpty()
+        val allowLocalhost = check.boolean("$name.allow_localhost", "allow_localhost") ?: false
+        val timeoutMs = check.positiveLong("$name.timeout_ms", "timeout_ms") ?: CheckConfig.DEFAULT_TIMEOUT_MS
+        return CheckConfig.IosUiTest(
+            project = project,
+            workspace = workspace,
+            scheme = scheme,
+            sandboxMode = sandboxMode,
+            deviceType = deviceType,
+            runtime = runtime,
+            onlyTesting = onlyTesting,
+            allowLocalhost = allowLocalhost,
+            timeoutMs = timeoutMs,
+        )
     }
 
     /** m2-09: `acceptance_commands` once at most, so the issue's commands never run twice in one verification. */
@@ -2010,6 +2111,20 @@ class WorkflowLoader(
 
         /** m4-18: the keys of a kind's `match`. */
         private val MATCH_KEYS = setOf("default", "label", "tracker", "state")
+        private const val IOS_UI_TEST = "ios_ui_test"
+        private val IOS_UI_TEST_KEYS =
+            setOf(
+                "type",
+                "project",
+                "workspace",
+                "scheme",
+                "sandbox_mode",
+                "device_type",
+                "runtime",
+                "only_testing",
+                "allow_localhost",
+                "timeout_ms",
+            )
 
         /** m4-18: what a kind name must match, like a tracker id, since it reaches `LOOP_KIND` and the ledger. */
         private val KIND_NAME = Regex("[a-z][a-z0-9-]*")

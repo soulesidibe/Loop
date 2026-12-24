@@ -742,6 +742,30 @@ sealed interface CheckConfig {
         override val label: String get() = "acceptance_commands"
     }
 
+    /**
+     * First-class iOS test check: builds inside Loop's closed check sandbox, stages and audits Mach-O bundles on the
+     * host, confines the app and runner (when [sandboxMode] is [IosSandboxMode.Sandboxed]), and runs only
+     * `xcodebuild test-without-building` on an ephemeral simulator.
+     */
+    data class IosUiTest(
+        val project: String? = null,
+        val workspace: String? = null,
+        val scheme: String,
+        val sandboxMode: IosSandboxMode = IosSandboxMode.Sandboxed,
+        val deviceType: String? = null,
+        val runtime: String? = null,
+        val onlyTesting: List<String> = emptyList(),
+        val allowLocalhost: Boolean = false,
+        val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    ) : CheckConfig {
+        override val label: String
+            get() {
+                val target = workspace ?: project.orEmpty()
+                val mode = if (sandboxMode == IosSandboxMode.Unconfined) " (unconfined)" else ""
+                return "ios_ui_test $target -scheme $scheme$mode"
+            }
+    }
+
     companion object {
         /** One hour: a check is the only limit on itself, stall detection only watches runner events. */
         const val DEFAULT_TIMEOUT_MS: Long = 3_600_000L
@@ -753,6 +777,32 @@ sealed interface CheckConfig {
                 .stripTrailingZeros()
                 .toPlainString()
     }
+}
+
+/** How `ios_ui_test` runs the iOS app and test runner on the ephemeral simulator. */
+enum class IosSandboxMode(
+    val wire: String,
+) {
+    /** Confines the app, runner, and simulator daemons via injected Seatbelt dylibs. Auto merge stays allowed. */
+    Sandboxed("sandboxed"),
+
+    /** Runs `test-without-building` on a normal simulator without app confinement. Auto merge is vetoed. */
+    Unconfined("unconfined"),
+}
+
+/** Validation rules for Xcode `-only-testing:` identifiers accepted from workflow config and agent broker calls. */
+object IosTestIdentifiers {
+    const val MAX_COUNT = 50
+    const val MAX_LENGTH = 200
+
+    /** Letters, digits and `_./-`, plus `(`, `)` and `:` for a Swift Testing function such as `AppTests/Cart/total(of:)`. */
+    val VALID = Regex("^[A-Za-z0-9_][A-Za-z0-9_./():-]*$")
+
+    fun isValid(identifier: String): Boolean =
+        identifier.length in 1..MAX_LENGTH &&
+            ".." !in identifier &&
+            !identifier.startsWith("-") &&
+            VALID.matches(identifier)
 }
 
 /** A resolved `$NAME` reference: the variable and the key that used it. Never its value. */

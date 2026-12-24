@@ -34,6 +34,7 @@ import loop.core.orchestrator.ToolRequestQueue
 import loop.core.trackers.Followups
 import loop.core.verify.ResultFile
 import loop.core.verify.SubmittedResult
+import loop.core.workflow.IosTestIdentifiers
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -77,6 +78,8 @@ class ToolBroker(
     private val resources: BrokerResources? = null,
     /** The mid run approvals (m5-30); null serves none, and `request_approval` is refused. */
     private val approvals: ApprovalRequests? = null,
+    /** Mid-turn iOS UI tests over the host broker; null refuses `run_ui_tests`. */
+    private val uiTests: BrokerUiTests? = null,
 ) {
     private val ledgers = AttemptLedgers(clock)
 
@@ -88,8 +91,10 @@ class ToolBroker(
         // m5-31: the approved commands of the attempt still running are stopped first and waited for, within a bound,
         // while its gate still takes the record of their end. The revoke runs on Loop's io, so this blocks no loop.
         approvals?.let { requests -> runBlocking { requests.stopRuns(attemptId, RunStop.AttemptEnded) } }
+        uiTests?.let { runner -> runBlocking { runner.stopRuns(attemptId) } }
         ledgers.forget(attemptId)
         approvals?.forget(attemptId)
+        uiTests?.forget(attemptId)
     }
 
     /**
@@ -99,11 +104,13 @@ class ToolBroker(
      */
     suspend fun turnEnded(attemptId: AttemptId) {
         approvals?.stopRuns(attemptId, RunStop.TurnEnded)
+        uiTests?.stopRuns(attemptId)
     }
 
     /** A turn of [attemptId] starts (m5-31): its approved commands may start again. */
     fun turnStarting(attemptId: AttemptId) {
         approvals?.resumeRuns(attemptId)
+        uiTests?.resumeRuns(attemptId)
     }
 
     /** Answers one protocol [line], always with one reply line. */
@@ -247,6 +254,7 @@ class ToolBroker(
             BrokerTools.FILE_FOLLOWUP -> followup(grant, ledger, request)
             BrokerTools.REQUEST_RESOURCE, BrokerTools.RELEASE_RESOURCE -> resource(grant, ledger, request, name)
             BrokerTools.REQUEST_APPROVAL -> approval(grant, ledger, request)
+            BrokerTools.RUN_UI_TESTS -> runUiTests(grant, request)
             else -> toolOutput(grant, ledger, request)
         }
     }
@@ -469,6 +477,50 @@ class ToolBroker(
             approvals.request(attempt, redactor.redact(action), redactor.redact(reason), ledger.gate) { entry ->
                 ledger.records("$POLICY_DENIED_KEY$entry", clock.now())
             }
+        return Outcome(
+            BrokerReply(
+                ok = true,
+                issue = grant.issueIdentifier,
+                answer = redactor.redact(answer.json),
+                answerError = answer.error != null,
+            ),
+            answer.error,
+        )
+    }
+
+    /** Runs the attempt's configured `ios_ui_test` check inside the turn over the host broker. */
+    private suspend fun runUiTests(
+        grant: AttemptGrant,
+        request: BrokerRequest,
+    ): Outcome {
+        val runner =
+            uiTests
+                ?: return refuse(
+                    "run_ui_tests is not enabled for this workflow. $NOTHING_QUEUED",
+                    "no_ui_tests",
+                    BrokerReply.EXIT_REJECTED_ARGUMENT,
+                )
+        val filters = request.onlyTesting.orEmpty()
+        if (filters.size > IosTestIdentifiers.MAX_COUNT) {
+            return refuse(
+                "only_testing holds more than ${IosTestIdentifiers.MAX_COUNT} entries. $NOTHING_QUEUED",
+                "invalid",
+                BrokerReply.EXIT_REJECTED_ARGUMENT,
+            )
+        }
+        val validated =
+            filters.map { raw ->
+                val trimmed = raw.trim()
+                if (!IosTestIdentifiers.isValid(trimmed)) {
+                    return refuse(
+                        "only_testing holds invalid test identifier \"${redactor.redact(raw.take(60))}\". $NOTHING_QUEUED",
+                        "invalid",
+                        BrokerReply.EXIT_REJECTED_ARGUMENT,
+                    )
+                }
+                trimmed
+            }
+        val answer = runner.run(grant, validated, redactor)
         return Outcome(
             BrokerReply(
                 ok = true,

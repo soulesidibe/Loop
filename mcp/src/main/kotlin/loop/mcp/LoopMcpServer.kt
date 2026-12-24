@@ -83,6 +83,11 @@ fun interface ApprovalHandler {
     ): ToolReply
 }
 
+/** Handles a `run_ui_tests` call: runs the workflow's `ios_ui_test` check on the host over Loop's broker. */
+fun interface UiTestHandler {
+    suspend fun run(onlyTesting: List<String>): ToolReply
+}
+
 /**
  * Handles the resource tools (m4-25): `request_resource` and `release_resource`, whose `name` is the id of a resource
  * of `resources:` as the agent wrote it. Unlike the other tools, both are answered inside the turn.
@@ -158,6 +163,14 @@ object LoopMcpServer {
 
     const val REQUEST_APPROVAL = "request_approval"
 
+    const val RUN_UI_TESTS = "run_ui_tests"
+
+    const val RUN_UI_TESTS_DESCRIPTION =
+        "Build the iOS app in Loop's closed sandbox and run its tests on an ephemeral simulator through Loop's host " +
+            "broker. Pass optional only_testing identifiers (for example AppUITests/HomeTests/testTap) to run a subset. " +
+            "Returns a JSON object with status (passed, failed, running, or error) and a trimmed summary. If status is " +
+            "running, call run_ui_tests again in a few seconds with the same arguments to collect the result."
+
     /** The most approvals one attempt asks for (m5-30), as `loop.core.approvals.ApprovalRequests.MAX_PER_ATTEMPT` sets it. */
     const val APPROVALS_PER_ATTEMPT = 3
 
@@ -228,6 +241,7 @@ object LoopMcpServer {
         ask: AskHandler? = null,
         followup: FollowupHandler? = null,
         approval: ApprovalHandler? = null,
+        uiTests: UiTestHandler? = null,
     ): Server {
         val server =
             Server(
@@ -251,6 +265,7 @@ object LoopMcpServer {
         if (ask != null) server.addAskTool(ask, trimmer)
         if (followup != null) server.addFollowupTool(followup, trimmer)
         if (approval != null) server.addApprovalTool(approval, trimmer)
+        if (uiTests != null) server.addUiTestTool(uiTests, trimmer)
         // m4-25: only for a workflow that declares resources.
         if (resources != null) {
             val names = "The name of a resource of the workflow: ${resources.names.joinToString(", ")}."
@@ -369,6 +384,59 @@ object LoopMcpServer {
         }
     }
 
+    private fun Server.addUiTestTool(
+        uiTests: UiTestHandler,
+        trimmer: ReplyTrimmer,
+    ) {
+        addTool(
+            name = RUN_UI_TESTS,
+            description = RUN_UI_TESTS_DESCRIPTION,
+            inputSchema = ToolSchema(properties = uiTestProperties, required = emptyList()),
+        ) { request ->
+            val arguments = request.arguments ?: JsonObject(emptyMap())
+            val parsed: kotlin.Result<List<String>> =
+                when (val raw = arguments[ONLY_TESTING]) {
+                    null, JsonNull -> kotlin.Result.success(emptyList())
+                    is JsonArray -> {
+                        val items = mutableListOf<String>()
+                        var invalid: String? = null
+                        for (item in raw) {
+                            val str = (item as? JsonPrimitive)?.takeIf { it.isString }?.content
+                            if (str == null) {
+                                invalid = "$ONLY_TESTING must be a list of strings. Nothing ran."
+                                break
+                            }
+                            items += str
+                        }
+                        if (invalid != null) {
+                            kotlin.Result.failure(IllegalArgumentException(invalid))
+                        } else {
+                            kotlin.Result.success(items)
+                        }
+                    }
+                    else -> kotlin.Result.failure(IllegalArgumentException("$ONLY_TESTING must be a list of strings. Nothing ran."))
+                }
+            val reply =
+                parsed.fold(
+                    onSuccess = { filters -> uiTests.run(filters) },
+                    onFailure = { error -> ToolReply(error.message ?: "$ONLY_TESTING must be a list of strings.", isError = true) },
+                )
+            trimmer.trim(RUN_UI_TESTS, reply).toResult()
+        }
+    }
+
+    private val uiTestProperties: JsonObject =
+        buildJsonObject {
+            putJsonObject(ONLY_TESTING) {
+                put("type", "array")
+                putJsonObject("items") { put("type", "string") }
+                put(
+                    "description",
+                    "Optional Xcode test identifiers to run (for example AppTests or AppUITests/LoginTests/testSignIn).",
+                )
+            }
+        }
+
     private val approvalProperties: JsonObject =
         buildJsonObject {
             putJsonObject(ACTION) {
@@ -458,6 +526,7 @@ object LoopMcpServer {
     private const val BODY = "body"
     private const val ACTION = "action"
     private const val REASON = "reason"
+    private const val ONLY_TESTING = "only_testing"
     private const val NOTHING_ASKED = "Nothing asked."
     private const val OPTIONS_TYPE = "options must be a list of strings."
 
@@ -480,9 +549,10 @@ object LoopMcpServer {
         ask: AskHandler? = null,
         followup: FollowupHandler? = null,
         approval: ApprovalHandler? = null,
+        uiTests: UiTestHandler? = null,
     ) {
         quietLogging()
-        val server = create(version, submitResult, move, comment, trimmer, resources, ask, followup, approval)
+        val server = create(version, submitResult, move, comment, trimmer, resources, ask, followup, approval, uiTests)
         val transport = StdioServerTransport(input.asSource().buffered(), output.asSink().buffered())
         val closed = CompletableDeferred<Unit>()
         // Listened to before createSession, which starts the transport: an input that ends at once can close it
