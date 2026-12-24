@@ -38,6 +38,8 @@ internal class StarterCheck(
     val noAutoMerge: String? = null,
     /** Whether [protectedPaths] has the build files of a type, not only those of [ANY_PROJECT] and the scripts of a command. */
     val typeFiles: Boolean = protectedPaths.any { it !in ANY_PROJECT },
+    /** The folders with an Xcode project that the check does not build, such as `ios/`, empty text for the top. */
+    val unbuilt: List<String> = emptyList(),
 ) {
     /**
      * The check of a [command] the user typed in place of this one, for the project in [folder]. It keeps the
@@ -57,8 +59,32 @@ internal class StarterCheck(
             protectedPaths = protectedPaths + folder.scriptPaths(command, protectedPaths),
             noAutoMerge = noAutoMerge ?: XcodeProject.noAutoMerge(command, folder),
             typeFiles = typeFiles,
+            unbuilt = unbuilt,
         )
     }
+
+    /** This check with the [folders] that it does not build, see [unbuilt], and their protected [paths]. */
+    fun withUnbuilt(
+        folders: List<String>,
+        paths: List<String>,
+    ): StarterCheck =
+        if (folders.isEmpty()) {
+            this
+        } else {
+            StarterCheck(
+                command,
+                comment,
+                sandbox,
+                nextSteps,
+                runsTool,
+                custom,
+                guards,
+                protectedPaths = (protectedPaths + paths).distinctBy { it.lowercase() },
+                noAutoMerge = noAutoMerge,
+                typeFiles = typeFiles,
+                unbuilt = folders,
+            )
+        }
 
     /** This check with what init knows of its tool, which no type knows. Its [protectedPaths] and [noAutoMerge] stay. */
     fun withTool(
@@ -76,6 +102,7 @@ internal class StarterCheck(
             protectedPaths = protectedPaths,
             noAutoMerge = noAutoMerge,
             typeFiles = typeFiles,
+            unbuilt = unbuilt,
         )
 
     companion object {

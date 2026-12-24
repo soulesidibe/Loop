@@ -324,4 +324,17 @@ internal class DartProjectTest : ProjectTypeFixture() {
         )
         assertNull(starterCheck(pubspec).also { assertEquals(check.protectedPaths, it.protectedPaths) }.command)
     }
+
+    @Test
+    fun `a Flutter project protects its ios folder and tells the user`() {
+        val check =
+            starterCheck(
+                "pubspec.yaml" to "dependencies:\n  flutter:\n    sdk: flutter\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n",
+                "test/widget_test.dart" to "",
+                "ios/Runner.xcodeproj/project.pbxproj" to "",
+                "ios/Runner.xcworkspace/contents.xcworkspacedata" to "",
+            )
+        assertContains(check.protectedPaths, "ios/")
+        assertContains(AutoMergeQuestion.nextSteps(check), "The check does not build ios/, so a change there waits for you.")
+    }
 }

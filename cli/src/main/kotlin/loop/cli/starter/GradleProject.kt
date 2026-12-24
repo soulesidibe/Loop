@@ -42,12 +42,19 @@ internal object GradleProject : ProjectType {
                 "**/junit-platform.properties",
                 "**/kotest.properties",
                 "**/testng.xml",
-            )
+            ) + XcodeProject.FILES
 
     private val FILES = setOf("gradlew", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
 
     fun isIn(folder: ProjectFolder): Boolean = FILES.any { it in folder.names }
 
     override fun check(folder: ProjectFolder): StarterCheck? =
-        if (isIn(folder)) StarterCheck("./gradlew build", sandbox = SANDBOX, runsTool = RUNS_WRAPPER, protectedPaths = PROTECTED) else null
+        if (isIn(folder)) {
+            XcodeProject.protectMixed(
+                StarterCheck("./gradlew build", sandbox = SANDBOX, runsTool = RUNS_WRAPPER, protectedPaths = PROTECTED),
+                folder,
+            )
+        } else {
+            null
+        }
 }

@@ -211,4 +211,40 @@ internal class AndroidProjectTest : InitCommandFixture() {
                 ),
         )
     }
+
+    @Test
+    fun `an Android project with an ios subfolder protects the whole ios folder and prints the warning`() {
+        project.resolve("settings.gradle.kts").writeText("rootProject.name = \"widgets\"\ninclude(\":app\")\n")
+        project.resolve("build.gradle.kts").writeText("")
+        files(
+            "app/build.gradle.kts" to "plugins { id(\"com.android.application\") }\n",
+            "ios/App.xcodeproj/project.pbxproj" to "",
+            "ios/App/ContentView.swift" to "",
+        )
+        gitRepository("https://github.com/acme/widgets.git")
+        keychainFileExists()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(written(), "\"ios/\"")
+        assertContains(result.stdout, "The check does not build ios/, so a change there waits for you.")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `an Android project with an Xcode project at the top protects Swift and Objective-C files`() {
+        val check =
+            starterCheck(
+                "build.gradle.kts" to "plugins { id(\"com.android.application\") }\n",
+                "App.xcodeproj/project.pbxproj" to "",
+            )
+        assertContains(check.protectedPaths, "**/*.swift")
+        assertContains(check.protectedPaths, "**/*.m")
+        assertContains(check.protectedPaths, "**/*.mm")
+        assertContains(
+            AutoMergeQuestion.nextSteps(check),
+            "The check does not build the Xcode project at the top, so a change to a Swift, Objective-C, interface or settings file waits for you.",
+        )
+    }
 }

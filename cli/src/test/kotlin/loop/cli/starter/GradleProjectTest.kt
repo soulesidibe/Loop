@@ -64,6 +64,8 @@ internal class GradleProjectTest : InitCommandFixture() {
                         "app/src/test/resources/junit-platform.properties",
                         "core/src/test/resources/kotest.properties",
                         "app/src/test/resources/testng.xml",
+                        "ios/App.xcodeproj/project.pbxproj",
+                        "ios/App.xcworkspace/contents.xcworkspacedata",
                     ),
             free =
                 listOf(
@@ -76,5 +78,108 @@ internal class GradleProjectTest : InitCommandFixture() {
                     "README.md",
                 ),
         )
+    }
+
+    @Test
+    fun `a Gradle project with an iOS subfolder protects the whole folder and tells the user`() {
+        val check =
+            starterCheck(
+                "build.gradle.kts" to "",
+                "iosApp/App.xcodeproj/project.pbxproj" to "",
+                "iosApp/App.xcodeproj/project.xcworkspace/contents.xcworkspacedata" to "",
+                "iosApp/Pods/Pods.xcodeproj/project.pbxproj" to "",
+                "build/tmp/Ignored.xcodeproj/project.pbxproj" to "",
+            )
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "buildSrc/src/main/kotlin/Conventions.kt",
+                        "app/lint.xml",
+                        "app/proguard-rules.pro",
+                        "config/checkstyle/checkstyle.xml",
+                        "core/config/pmd/rules.xml",
+                        "config/codenarc/codenarc.xml",
+                        "config/detekt/detekt.yml",
+                        ".editorconfig",
+                        "app/src/test/resources/junit-platform.properties",
+                        "core/src/test/resources/kotest.properties",
+                        "app/src/test/resources/testng.xml",
+                        "other/Other.xcodeproj/project.pbxproj",
+                        "other/Other.xcworkspace/contents.xcworkspacedata",
+                        "iosApp/View.swift",
+                        "iosApp/Nested/Bridge.m",
+                    ),
+            free =
+                listOf(
+                    "shared/src/commonMain/kotlin/Model.kt",
+                    "iosAppOther/Helper.kt",
+                    "build/tmp/Main.swift",
+                    "README.md",
+                ),
+        )
+        assertContains(AutoMergeQuestion.nextSteps(check), "The check does not build iosApp/, so a change there waits for you.")
+        assertEquals(listOf("iosApp/"), check.unbuilt)
+    }
+
+    @Test
+    fun `a Gradle project with an Xcode project at the top protects Swift and Objective-C files`() {
+        val check =
+            starterCheck(
+                "build.gradle.kts" to "",
+                "App.xcodeproj/project.pbxproj" to "",
+            )
+        assertProtects(
+            check,
+            held =
+                heldInAnyProject +
+                    listOf(
+                        "buildSrc/src/main/kotlin/Conventions.kt",
+                        "app/lint.xml",
+                        "app/proguard-rules.pro",
+                        "config/checkstyle/checkstyle.xml",
+                        "core/config/pmd/rules.xml",
+                        "config/codenarc/codenarc.xml",
+                        "config/detekt/detekt.yml",
+                        ".editorconfig",
+                        "app/src/test/resources/junit-platform.properties",
+                        "core/src/test/resources/kotest.properties",
+                        "app/src/test/resources/testng.xml",
+                        "App.xcodeproj/project.pbxproj",
+                        "App.xcworkspace/contents.xcworkspacedata",
+                        "App/ContentView.swift",
+                        "Bridge/Helper.m",
+                        "Bridge/Wrap.mm",
+                        "Bridge/Bridge.h",
+                        "App/Main.storyboard",
+                        "App/Cell.xib",
+                        "App/Info.plist",
+                        "App/App.entitlements",
+                        "Config/Release.xcconfig",
+                    ),
+            free =
+                listOf(
+                    "shared/src/commonMain/kotlin/Model.kt",
+                    "README.md",
+                ),
+        )
+        assertContains(
+            AutoMergeQuestion.nextSteps(check),
+            "The check does not build the Xcode project at the top, so a change to a Swift, Objective-C, interface or settings file waits for you.",
+        )
+    }
+
+    @Test
+    fun `a Gradle project with two Xcode subfolders protects both and names both in one line`() {
+        val check =
+            starterCheck(
+                "build.gradle.kts" to "",
+                "ios/App.xcodeproj/project.pbxproj" to "",
+                "macos/App.xcodeproj/project.pbxproj" to "",
+            )
+        assertContains(check.protectedPaths, "ios/")
+        assertContains(check.protectedPaths, "macos/")
+        assertContains(AutoMergeQuestion.nextSteps(check), "The check does not build ios/ and macos/, so a change there waits for you.")
     }
 }

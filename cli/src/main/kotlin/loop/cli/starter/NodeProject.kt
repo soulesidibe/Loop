@@ -32,7 +32,7 @@ internal object NodeProject : ProjectType {
                 else -> npm(folder, tested)
             }
         val runs = tested || (tool == "bun" && check.command != null)
-        return check.takeIf { runs || !folder.hasLaterType(this) }
+        return check.takeIf { runs || !folder.hasLaterType(this) }?.let { XcodeProject.protectMixed(it, folder) }
     }
 
     /** Whether [json], a `package.json`, has a `test` script, other than the one of `npm init`. */

@@ -53,22 +53,25 @@ internal object DartProject : ProjectType {
                 generated -> "git ignores the code that build_runner writes, so a clone has none."
                 else -> null
             }
-        return StarterCheck(
-            command.takeIf { reason == null },
-            comment = if (reason == null) emptyList() else listOf(reason, if (workspace) SET_FOR_EACH else SET, command),
-            sandbox = SANDBOX + (sdk?.sandbox() ?: SandboxSetup()) + (closed?.setup ?: SandboxSetup()),
-            nextSteps =
-                if (folder.sandboxed) {
-                    listOfNotNull(
-                        NO_FLUTTER.takeIf { flutter && found == null },
-                        notInSdk(tool).takeIf { found != null && sdk == null },
-                        closed?.step,
-                    )
-                } else {
-                    emptyList()
-                },
-            runsTool = StarterCheck.uses("dart", "flutter"),
-            protectedPaths = PROTECTED,
+        return XcodeProject.protectMixed(
+            StarterCheck(
+                command.takeIf { reason == null },
+                comment = if (reason == null) emptyList() else listOf(reason, if (workspace) SET_FOR_EACH else SET, command),
+                sandbox = SANDBOX + (sdk?.sandbox() ?: SandboxSetup()) + (closed?.setup ?: SandboxSetup()),
+                nextSteps =
+                    if (folder.sandboxed) {
+                        listOfNotNull(
+                            NO_FLUTTER.takeIf { flutter && found == null },
+                            notInSdk(tool).takeIf { found != null && sdk == null },
+                            closed?.step,
+                        )
+                    } else {
+                        emptyList()
+                    },
+                runsTool = StarterCheck.uses("dart", "flutter"),
+                protectedPaths = PROTECTED,
+            ),
+            folder,
         )
     }
 

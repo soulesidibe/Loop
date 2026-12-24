@@ -37,16 +37,19 @@ internal object AndroidProject : ProjectType {
 
     override fun check(folder: ProjectFolder): StarterCheck? {
         if (!GradleProject.isIn(folder) || !detect(folder.path)) return null
-        return StarterCheck(
-            "./gradlew --no-daemon testDebugUnitTest",
-            comment =
-                listOf(
-                    "The unit tests of the debug variant. ./gradlew build also runs lint, which can fail on code",
-                    "an issue does not touch.",
-                ),
-            sandbox = GradleProject.SANDBOX + sandbox(sdk(folder.host)),
-            runsTool = GradleProject.RUNS_WRAPPER,
-            protectedPaths = GradleProject.PROTECTED + XcodeProject.FILES,
+        return XcodeProject.protectMixed(
+            StarterCheck(
+                "./gradlew --no-daemon testDebugUnitTest",
+                comment =
+                    listOf(
+                        "The unit tests of the debug variant. ./gradlew build also runs lint, which can fail on code",
+                        "an issue does not touch.",
+                    ),
+                sandbox = GradleProject.SANDBOX + sandbox(sdk(folder.host)),
+                runsTool = GradleProject.RUNS_WRAPPER,
+                protectedPaths = GradleProject.PROTECTED,
+            ),
+            folder,
         )
     }
 
