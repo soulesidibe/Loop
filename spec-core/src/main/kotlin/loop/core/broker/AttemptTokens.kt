@@ -11,6 +11,7 @@ import loop.core.approvals.IssueFacts
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.NetworkConfig
 import loop.core.verify.CheckRunner
+import loop.core.workflow.CheckConfig
 import java.nio.file.Path
 import java.security.SecureRandom
 import java.util.HexFormat
@@ -48,6 +49,8 @@ data class AttemptGrant(
     val guard: GuardConfig? = null,
     val issue: IssueFacts = IssueFacts.NONE,
     val changedFiles: suspend () -> List<String>? = { emptyList() },
+    /** The first `ios_ui_test` check configured for this attempt's kind, null when none is configured. */
+    val iosUiTestCheck: CheckConfig.IosUiTest? = null,
 )
 
 /**

@@ -57,7 +57,7 @@ class ToolCommand(
     host: Host,
 ) : CliktCommand(name = "tool") {
     init {
-        subcommands(ToolMoveCommand(host), ToolCommentCommand(host), ToolMcpCommand(host))
+        subcommands(ToolMoveCommand(host), ToolCommentCommand(host), ToolMcpCommand(host), ToolRunUiTestsCommand(host))
     }
 
     override fun help(context: Context): String = "Commands for the agent process of an attempt"

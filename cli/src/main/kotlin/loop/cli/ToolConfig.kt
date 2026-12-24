@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -16,6 +17,7 @@ import loop.core.orchestrator.ToolConfigWriter
 import loop.core.secrets.KeychainReference
 import loop.core.trackers.IssueIdDisplay
 import loop.core.trackers.TrackerEntry
+import loop.core.workflow.CheckConfig
 import loop.core.workflow.ConfigValue
 import loop.core.workflow.ContextConfig
 import loop.core.workflow.WorkflowFile
@@ -43,6 +45,7 @@ private const val TRACKER_IDS = "tracker_ids"
  * and since m4-26 restore and read only check, which `release_resource` runs and answers.
  */
 private const val RESOURCES = "resources"
+private const val HAS_UI_TESTS = "has_ui_tests"
 
 /** What `loop tool` reads from the snapshot: no tracker settings beyond the kind, no credential. */
 data class ToolConfig(
@@ -63,6 +66,8 @@ data class ToolConfig(
      * written before m4-25, and no commands in one written before m4-26.
      */
     val resources: List<ResourceDeclaration> = emptyList(),
+    /** True when the attempt's workflow declares an `ios_ui_test` check, advertising `run_ui_tests` over MCP. */
+    val hasUiTests: Boolean = false,
 ) {
     /** How a tool reads its issue (m4-47), null for a snapshot written before m4-47, which names no tracker. */
     val ids: IssueIdDisplay?
@@ -113,6 +118,7 @@ fun readToolConfig(path: Path): Result<ToolConfig> =
                 trackerIds = (json[TRACKER_IDS] as? JsonArray)?.map { it.jsonPrimitive.content },
                 // m4-25: optional too, so a snapshot of a Loop before m4-25 still reads, with no resource.
                 resources = json[RESOURCES]?.let(::resources).orEmpty(),
+                hasUiTests = (json[HAS_UI_TESTS] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: false,
             ),
         )
     } catch (e: ToolConfigError) {
@@ -191,6 +197,7 @@ object ToolConfigSnapshotWriter : ToolConfigWriter {
                     TRACKER_ID to JsonPrimitive(workflow.trackerId),
                     TRACKER_IDS to JsonArray(workflow.trackers.ids.map(::JsonPrimitive)),
                     RESOURCES to JsonArray(workflow.config.resources.map(::resourceJson)),
+                    HAS_UI_TESTS to JsonPrimitive(hasIosUiTest(workflow)),
                     "provider" to JsonObject(provider),
                 ),
             )
@@ -198,6 +205,12 @@ object ToolConfigSnapshotWriter : ToolConfigWriter {
         temp.writeText(Json.encodeToString(JsonElement.serializer(), snapshot))
         Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
+
+    private fun hasIosUiTest(workflow: WorkflowFile): Boolean =
+        workflow.config.kinds
+            ?.named
+            ?.values
+            ?.any { kind -> kind.checks.any { it is CheckConfig.IosUiTest } } == true
 
     private fun resourceJson(resource: ResourceDeclaration): JsonObject =
         JsonObject(

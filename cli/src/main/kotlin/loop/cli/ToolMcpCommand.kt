@@ -20,6 +20,7 @@ import loop.mcp.ReplyTrimmer
 import loop.mcp.ResourceHandler
 import loop.mcp.SubmitResultHandler
 import loop.mcp.ToolReply
+import loop.mcp.UiTestHandler
 
 /**
  * `loop tool mcp` (m2-16, story 67): Loop's MCP server on stdio, which the Claude Code runner configures for each
@@ -78,6 +79,7 @@ class ToolMcpCommand(
                 AskHandler { call -> answered(scope) { queueAsk(env, call) } },
                 FollowupHandler { title, body -> answered(scope) { queueFollowup(env, title, body) } },
                 ApprovalHandler { action, reason -> answered(scope) { requestApproval(env, action, reason) } },
+                uiTestHandler(scope, env),
             )
         }
     }
@@ -131,6 +133,15 @@ class ToolMcpCommand(
             val reply = send(env, BrokerRequest(token = "", tool = BrokerTools.SUBMIT_RESULT, result = text))
             "Queued a $status result for ${reply.issue ?: env.issueName}. ${appliedWhen(result.status)} Do not call submit_result again."
         }
+
+    /** Advertises `run_ui_tests` over MCP only when the workflow declares an `ios_ui_test` check. */
+    private fun uiTestHandler(
+        scope: RedactorScope,
+        env: AttemptTool.Env,
+    ): UiTestHandler? {
+        if (!env.config.hasUiTests) return null
+        return UiTestHandler { onlyTesting -> answered(scope) { runUiTests(env, onlyTesting) } }
+    }
 
     /** The resource tools of the attempt (m4-25), null when its workflow declares no resource, so none is advertised. */
     private fun resourceHandler(

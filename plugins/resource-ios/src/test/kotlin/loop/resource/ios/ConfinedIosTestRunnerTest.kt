@@ -1,0 +1,157 @@
+package loop.resource.ios
+
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** Unit tests for [ConfinedIosTestRunner] command generation, profile rendering, output trimming, and fail-fast build errors. */
+class ConfinedIosTestRunnerTest {
+    @TempDir
+    lateinit var root: Path
+
+    @Test
+    fun `buildForTestingArgs includes closed-sandbox flags, scmProvider system, and headerpad`() {
+        val spec = IosTestSpec(project = "App.xcodeproj", scheme = "App")
+        val args = ConfinedIosTestRunner.buildForTestingArgs(spec, root.resolve("DerivedData"), hostArch = "arm64")
+
+        assertEquals("xcodebuild", args[0])
+        assertEquals("build-for-testing", args[1])
+        assertTrue("-project" in args && "App.xcodeproj" in args)
+        assertTrue("-scheme" in args && "App" in args)
+        assertTrue("-scmProvider" in args && "system" in args)
+        assertTrue("-IDEPackageSupportDisableManifestSandbox=YES" in args)
+        assertTrue("-IDEPackageSupportDisablePluginExecutionSandbox=YES" in args)
+        assertTrue("-skipMacroValidation" in args)
+        assertTrue("-skipPackagePluginValidation" in args)
+        assertTrue("ARCHS=arm64" in args)
+        assertTrue("ENABLE_DEBUG_DYLIB=NO" in args)
+        assertTrue("CODE_SIGNING_ALLOWED=NO" in args)
+        assertTrue("OTHER_LDFLAGS=\$(inherited) -Wl,-headerpad,0x400" in args)
+        assertTrue("OTHER_SWIFT_FLAGS=\$(inherited) -Xfrontend -disable-sandbox" in args)
+    }
+
+    @Test
+    fun `testWithoutBuildingArgs uses only xctestrun, destination udid, and validated only-testing filters`() {
+        val xctestrun = root.resolve("run.xctestrun")
+        val args =
+            ConfinedIosTestRunner.testWithoutBuildingArgs(
+                xctestrun,
+                "11111111-2222-3333-4444-555555555555",
+                listOf("AppUITests/HomeTests/testTap", "AppTests"),
+            )
+
+        assertEquals(
+            listOf(
+                "xcodebuild",
+                "test-without-building",
+                "-xctestrun",
+                xctestrun.toString(),
+                "-destination",
+                "id=11111111-2222-3333-4444-555555555555",
+                "-only-testing:AppUITests/HomeTests/testTap",
+                "-only-testing:AppTests",
+            ),
+            args,
+        )
+    }
+
+    @Test
+    fun `SimboxBuilder renders localhost rule only when allowLocalhost is true`() {
+        val template = SimboxBuilder.readResource("app_confined.sb")
+        val closed = SimboxBuilder.renderProfile(template, allowLocalhost = false)
+        assertFalse("localhost:*" in closed)
+        assertTrue("/private/etc/shells" in closed)
+
+        val local = SimboxBuilder.renderProfile(template, allowLocalhost = true)
+        assertTrue("""(allow network* (remote ip "localhost:*") (local ip "localhost:*"))""" in local)
+    }
+
+    @Test
+    fun `failed closed build returns immediately without starting any simulator`() =
+        runTest {
+            val runner = ConfinedIosTestRunner(hostHome = root, hostEnv = emptyMap())
+            val spec = IosTestSpec(project = "App.xcodeproj", scheme = "App")
+            val outcome =
+                runner.run(spec, root, emptyMap()) { _, _, _, _ ->
+                    IosBuildOutcome(
+                        exitCode = 65,
+                        output = "App/View.swift:12:5: error: cannot find 'foo' in scope\n** TEST BUILD FAILED **\n",
+                    )
+                }
+
+            assertEquals(65, outcome.exitCode)
+            assertTrue("cannot find 'foo' in scope" in outcome.output, outcome.output)
+        }
+
+    @Test
+    fun `IosTestOutput keeps test summary and error lines`() {
+        val raw =
+            """
+            |CompileSwift normal arm64 ContentView.swift
+            |Ld /path/to/App normal
+            |Test Suite 'SampleAppUITests' started at 2026-12-24
+            |Test Case '-[SampleAppUITests testTap]' failed (1.234 seconds).
+            |Executed 1 test, with 1 failure (0 unexpected) in 1.234 (1.235) seconds
+            |** TEST FAILED **
+            """.trimMargin()
+        val summary = IosTestOutput.summarize(raw, exitCode = 65)
+        assertFalse("CompileSwift" in summary)
+        assertTrue("Test Case '-[SampleAppUITests testTap]' failed" in summary)
+        assertTrue("** TEST FAILED **" in summary)
+    }
+
+    @Test
+    fun `selectSimulatorFromRuntimesJson picks newest available iOS runtime and an iPhone device type`() {
+        val json =
+            """
+            {
+              "runtimes": [
+                {
+                  "name": "iOS 18.4",
+                  "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-4",
+                  "platform": "iOS",
+                  "version": "18.4",
+                  "isAvailable": true,
+                  "supportedDeviceTypes": [
+                    {"name": "iPod touch (7th generation)", "identifier": "com.apple.CoreSimulator.SimDeviceType.iPod-touch--7th-generation-", "productFamily": "iPhone"},
+                    {"name": "iPhone 16", "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16", "productFamily": "iPhone"}
+                  ]
+                },
+                {
+                  "name": "iOS 26.5",
+                  "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+                  "platform": "iOS",
+                  "version": "26.5",
+                  "isAvailable": true,
+                  "supportedDeviceTypes": [
+                    {"name": "iPhone 17 Pro", "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro", "productFamily": "iPhone"}
+                  ]
+                },
+                {
+                  "name": "iOS 27.0",
+                  "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+                  "platform": "iOS",
+                  "version": "27.0",
+                  "isAvailable": false,
+                  "supportedDeviceTypes": [
+                    {"name": "iPhone 18", "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18", "productFamily": "iPhone"}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+
+        assertEquals(
+            "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro" to "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+            ConfinedIosTestRunner.selectSimulatorFromRuntimesJson(json),
+        )
+        assertEquals(
+            "com.apple.CoreSimulator.SimDeviceType.iPhone-16" to "com.apple.CoreSimulator.SimRuntime.iOS-18-4",
+            ConfinedIosTestRunner.selectSimulatorFromRuntimesJson(json, requestedRuntime = "iOS 18.4"),
+        )
+    }
+}

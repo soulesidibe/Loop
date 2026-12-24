@@ -189,6 +189,7 @@ class CoreCheckRunner(
     private val clones: CloneRoots = CloneRoots.NONE,
     private val sandbox: Result<CheckSandbox>? = null,
     private val gitSandboxes: GitSandboxes = GitSandboxes.NONE,
+    private val iosUiTestRunner: IosUiTestRunner? = null,
 ) : CheckRunner {
     override suspend fun run(
         check: CheckConfig,
@@ -214,6 +215,11 @@ class CoreCheckRunner(
             is CheckConfig.DiffPolicy -> CoreChecks.diffPolicy(check, cwd, env, clones, sandboxes = gitSandboxes)
             is CheckConfig.ChangedLineCoverage -> CoreChecks.changedLineCoverage(check, cwd, env, clones, sandboxes = gitSandboxes)
             is CheckConfig.AcceptanceCommands -> CheckResult(null, false, 0, startError = "acceptance commands run as command checks")
+            is CheckConfig.IosUiTest ->
+                iosUiTestRunner?.run(check, cwd, env) { argv, buildCwd, buildEnv, timeoutMs ->
+                    runClosedArgv(argv, buildCwd, buildEnv, timeoutMs, process)
+                }
+                    ?: couldNotStart("ios_ui_test requires the iOS test runner on macOS")
         }
 
     /**
@@ -259,6 +265,54 @@ class CoreCheckRunner(
         } finally {
             // A link the check left is deleted, never followed (Loop-244): a check that linked a folder of the home from
             // its TMPDIR would otherwise make Loop, outside the sandbox, delete the folder's files.
+            runCatching { if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) temp.deleteRecursively() }
+        }
+    }
+
+    /**
+     * Runs an explicit [argv] inside Loop's closed check sandbox with `resource = null` (used by `ios_ui_test` Step 1
+     * so `xcodebuild build-for-testing` never sees `CoreSimulatorService` or `simctl`).
+     */
+    @OptIn(ExperimentalPathApi::class)
+    private suspend fun runClosedArgv(
+        argv: List<String>,
+        cwd: Path,
+        env: Map<String, String>,
+        timeoutMs: Long,
+        process: CheckProcess,
+    ): CheckResult {
+        val built = sandbox
+        if (built == null) {
+            val run = ShellRun(start = { _, dir, _ -> SessionProcess.start(argv, dir, env, inheritEnv = false) })
+            return commandResult(run.run(argv.joinToString(" "), cwd, env, timeoutMs, keepAll = true))
+        }
+        val checks = built.getOrElse { return couldNotStart("the sandbox of the checks cannot be built: ${it.message ?: it}") }
+        val kind = checks.sandbox.kind
+        val temp =
+            runCatching { checks.newTemp() }
+                .getOrElse { return couldNotStart("cannot make the temporary folder of the check: ${it.message ?: it}") }
+        try {
+            val wrapped: SandboxedCommand =
+                try {
+                    val proxied = NetworkProxyEnv.port(env) != null
+                    val profile = checks.profile(process, cwd, temp, resource = null, networkProxy = proxied)
+                    val environment = checks.environment(env, cwd, temp)
+                    checks.sandbox.wrap(SandboxCommand(argv, cwd, environment), profile)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return couldNotStart("the $kind sandbox cannot wrap ios_ui_test build: ${e.message ?: e}")
+                }
+            try {
+                val run =
+                    ShellRun(start = { _, dir, _ -> SessionProcess.start(wrapped.argv, dir, wrapped.environment, inheritEnv = false) })
+                val result = run.run(argv.joinToString(" "), cwd, env, timeoutMs, keepAll = true)
+                val denials = if (result.startError != null) null else checks.denials(wrapped)
+                return commandResult(result).copy(sandbox = denials)
+            } finally {
+                runCatching { wrapped.release() }
+            }
+        } finally {
             runCatching { if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) temp.deleteRecursively() }
         }
     }

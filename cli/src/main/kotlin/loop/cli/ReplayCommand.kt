@@ -310,7 +310,13 @@ class ReplayCommand(
         gitSandboxes: GitSandboxes,
     ): CheckRunner {
         val allowed = agentEnvAllowedNames(workflow)
-        val runner = coreCheckRunnerOf(workflow, checkSandboxFor(workflow, host), gitSandboxes)
+        val runner =
+            coreCheckRunnerOf(
+                workflow,
+                checkSandboxFor(workflow, host),
+                gitSandboxes,
+                iosUiTestRunner = iosUiTestRunnerOf(host),
+            )
         return CheckRunner.byProcess {
             check,
             cwd,

@@ -1,0 +1,50 @@
+(version 1)
+(allow default)
+; Canary verified immediately by s.dylib via raw SYS_open (must return EPERM)
+(deny file-read* (literal "/private/etc/shells"))
+; Deny all reads in user's home folder except this simulator's container, logs, and staged products
+(deny file-read* (subpath (param "HOME")))
+(allow file-read-metadata (subpath (param "HOME")))
+(allow file-read*
+  (subpath (param "DEVICE"))
+  (subpath (param "LOGS"))
+  (subpath (param "PRODUCTS")))
+; Deny all writes except simulator device data, logs, user temp folders, and null/tty devices
+(deny file-write*)
+(allow file-write*
+  (subpath (string-append (param "DEVICE") "/data"))
+  (subpath (param "LOGS"))
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (regex #"^/dev/tty")
+  (literal "/dev/ptmx")
+  (literal "/dev/dtracehelper")
+  (regex #"^/private/var/folders/"))
+; Deny all IP network (internet and localhost unless explicitly opted in), allow unix domain sockets for simulator IPC
+(deny network*)
+(allow network* (local unix) (remote unix))
+;__LOOP_LOCALHOST_RULE__
+; Deny executing any child processes
+(deny process-exec*)
+; Deny host mach services that could spawn host processes or leak host state
+(deny mach-lookup
+  (global-name "com.apple.CoreSimulator.CoreSimulatorService")
+  (global-name "com.apple.CoreSimulator.SimLaunchHost-arm64")
+  (global-name "com.apple.CoreSimulator.SimLaunchHost-x86_64")
+  (global-name "com.apple.pasteboard.1")
+  (global-name "com.apple.pbs.fetch_services"))
+(deny appleevent-send)
+(deny lsopen)
+(deny job-creation)
+; Block WebKit, BrowserEngine, Safari, and background network XPC helpers
+(deny mach-lookup
+  (local-name-prefix "com.apple.WebKit.")
+  (global-name-prefix "com.apple.WebKit.")
+  (local-name-prefix "com.apple.BrowserEngine")
+  (global-name-prefix "com.apple.BrowserEngine")
+  (local-name-prefix "com.apple.Safari")
+  (global-name-prefix "com.apple.Safari")
+  (global-name "com.apple.nsurlsessiond")
+  (global-name "com.apple.cfnetwork.cfnetworkagent")
+  (global-name "com.apple.nehelper")
+  (global-name "com.apple.networkd"))

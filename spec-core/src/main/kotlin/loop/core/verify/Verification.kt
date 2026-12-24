@@ -168,7 +168,7 @@ class Verification(
                 when (check) {
                     is CheckConfig.AcceptanceCommands -> criteria.orEmpty().commands.map { CheckConfig.Command(it, check.timeoutMs) }
                     is CheckConfig.Command, is CheckConfig.FileExists, is CheckConfig.FileMatches, is CheckConfig.DiffPolicy,
-                    is CheckConfig.ChangedLineCoverage,
+                    is CheckConfig.ChangedLineCoverage, is CheckConfig.IosUiTest,
                     -> listOf(check)
                 }
             }.takeUnless { expanded ->

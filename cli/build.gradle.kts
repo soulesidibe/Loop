@@ -147,7 +147,7 @@ dependencies {
     implementation(project(":plugins:runner-acp"))
     // m4-01: on the runtime classpath for plugin loading, so each resource provider (m4-24) and exporter (m4-42)
     // registers through its own META-INF/services file, added by its own issue, with no Gradle change.
-    runtimeOnly(project(":plugins:resource-ios"))
+    implementation(project(":plugins:resource-ios"))
     runtimeOnly(project(":plugins:resource-android"))
     runtimeOnly(project(":plugins:export-otel"))
     // m5-03: on the runtime classpath for plugin loading, so the Seatbelt sandbox provider (m5-38) registers through its

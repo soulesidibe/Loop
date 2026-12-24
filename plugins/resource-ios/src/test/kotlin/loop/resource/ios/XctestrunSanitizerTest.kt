@@ -1,0 +1,151 @@
+package loop.resource.ios
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Unit tests for [XctestrunSanitizer] covering FormatVersion 1, FormatVersion 2, env stripping, and path checks. */
+class XctestrunSanitizerTest {
+    @Test
+    fun `sanitizes FormatVersion 1 xctestrun by stripping untrusted env and args and disabling diagnostics`() {
+        val raw =
+            Json.parseToJsonElement(
+                """
+                {
+                  "__xctestrun_metadata__": { "FormatVersion": 1 },
+                  "SampleAppUITests": {
+                    "TestHostPath": "__TESTROOT__/Debug-iphonesimulator/SampleAppUITests-Runner.app",
+                    "TestBundlePath": "__TESTHOST__/PlugIns/SampleAppUITests.xctest",
+                    "UITargetAppPath": "__TESTROOT__/Debug-iphonesimulator/SampleApp.app",
+                    "DependentProductPaths": [
+                      "__TESTROOT__/Debug-iphonesimulator/SampleApp.app",
+                      "__TESTROOT__/Debug-iphonesimulator/SampleAppUITests-Runner.app"
+                    ],
+                    "EnvironmentVariables": {
+                      "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
+                      "EVIL": "1"
+                    },
+                    "CommandLineArguments": ["--exploit"],
+                    "TestingEnvironmentVariables": {
+                      "DYLD_FRAMEWORK_PATH": "__TESTROOT__/Debug-iphonesimulator:__PLATFORMS__/iPhoneSimulator.platform/Developer/Library/Frameworks",
+                      "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
+                      "DYLD_LIBRARY_PATH": "/Users/attacker/lib",
+                      "OS_ACTIVITY_DT_MODE": "YES",
+                      "UNTRUSTED_VAR": "dropme"
+                    },
+                    "DiagnosticCollectionPolicy": 2
+                  }
+                }
+                """.trimIndent(),
+            ) as JsonObject
+
+        val sanitized = XctestrunSanitizer.sanitizeJson(raw, stripUntrustedEnv = true).getOrThrow()
+        val target = sanitized["SampleAppUITests"] as JsonObject
+
+        assertNull(target["EnvironmentVariables"])
+        assertNull(target["CommandLineArguments"])
+        assertEquals(0, (target["DiagnosticCollectionPolicy"] as JsonPrimitive).int)
+        val testingEnv = target["TestingEnvironmentVariables"] as JsonObject
+        assertTrue("DYLD_FRAMEWORK_PATH" in testingEnv)
+        assertTrue("OS_ACTIVITY_DT_MODE" in testingEnv)
+        assertFalse("DYLD_INSERT_LIBRARIES" in testingEnv)
+        assertFalse("DYLD_LIBRARY_PATH" in testingEnv)
+        assertFalse("UNTRUSTED_VAR" in testingEnv)
+    }
+
+    @Test
+    fun `sanitizes FormatVersion 2 xctestplan xctestrun`() {
+        val raw =
+            Json.parseToJsonElement(
+                """
+                {
+                  "__xctestrun_metadata__": { "FormatVersion": 2 },
+                  "TestConfigurations": [
+                    {
+                      "Name": "Default",
+                      "TestTargets": [
+                        {
+                          "BlueprintName": "AyyamUITests",
+                          "TestHostPath": "__TESTROOT__/Debug-iphonesimulator/AyyamUITests-Runner.app",
+                          "UITargetAppPath": "__TESTROOT__/Debug-iphonesimulator/Ayyam.app",
+                          "EnvironmentVariables": { "SECRET": "leak" },
+                          "DiagnosticCollectionPolicy": 1
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ) as JsonObject
+
+        val sanitized = XctestrunSanitizer.sanitizeJson(raw, stripUntrustedEnv = true).getOrThrow()
+        val configs = sanitized["TestConfigurations"] as JsonArray
+        val targets = (configs[0] as JsonObject)["TestTargets"] as JsonArray
+        val target = targets[0] as JsonObject
+
+        assertNull(target["EnvironmentVariables"])
+        assertEquals(0, (target["DiagnosticCollectionPolicy"] as JsonPrimitive).int)
+    }
+
+    @Test
+    fun `rejects bundle paths escaping __TESTROOT__ or __PLATFORMS__`() {
+        val raw =
+            Json.parseToJsonElement(
+                """
+                {
+                  "__xctestrun_metadata__": { "FormatVersion": 1 },
+                  "BadTarget": {
+                    "TestHostPath": "/Applications/Evil.app",
+                    "UITargetAppPath": "__TESTROOT__/Debug-iphonesimulator/App.app"
+                  }
+                }
+                """.trimIndent(),
+            ) as JsonObject
+
+        val result = XctestrunSanitizer.sanitizeJson(raw)
+        assertTrue(result.isFailure)
+        assertTrue("__TESTROOT__" in result.exceptionOrNull()?.message.orEmpty())
+
+        val traversal =
+            Json.parseToJsonElement(
+                """
+                {
+                  "__xctestrun_metadata__": { "FormatVersion": 1 },
+                  "BadTarget": {
+                    "TestHostPath": "__TESTROOT__/../../Users/alice/Evil.app"
+                  }
+                }
+                """.trimIndent(),
+            ) as JsonObject
+        assertTrue(XctestrunSanitizer.sanitizeJson(traversal).isFailure)
+    }
+
+    @Test
+    fun `unconfined mode preserves environment variables while still setting DiagnosticCollectionPolicy to 0`() {
+        val raw =
+            Json.parseToJsonElement(
+                """
+                {
+                  "__xctestrun_metadata__": { "FormatVersion": 1 },
+                  "AppTests": {
+                    "TestHostPath": "__TESTROOT__/Debug-iphonesimulator/App.app",
+                    "EnvironmentVariables": { "CUSTOM": "yes" },
+                    "DiagnosticCollectionPolicy": 2
+                  }
+                }
+                """.trimIndent(),
+            ) as JsonObject
+
+        val sanitized = XctestrunSanitizer.sanitizeJson(raw, stripUntrustedEnv = false).getOrThrow()
+        val target = sanitized["AppTests"] as JsonObject
+        assertTrue("EnvironmentVariables" in target)
+        assertEquals(0, (target["DiagnosticCollectionPolicy"] as JsonPrimitive).int)
+    }
+}

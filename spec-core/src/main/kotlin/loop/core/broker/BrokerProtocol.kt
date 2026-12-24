@@ -56,6 +56,8 @@ data class BrokerRequest(
     val action: String? = null,
     /** Why a `request_approval` needs its action (m5-30). */
     val reason: String? = null,
+    /** Optional test filters for `run_ui_tests`, each validated against `IosTestIdentifiers.VALID`. */
+    @SerialName("only_testing") val onlyTesting: List<String>? = null,
 )
 
 /**
@@ -108,8 +110,22 @@ object BrokerTools {
 
     /** m5-30: an approval asked of a human in the middle of a run, answered inside the turn. */
     const val REQUEST_APPROVAL = "request_approval"
+
+    /** Triggers the workflow's `ios_ui_test` check inside the turn over the host broker. */
+    const val RUN_UI_TESTS = "run_ui_tests"
     val ALL: Set<String> =
-        setOf(MOVE, COMMENT, SUBMIT_RESULT, ASK, FILE_FOLLOWUP, REQUEST_RESOURCE, RELEASE_RESOURCE, TOOL_OUTPUT, REQUEST_APPROVAL)
+        setOf(
+            MOVE,
+            COMMENT,
+            SUBMIT_RESULT,
+            ASK,
+            FILE_FOLLOWUP,
+            REQUEST_RESOURCE,
+            RELEASE_RESOURCE,
+            TOOL_OUTPUT,
+            REQUEST_APPROVAL,
+            RUN_UI_TESTS,
+        )
 }
 
 /** The env names through which an attempt's processes reach the broker. */
