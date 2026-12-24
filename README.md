@@ -537,7 +537,7 @@ On Linux, the check is `swift test`. On macOS, it is `swift test --disable-sandb
 
 When the package has remote dependencies, the macOS check starts with `GIT_CONFIG_GLOBAL=/dev/null`. SwiftPM gets them with git, and git stops when it cannot read your `~/.gitconfig`.
 
-The sandbox blocks `github.com`. If your dependencies come from there, `loop init` tells you, and writes a comment in the `sandbox:` block. To let the builds get them, set `network: { allow: [github.com:443] }` there. An agent can then reach any public repository on GitHub.
+The sandbox blocks `github.com`. If your dependencies come from there, `loop init` tells you, and writes a comment in the `sandbox:` block. To let the builds get them, set `network: { allow: [github.com:443] }` there. An agent can then reach any public repository on GitHub. To keep `github.com` closed, let Loop [copy the pinned packages on the host](docs/self-hosting.md#swift-packages-from-github).
 
 #### .NET projects
 

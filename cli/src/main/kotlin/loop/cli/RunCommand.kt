@@ -78,6 +78,7 @@ import loop.core.workflow.WorkflowFile
 import loop.core.workspace.GradleDistributions
 import loop.core.workspace.HookSandbox
 import loop.core.workspace.ShellHookRunner
+import loop.core.workspace.SwiftPackageCopies
 import loop.core.workspace.WorkspaceClones
 import loop.core.workspace.WorkspaceManager
 import loop.core.workspace.Workspaces
@@ -677,6 +678,8 @@ class RunCommand(
                     audits = audits,
                     // Loop-551: the wrapper's Gradle distribution, fetched on the host into the sandbox's own Gradle home.
                     gradleDistributions = gradleDistributionsOf(host),
+                    // Pinned GitHub Swift packages from the base branch, mirrored on the host into ~/.loop-tools/packages.
+                    swiftPackageCopies = swiftPackageCopiesOf(host),
                     // m4-30: a human is told on this terminal when a run needs them, one line per notice, under the log's lock.
                     // `terminal` is the only channel kind in M4, so a reload never changes the channel.
                     channel = TerminalChannel { line -> synchronized(sinkLock) { echo(line, err = true) } },
@@ -1065,6 +1068,13 @@ internal fun attemptAuditsOf(
  * Gradle home: the download of [host], the JDK's client bounded to Gradle's hosts unless a test fakes it.
  */
 internal fun gradleDistributionsOf(host: Host): GradleDistributions = GradleDistributions(host.gradleDownload)
+
+/**
+ * What `loop run`'s attempts mirror pinned GitHub Swift packages with, on the host, into `~/.loop-tools/packages`:
+ * the fetch of [host], git over `https` only unless a test fakes it.
+ */
+internal fun swiftPackageCopiesOf(host: Host): SwiftPackageCopies =
+    SwiftPackageCopies(SwiftPackageCopies.packagesDir(host.home), host.swiftPackageFetch)
 
 /** op-07: the name a GitHub App's installation token is redacted under, `[redacted:GITHUB_APP_TOKEN]`. */
 private const val GITHUB_APP_TOKEN = "GITHUB_APP_TOKEN"

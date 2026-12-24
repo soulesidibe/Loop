@@ -149,6 +149,7 @@ import loop.core.events.SandboxDenied
 import loop.core.events.SessionRotated
 import loop.core.events.SessionStopFailed
 import loop.core.events.StopGraceExpired
+import loop.core.events.SwiftPackageCopy
 import loop.core.events.TokenThreshold
 import loop.core.events.ToolRequestDropped
 import loop.core.events.ToolRequestEvent
@@ -252,6 +253,7 @@ import loop.core.workspace.GradleDistributions
 import loop.core.workspace.HookListener
 import loop.core.workspace.HookName
 import loop.core.workspace.HookResult
+import loop.core.workspace.SwiftPackageCopies
 import loop.core.workspace.Workspace
 import loop.core.workspace.WorkspaceClones
 import loop.core.workspace.WorkspaceHold
@@ -557,6 +559,11 @@ class Orchestrator(
      * home, once the workspace is prepared. Null, the default for tests, fetches nothing.
      */
     private val gradleDistributions: GradleDistributions? = null,
+    /**
+     * Mirrors on the host pinned `https://github.com/` Swift packages declared in `Package.resolved` on the base branch
+     * into `~/.loop-tools/packages`, once the workspace is prepared. Null, the default for tests, mirrors nothing.
+     */
+    private val swiftPackageCopies: SwiftPackageCopies? = null,
 ) {
     /**
      * bl-253: the clone workspaces of the workflow in effect, read at each git call: with `workspace.git: clone`, every
@@ -3709,6 +3716,75 @@ class Orchestrator(
             )
         }
 
+        /**
+         * Mirrors pinned `https://github.com/` Swift packages declared in `Package.resolved` on the project's base
+         * commit into `~/.loop-tools/packages`, recorded and logged. Reads only from the project repository's base
+         * commit, never from the workspace working tree, and only when `sandbox.read_home` lets a build read the copies.
+         * Never fails the attempt.
+         */
+        private suspend fun fetchSwiftPackages(
+            fetchedBase: String?,
+            configuredBase: String?,
+        ) {
+            val copies = swiftPackageCopies ?: return
+            val sandbox = workflow.config.sandbox ?: return
+            if (sandbox.none || !copies.readableIn(sandbox)) return
+            val project = workflow.path.parent
+            val baseCommit = resolveAttemptBaseRef(null, fetchedBase, configuredBase)?.let { resolveGitCommit(project, it) }
+            if (baseCommit == null) {
+                val reason = "the base commit was not found in the project, so no Swift package is copied"
+                log.log(LogLevel.WARN, "swift_package_copy", LogOutcome.FAILED, logContext(), reason = reason)
+                return
+            }
+            val prepared =
+                runInterruptible(io) {
+                    try {
+                        copies.prepare(project, baseCommit, scopedGit, sandbox.writable)
+                    } catch (e: InterruptedException) {
+                        throw e
+                    } catch (e: Exception) {
+                        SwiftPackageCopies.Prepared(
+                            listOf(
+                                SwiftPackageCopies.Copy(
+                                    "",
+                                    "",
+                                    SwiftPackageCopies.Outcome.FAILED,
+                                    SwiftPackageCopies.printable(e.describe()),
+                                    0,
+                                ),
+                            ),
+                            null,
+                        )
+                    }
+                } ?: return
+            currentCoroutineContext().ensureActive()
+            for (copy in prepared.copies) {
+                val data =
+                    mapOf(
+                        SwiftPackageCopy.URL to copy.url,
+                        SwiftPackageCopy.REVISION to copy.revision,
+                        SwiftPackageCopy.OUTCOME to copy.outcome.value,
+                        SwiftPackageCopy.DURATION_MS to copy.durationMs.toString(),
+                    ) + copy.reason?.let { mapOf(SwiftPackageCopy.REASON to it) }.orEmpty()
+                record(SwiftPackageCopy, data = data)
+                val failed = copy.outcome == SwiftPackageCopies.Outcome.FAILED
+                log.log(
+                    if (failed) LogLevel.WARN else LogLevel.INFO,
+                    "swift_package_copy",
+                    if (failed) LogOutcome.FAILED else LogOutcome.COMPLETED,
+                    logContext(),
+                    fields =
+                        mapOf(
+                            "url" to copy.url,
+                            "revision" to copy.revision,
+                            "copy" to copy.outcome.value,
+                            "duration_ms" to copy.durationMs,
+                        ),
+                    reason = copy.reason,
+                )
+            }
+        }
+
         /** Runs the attempt up to its terminal phase: its turns, then the outcome and why it ended. */
         suspend fun execute(): Executed {
             freezeAtDispatch()
@@ -3777,6 +3853,7 @@ class Orchestrator(
             this.workspace = workspace
             this.env = hookEnv
             fetchGradleDistribution(workspace.path)
+            fetchSwiftPackages(fetchedBase, configuredBase)
             val beforeRun = workspaces.beforeRun(workspace, hookEnv, hooks)
             // Spec 9.4 and spec-decisions answer 2: fatal to this attempt only.
             beforeRun?.reason?.let { return Executed(AttemptOutcome.Failed, it) }
