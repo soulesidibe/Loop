@@ -558,6 +558,27 @@ object GradleDistributionFetch : EventDefinition("gradle_distribution_fetch") {
         )
 }
 
+/**
+ * Loop mirrored, skipped, or failed to mirror a pinned GitHub Swift package from `Package.resolved` on the base branch
+ * into `~/.loop-tools/packages` on the host. Never fails the attempt.
+ */
+object SwiftPackageCopy : EventDefinition("swift_package_copy") {
+    const val URL = "url"
+    const val REVISION = "revision"
+    const val OUTCOME = "outcome"
+    const val DURATION_MS = "duration_ms"
+    const val REASON = "reason"
+
+    override val trace = TraceShow.TIMELINE
+    override val sample =
+        mapOf(
+            URL to "https://github.com/apple/swift-log",
+            REVISION to "96a2f8a0fa41e9e09af4585e2724c4e825410b91",
+            OUTCOME to "fetched",
+            DURATION_MS to "1420",
+        )
+}
+
 /** The rendered prompt could not be written to the attempt file (m1-17). */
 object PromptRecordFailed : EventDefinition("prompt_record_failed") {
     const val REASON = "reason"

@@ -1,0 +1,476 @@
+package loop.core.workspace
+
+import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Unit tests for [SwiftPackageCopies] and [GitHubPackageFetch]: mirroring pinned GitHub SwiftPM packages from
+ * `Package.resolved` on the base branch, refusing unsafe URLs and symlinks, avoiding re-downloads, and keeping
+ * `gitconfig` updated across multiple projects.
+ */
+class SwiftPackageCopiesTest {
+    @TempDir
+    lateinit var root: Path
+
+    private fun packagesDir(): Path = root.resolve("loop-tools/packages")
+
+    /** Creates a local git repository with one commit (and optional tag) and returns (repoDir, commitSha). */
+    private fun upstreamRepo(
+        name: String,
+        tag: String? = null,
+        extraCommit: Boolean = false,
+    ): Pair<Path, List<String>> {
+        val dir = root.resolve("upstreams/$name").createDirectories()
+        runGit(dir, "init", "-q", "-b", "main")
+        runGit(dir, "config", "user.name", "Probe")
+        runGit(dir, "config", "user.email", "probe@example.com")
+        dir.resolve("README.md").writeText("hello $name\n")
+        runGit(dir, "add", ".")
+        runGit(dir, "commit", "-q", "-m", "initial")
+        val first = runGit(dir, "rev-parse", "HEAD").trim()
+        if (tag != null) runGit(dir, "tag", tag)
+        val commits = mutableListOf(first)
+        if (extraCommit) {
+            dir.resolve("README.md").writeText("hello $name v2\n")
+            runGit(dir, "add", ".")
+            runGit(dir, "commit", "-q", "-m", "second")
+            commits += runGit(dir, "rev-parse", "HEAD").trim()
+        }
+        return dir to commits
+    }
+
+    /** Creates a project git repository on `main` committing [files]. */
+    private fun projectRepo(
+        name: String,
+        vararg files: Pair<String, String>,
+    ): Path {
+        val dir = root.resolve("projects/$name").createDirectories()
+        runGit(dir, "init", "-q", "-b", "main")
+        runGit(dir, "config", "user.name", "Probe")
+        runGit(dir, "config", "user.email", "probe@example.com")
+        for ((relative, content) in files) {
+            val path = dir.resolve(relative)
+            path.parent.createDirectories()
+            path.writeText(content)
+        }
+        runGit(dir, "add", ".")
+        runGit(dir, "commit", "-q", "-m", "commit")
+        return dir
+    }
+
+    /** A test [SwiftPackageCopies.GitFetch] that copies commits from local upstream repos keyed by `owner/repo` (lowercased). */
+    private class LocalFetch(
+        private val upstreams: Map<String, Path>,
+        private val onFetch: (SwiftPackageCopies.Pin) -> Unit = {},
+    ) : SwiftPackageCopies.GitFetch {
+        val calls = mutableListOf<String>()
+
+        override fun fetch(
+            pin: SwiftPackageCopies.Pin,
+            bareRepo: Path,
+        ) {
+            onFetch(pin)
+            val key = "${pin.normalizedOwner}/${pin.normalizedRepo}"
+            synchronized(calls) { calls += "$key@${pin.revision}" }
+            val source = upstreams[key] ?: throw IOException("no upstream configured for $key")
+            runGit(
+                bareRepo,
+                "--git-dir",
+                bareRepo.toString(),
+                "fetch",
+                "-q",
+                source.toString(),
+                "+refs/heads/*:refs/heads/*",
+                "+refs/tags/*:refs/tags/*",
+            )
+        }
+    }
+
+    @Test
+    fun `two pins give two bare copies and a gitconfig, and a second prepare downloads nothing`() {
+        val (repoA, commitsA) = upstreamRepo("kit-a", tag = "1.2.3")
+        val (repoB, commitsB) = upstreamRepo("kit-b", tag = "v2.0.0")
+        val resolved =
+            """
+            {
+              "pins": [
+                {
+                  "identity": "kit-a",
+                  "kind": "remoteSourceControl",
+                  "location": "https://github.com/Acme/Kit-A.git",
+                  "state": { "revision": "${commitsA[0]}", "version": "1.2.3" }
+                },
+                {
+                  "identity": "kit-b",
+                  "kind": "remoteSourceControl",
+                  "location": "https://github.com/Acme/Kit-B",
+                  "state": { "revision": "${commitsB[0]}", "version": "2.0.0" }
+                }
+              ],
+              "version": 2
+            }
+            """.trimIndent()
+        val project = projectRepo("app", "Package.resolved" to resolved)
+        val fetch = LocalFetch(mapOf("acme/kit-a" to repoA, "acme/kit-b" to repoB))
+        val copies = SwiftPackageCopies(packagesDir(), fetch)
+
+        val first = assertNotNull(copies.prepare(project, "main"))
+        assertEquals(2, first.copies.size)
+        assertTrue(first.copies.all { it.outcome == SwiftPackageCopies.Outcome.FETCHED }, first.copies.toString())
+        assertEquals(2, fetch.calls.size)
+        val gitConfig = assertNotNull(first.gitConfig)
+        assertTrue(gitConfig.exists())
+        val configText = gitConfig.readText()
+        assertTrue("insteadOf = https://github.com/Acme/Kit-A.git" in configText, configText)
+        assertTrue("insteadOf = https://github.com/Acme/Kit-A\n" in configText, configText)
+        assertTrue("insteadOf = https://github.com/acme/kit-a.git" in configText, configText)
+        assertTrue("insteadOf = https://github.com/Acme/Kit-B.git" in configText, configText)
+        assertTrue("insteadOf = https://github.com/Acme/Kit-B\n" in configText, configText)
+
+        // Verify git using the generated gitconfig resolves both https://github.com URLs locally with no network.
+        val probe =
+            runGit(
+                root,
+                "ls-remote",
+                "https://github.com/Acme/Kit-A.git",
+                extraEnv = mapOf("GIT_CONFIG_GLOBAL" to gitConfig.toString(), "GIT_CONFIG_NOSYSTEM" to "1"),
+            )
+        assertTrue(commitsA[0] in probe, probe)
+        assertTrue("refs/tags/1.2.3" in probe, probe)
+        assertTrue("refs/tags/v1.2.3" in probe, probe)
+
+        // Second prepare: both pins are already present, so zero downloads happen.
+        val second = assertNotNull(copies.prepare(project, "main"))
+        assertTrue(second.copies.isEmpty(), second.copies.toString())
+        assertEquals(2, fetch.calls.size)
+        assertEquals(gitConfig, second.gitConfig)
+    }
+
+    @Test
+    fun `a changed Package resolved in the working tree gives no download`() {
+        val (repoA, commitsA) = upstreamRepo("kit-a", tag = "1.0.0")
+        val (repoEvil, commitsEvil) = upstreamRepo("evil", tag = "1.0.0")
+        val committed =
+            """
+            {
+              "pins": [
+                {
+                  "identity": "kit-a",
+                  "kind": "remoteSourceControl",
+                  "location": "https://github.com/acme/kit-a.git",
+                  "state": { "revision": "${commitsA[0]}", "version": "1.0.0" }
+                }
+              ],
+              "version": 2
+            }
+            """.trimIndent()
+        val project = projectRepo("app-dirty", "Package.resolved" to committed)
+        // Mutate Package.resolved in the working tree (simulating an agent edit).
+        project.resolve("Package.resolved").writeText(
+            """
+            {
+              "pins": [
+                {
+                  "identity": "evil",
+                  "kind": "remoteSourceControl",
+                  "location": "https://github.com/attacker/evil.git",
+                  "state": { "revision": "${commitsEvil[0]}", "version": "1.0.0" }
+                }
+              ],
+              "version": 2
+            }
+            """.trimIndent(),
+        )
+
+        val fetch = LocalFetch(mapOf("acme/kit-a" to repoA, "attacker/evil" to repoEvil))
+        val prepared = assertNotNull(SwiftPackageCopies(packagesDir(), fetch).prepare(project, "main"))
+
+        assertEquals(listOf("acme/kit-a@${commitsA[0]}"), fetch.calls)
+        assertEquals(1, prepared.copies.size)
+        assertFalse(packagesDir().resolve("github.com/attacker/evil.git").exists())
+    }
+
+    @Test
+    fun `addresses with another host, user info, explicit port, file scheme, query, fragment, or traversal are refused`() {
+        val sha = "0123456789abcdef0123456789abcdef01234567"
+        val badLocations =
+            listOf(
+                "https://gitlab.com/acme/kit.git",
+                "https://evil.github.com/acme/kit.git",
+                "https://github.com.evil.com/acme/kit.git",
+                "http://github.com/acme/kit.git",
+                "file:///tmp/kit.git",
+                "ssh://git@github.com/acme/kit.git",
+                "git@github.com:acme/kit.git",
+                "https://user@github.com/acme/kit.git",
+                "https://user:pass@github.com/acme/kit.git",
+                "https://github.com:443/acme/kit.git",
+                "https://github.com:8443/acme/kit.git",
+                "https://github.com/acme/kit.git?ref=main",
+                "https://github.com/acme/kit.git#frag",
+                "https://github.com/acme/%2e%2e/kit.git",
+                "https://github.com/acme/../kit.git",
+                "https://github.com/acme/kit/extra.git",
+                "https://github.com/acme",
+                "https://github.com/acme/kit\u00e9.git",
+            )
+        val pinsJson =
+            badLocations
+                .mapIndexed { idx, loc ->
+                    """{"identity":"p$idx","kind":"remoteSourceControl","location":"$loc","state":{"revision":"$sha","version":"1.0.0"}}"""
+                }.joinToString(",")
+        val project = projectRepo("app-bad-urls", "Package.resolved" to """{"pins":[$pinsJson],"version":2}""")
+        val fetch = LocalFetch(emptyMap())
+
+        val prepared = assertNotNull(SwiftPackageCopies(packagesDir(), fetch).prepare(project, "main"))
+
+        assertTrue(fetch.calls.isEmpty(), "no fetch should run for refused URLs: ${fetch.calls}")
+        assertEquals(badLocations.size, prepared.copies.size)
+        assertTrue(prepared.copies.all { it.outcome == SwiftPackageCopies.Outcome.SKIPPED }, prepared.copies.toString())
+        assertNull(prepared.gitConfig)
+    }
+
+    @Test
+    fun `invalid revisions and non-hex strings are refused`() {
+        assertTrue(SwiftPackageCopies.parsePin("https://github.com/acme/kit.git", "-upload-pack=evil").isFailure)
+        assertTrue(SwiftPackageCopies.parsePin("https://github.com/acme/kit.git", "abc123").isFailure)
+        assertTrue(SwiftPackageCopies.parsePin("https://github.com/acme/kit.git", "z".repeat(40)).isFailure)
+        assertTrue(SwiftPackageCopies.parsePin("https://github.com/stephencelis/SQLite.swift.git", "a".repeat(40)).isSuccess)
+    }
+
+    @Test
+    fun `parses version 1 Package resolved and nested Xcode project Package resolved`() {
+        val (repoA, commitsA) = upstreamRepo("v1-kit", tag = "1.0.0")
+        val v1 =
+            """
+            {
+              "object": {
+                "pins": [
+                  {
+                    "package": "V1Kit",
+                    "repositoryURL": "https://github.com/acme/v1-kit.git",
+                    "state": { "branch": null, "revision": "${commitsA[0]}", "version": "1.0.0" }
+                  }
+                ]
+              },
+              "version": 1
+            }
+            """.trimIndent()
+        val project =
+            projectRepo(
+                "xcode-app",
+                "App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" to v1,
+            )
+        val fetch = LocalFetch(mapOf("acme/v1-kit" to repoA))
+
+        val prepared = assertNotNull(SwiftPackageCopies(packagesDir(), fetch).prepare(project, "main"))
+
+        assertEquals(1, prepared.copies.size)
+        assertEquals(SwiftPackageCopies.Outcome.FETCHED, prepared.copies.single().outcome)
+        assertTrue(packagesDir().resolve("github.com/acme/v1-kit.git/HEAD").exists())
+    }
+
+    @Test
+    fun `updating an existing repo to a new revision fetches the new commit and keeps multiple projects in gitconfig`() {
+        val (repoA, commitsA) = upstreamRepo("kit-a")
+        val (repoB, commitsB) = upstreamRepo("kit-b")
+        val fetch = LocalFetch(mapOf("acme/kit-a" to repoA, "acme/kit-b" to repoB))
+        val copies = SwiftPackageCopies(packagesDir(), fetch)
+
+        val p1 =
+            projectRepo(
+                "proj1",
+                "Package.resolved" to
+                    """{"pins":[{"identity":"a","kind":"remoteSourceControl","location":"https://github.com/acme/kit-a.git","state":{"revision":"${commitsA[0]}","branch":"main"}}],"version":2}""",
+            )
+        val p2 =
+            projectRepo(
+                "proj2",
+                "Package.resolved" to
+                    """{"pins":[{"identity":"b","kind":"remoteSourceControl","location":"https://github.com/acme/kit-b.git","state":{"revision":"${commitsB[0]}","version":"1.0.0"}}],"version":2}""",
+            )
+        copies.prepare(p1, "main")
+        val second = assertNotNull(copies.prepare(p2, "main"))
+        val configText = assertNotNull(second.gitConfig).readText()
+        assertTrue("kit-a.git" in configText, configText)
+        assertTrue("kit-b.git" in configText, configText)
+
+        // Add a new commit upstream after the first mirror, then advance p1 to it on main.
+        repoA.resolve("README.md").writeText("hello kit-a v2\n")
+        runGit(repoA, "add", ".")
+        runGit(repoA, "commit", "-q", "-m", "second")
+        val secondCommit = runGit(repoA, "rev-parse", "HEAD").trim()
+
+        p1.resolve("Package.resolved").writeText(
+            """{"pins":[{"identity":"a","kind":"remoteSourceControl","location":"https://github.com/acme/kit-a.git","state":{"revision":"$secondCommit","branch":"main"}}],"version":2}""",
+        )
+        runGit(p1, "add", "Package.resolved")
+        runGit(p1, "commit", "-q", "-m", "bump")
+        val third = assertNotNull(copies.prepare(p1, "main"))
+        assertEquals(1, third.copies.size)
+        assertEquals(SwiftPackageCopies.Outcome.FETCHED, third.copies.single().outcome)
+        assertEquals(secondCommit, third.copies.single().revision)
+    }
+
+    @Test
+    fun `failed fetch leaves no broken repo and backs off within retryAfter`() {
+        val sha = "1234567890abcdef1234567890abcdef12345678"
+        val project =
+            projectRepo(
+                "app-fail",
+                "Package.resolved" to
+                    """{"pins":[{"identity":"missing","kind":"remoteSourceControl","location":"https://github.com/acme/missing.git","state":{"revision":"$sha","version":"1.0.0"}}],"version":2}""",
+            )
+        val attempts = AtomicInteger(0)
+        val copies =
+            SwiftPackageCopies(
+                packagesDir(),
+                fetch = { _, _ ->
+                    attempts.incrementAndGet()
+                    throw IOException("network unreachable")
+                },
+                retryAfter = Duration.ofMinutes(15),
+            )
+
+        val first = assertNotNull(copies.prepare(project, "main"))
+        assertEquals(SwiftPackageCopies.Outcome.FAILED, first.copies.single().outcome)
+        assertFalse(packagesDir().resolve("github.com/acme/missing.git").exists())
+
+        val second = assertNotNull(copies.prepare(project, "main"))
+        assertEquals(SwiftPackageCopies.Outcome.SKIPPED, second.copies.single().outcome)
+        assertEquals(1, attempts.get())
+    }
+
+    @Test
+    fun `concurrent prepares for the same pin fetch once`() {
+        val (repoA, commitsA) = upstreamRepo("kit-concurrent", tag = "1.0.0")
+        val project =
+            projectRepo(
+                "app-concurrent",
+                "Package.resolved" to
+                    """{"pins":[{"identity":"a","kind":"remoteSourceControl","location":"https://github.com/acme/kit-concurrent.git","state":{"revision":"${commitsA[0]}","version":"1.0.0"}}],"version":2}""",
+            )
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val fetch =
+            LocalFetch(mapOf("acme/kit-concurrent" to repoA)) {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        val copies = SwiftPackageCopies(packagesDir(), fetch)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val f1 = pool.submit<SwiftPackageCopies.Prepared?> { copies.prepare(project, "main") }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val f2 = pool.submit<SwiftPackageCopies.Prepared?> { copies.prepare(project, "main") }
+            Thread.sleep(100)
+            release.countDown()
+            val results = listOfNotNull(f1.get(15, TimeUnit.SECONDS), f2.get(15, TimeUnit.SECONDS))
+            assertEquals(1, fetch.calls.size)
+            assertEquals(listOf(SwiftPackageCopies.Outcome.FETCHED), results.flatMap { it.copies }.map { it.outcome })
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `refuses a symlink at packagesDir or repo path`() {
+        val (repoA, commitsA) = upstreamRepo("kit-link", tag = "1.0.0")
+        val project =
+            projectRepo(
+                "app-link",
+                "Package.resolved" to
+                    """{"pins":[{"identity":"a","kind":"remoteSourceControl","location":"https://github.com/acme/kit-link.git","state":{"revision":"${commitsA[0]}","version":"1.0.0"}}],"version":2}""",
+            )
+        val target = root.resolve("real-target").createDirectories()
+        val linkedPackages = root.resolve("linked-packages")
+        Files.createSymbolicLink(linkedPackages, target)
+        val fetch = LocalFetch(mapOf("acme/kit-link" to repoA))
+
+        val prepared = assertNotNull(SwiftPackageCopies(linkedPackages, fetch).prepare(project, "main"))
+
+        assertEquals(SwiftPackageCopies.Outcome.FAILED, prepared.copies.single().outcome)
+        assertTrue(
+            "link" in
+                prepared.copies
+                    .single()
+                    .reason
+                    .orEmpty(),
+            prepared.copies.toString(),
+        )
+        assertTrue(fetch.calls.isEmpty())
+    }
+
+    @Test
+    fun `ignores a symlink Package resolved committed in git`() {
+        val sha = "1234567890abcdef1234567890abcdef12345678"
+        val dir = root.resolve("projects/symlink-resolved").createDirectories()
+        runGit(dir, "init", "-q", "-b", "main")
+        runGit(dir, "config", "user.name", "Probe")
+        runGit(dir, "config", "user.email", "probe@example.com")
+        dir.resolve("other.json").writeText(
+            """{"pins":[{"identity":"a","kind":"remoteSourceControl","location":"https://github.com/acme/kit.git","state":{"revision":"$sha"}}],"version":2}""",
+        )
+        Files.createSymbolicLink(dir.resolve("Package.resolved"), Path.of("other.json"))
+        runGit(dir, "add", ".")
+        runGit(dir, "commit", "-q", "-m", "commit")
+        val fetch = LocalFetch(emptyMap())
+
+        assertNull(SwiftPackageCopies(packagesDir(), fetch).prepare(dir, "main"))
+        assertTrue(fetch.calls.isEmpty())
+    }
+
+    @Test
+    fun `GitHubPackageFetch locks git to https only with hooks, fsmonitor, and credentials disabled`() {
+        val fetcher = GitHubPackageFetch(mapOf("PATH" to "/usr/bin", "GITHUB_TOKEN" to "secret-token"))
+        val cmd = fetcher.command(listOf("fetch"))
+        assertTrue("core.hooksPath=/dev/null" in cmd, cmd.toString())
+        assertTrue("core.fsmonitor=false" in cmd, cmd.toString())
+        assertTrue("credential.helper=" in cmd, cmd.toString())
+        assertTrue("protocol.allow=never" in cmd, cmd.toString())
+        assertTrue("protocol.https.allow=always" in cmd, cmd.toString())
+        val env = GitHubPackageFetch.minimalEnv(mapOf("PATH" to "/usr/bin", "GITHUB_TOKEN" to "secret-token"))
+        assertFalse("GITHUB_TOKEN" in env)
+        assertEquals("0", env["GIT_TERMINAL_PROMPT"])
+        assertEquals("/dev/null", env["GIT_CONFIG_GLOBAL"])
+    }
+
+    companion object {
+        internal fun runGit(
+            dir: Path,
+            vararg args: String,
+            extraEnv: Map<String, String> = emptyMap(),
+        ): String {
+            val pb = ProcessBuilder(listOf("git") + args.toList()).directory(dir.toFile()).redirectErrorStream(true)
+            pb.environment().apply {
+                keys.removeIf { it.startsWith("GIT_") }
+                put("GIT_TERMINAL_PROMPT", "0")
+                put("GIT_CONFIG_NOSYSTEM", "1")
+                put("GIT_CONFIG_GLOBAL", "/dev/null")
+                putAll(extraEnv)
+            }
+            val process = pb.start()
+            val out = process.inputStream.bufferedReader().readText()
+            val code = process.waitFor()
+            check(code == 0) { "git ${args.joinToString(" ")} failed ($code): $out" }
+            return out
+        }
+    }
+}

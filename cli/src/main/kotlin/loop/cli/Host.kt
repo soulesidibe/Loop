@@ -30,8 +30,10 @@ import loop.core.workflow.RunnerCheck
 import loop.core.workflow.TrackerCheck
 import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkflowLoader
+import loop.core.workspace.GitHubPackageFetch
 import loop.core.workspace.GradleDistributions
 import loop.core.workspace.HttpDownload
+import loop.core.workspace.SwiftPackageCopies
 import loop.runner.acp.AcpSettings
 import loop.runner.acp.AgyPreflight
 import loop.runner.acp.GeminiRiskReviewer
@@ -111,6 +113,8 @@ class Host(
     private val hostPathsOverride: Result<HostPaths>? = null,
     /** Loop-551: what `loop run` downloads a Gradle distribution with on the host; tests fake it, so no test reaches the network. */
     val gradleDownload: GradleDistributions.Download = HttpDownload(),
+    /** What `loop run` mirrors pinned GitHub Swift packages with on the host; tests fake it, so no test reaches the network. */
+    val swiftPackageFetch: SwiftPackageCopies.GitFetch = GitHubPackageFetch(env),
 ) {
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
