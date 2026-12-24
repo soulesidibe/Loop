@@ -987,8 +987,9 @@ internal class Merges(
         // Round 2 of PR #75 and Loop-560: a human may have moved the issue or removed a required label while the review,
         // the base read or the audit ran, so the issue is read again right before the merge call, for every wait.
         current = stillActive(wait) ?: return null
-        // Its acceptance criteria or judgment_calls may have changed since the gate read them, before the review.
+        // Its acceptance criteria, judgment_calls or checks may have changed since the gate read them, before the review.
         passedRisk?.let { gate.judgmentCallsAfterReview(wait, current, workflow(), it) }?.let { return autoMergeFallBack(wait, it) }
+        passedRisk?.let { gate.unconfinedSimulatorAfterReview(workflow(), it) }?.let { return autoMergeFallBack(wait, it) }
         // bl-181: a wait that cannot say Loop called the merge is not merged now, the next tick tries again. Loop-560: the
         // write reads the stored wait again, so a wait sent back since is kept, and nothing is merged.
         val calling = wait.callingMerge()
