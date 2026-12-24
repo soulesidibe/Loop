@@ -7,6 +7,7 @@ import loop.api.ActionsRuns
 import loop.api.Mergeability
 import loop.core.verify.DiffEntry
 import loop.core.workflow.AutoMergeConfig
+import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
 import loop.core.workflow.CiNoRun
 import loop.core.workflow.DenyGuard
@@ -416,6 +417,31 @@ class AutoMergeTest {
     @Test
     fun `a diff_base_unpinned event on the delivered attempt fails diff_base_pinned`() {
         assertEquals(listOf(AutoMergeCondition.DIFF_BASE_PINNED), failed(holding.copy(unpinned = true)))
+    }
+
+    @Test
+    fun `a check holding an unconfined ios-simulator fails unconfined_simulator`() {
+        val failure = AutoMerge.failures(holding.copy(unconfinedSimulator = true)).single()
+        assertEquals(AutoMergeCondition.UNCONFINED_SIMULATOR, failure.condition)
+        assertEquals("unconfined_simulator", failure.condition.wire)
+        assertContains(failure.reason, "ios-simulator")
+        assertContains(failure.reason, "outside the sandbox")
+    }
+
+    @Test
+    fun `hasUnconfinedSimulator detects ios-simulator on command checks and ignores other resources`() {
+        assertTrue(AutoMerge.hasUnconfinedSimulator(listOf(CheckConfig.Command("xcodebuild test", resource = "ios-simulator"))))
+        assertTrue(AutoMerge.hasUnconfinedSimulator(listOf(CheckConfig.Command("xcodebuild test", resource = " iOS-Simulator "))))
+        assertEquals(
+            false,
+            AutoMerge.hasUnconfinedSimulator(
+                listOf(
+                    CheckConfig.Command("./gradlew test"),
+                    CheckConfig.Command("./gradlew connectedCheck", resource = "android-device"),
+                    CheckConfig.DiffPolicy(emptyList()),
+                ),
+            ),
+        )
     }
 
     @Test

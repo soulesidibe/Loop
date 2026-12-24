@@ -2153,6 +2153,44 @@ class AutoMergeOrchestratorTest {
             assertCiFellBack(run, "cannot read whether pull request #7 is mergeable: 404 Not Found")
         }
 
+    @Test
+    fun `policy auto with an ios-simulator check falls back and names the reason`() =
+        runTest {
+            val run =
+                autoMerge(
+                    workflow(
+                        checks =
+                            listOf(
+                                CheckConfig.Command("xcodebuild test", resource = "ios-simulator"),
+                                everyGuard,
+                            ),
+                    ),
+                )
+
+            assertTrue(run.fellBack())
+            assertEquals(emptyList(), run.remote.merges)
+            val fallback = run.sink.events.last { it.kind == AutoMergeFallback.name }
+            assertEquals("unconfined_simulator", fallback.data[AutoMergeFallback.CONDITIONS])
+            assertContains(fallback.data[AutoMergeFallback.REASON].orEmpty(), "ios-simulator")
+            assertContains(run.comment, "unconfined_simulator")
+        }
+
+    @Test
+    fun `policy auto with an ios-simulator holdout check also falls back`() =
+        runTest {
+            val run =
+                autoMerge(
+                    workflow(
+                        holdout = listOf(CheckConfig.Command("xcodebuild test", resource = "ios-simulator")),
+                    ),
+                )
+
+            assertTrue(run.fellBack())
+            assertEquals(emptyList(), run.remote.merges)
+            val fallback = run.sink.events.last { it.kind == AutoMergeFallback.name }
+            assertContains(fallback.data[AutoMergeFallback.CONDITIONS].orEmpty(), "unconfined_simulator")
+        }
+
     private companion object {
         val PROJECT = ProjectId("p1")
 

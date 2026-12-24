@@ -11,6 +11,7 @@ import loop.core.reactions.ChangesRequestedReaction
 import loop.core.verify.DiffEntry
 import loop.core.verify.ProtectedPaths
 import loop.core.workflow.AutoMergeConfig
+import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
 import loop.core.workflow.CiNoRun
 import loop.core.workflow.DenyGuard
@@ -53,6 +54,9 @@ enum class AutoMergeCondition(
      * first dispatch. Holds under `allow`, the default.
      */
     JUDGMENT_CALLS("judgment_calls"),
+
+    /** No visible or holdout check holds an unconfined `ios-simulator` resource, which runs code outside the sandbox. */
+    UNCONFINED_SIMULATOR("unconfined_simulator"),
 
     /**
      * No change request of a trusted reviewer stands, on any head (bl-265): GitHub keeps one in force until its reviewer
@@ -119,6 +123,7 @@ data class AutoMergeFacts(
     val unpinned: Boolean,
     val testGlobs: List<String> = emptyList(),
     val criteria: CriteriaFacts? = null,
+    val unconfinedSimulator: Boolean = false,
 )
 
 /**
@@ -172,6 +177,19 @@ object AutoMerge {
                 reason(condition, facts)?.let { FailedCondition(condition, it) }
             }
         }
+
+    /**
+     * Whether any check in [checks] uses an unconfined iOS simulator, such as a `command` check declaring
+     * `resource: ios-simulator`: agent code then runs outside the sandbox, so auto merge never merges.
+     */
+    fun hasUnconfinedSimulator(checks: List<CheckConfig>): Boolean =
+        checks.any { check ->
+            check is CheckConfig.Command && check.resource?.trim()?.equals(IOS_SIMULATOR_RESOURCE, ignoreCase = true) == true
+        }
+
+    /** The [AutoMergeCondition.UNCONFINED_SIMULATOR] failure when [checks] holds an unconfined simulator, else null. */
+    fun unconfinedSimulatorFailure(checks: List<CheckConfig>): FailedCondition? =
+        if (hasUnconfinedSimulator(checks)) FailedCondition(AutoMergeCondition.UNCONFINED_SIMULATOR, UNCONFINED_SIMULATOR_REASON) else null
 
     /**
      * The [AutoMergeCondition.JUDGMENT_CALLS] condition on [criteria], null when it holds. Read with the other hard
@@ -373,6 +391,7 @@ object AutoMerge {
                 } else {
                     null
                 }
+            AutoMergeCondition.UNCONFINED_SIMULATOR -> if (facts.unconfinedSimulator) UNCONFINED_SIMULATOR_REASON else null
         }
 
     /**
@@ -442,4 +461,7 @@ object AutoMerge {
         "Loop runs a criterion that starts with a command in backticks and the word passes, such as: `./gradlew build` passes."
     private const val CHANGES_REQUESTED = "CHANGES_REQUESTED"
     private const val SHORT_SHA = 12
+    private const val IOS_SIMULATOR_RESOURCE = "ios-simulator"
+    private const val UNCONFINED_SIMULATOR_REASON =
+        "a check holds an unconfined ios-simulator resource, which runs code outside the sandbox"
 }

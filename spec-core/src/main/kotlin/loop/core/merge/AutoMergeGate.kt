@@ -163,6 +163,7 @@ internal class AutoMergeGate(
                 unpinned = list.any { it.kind == DiffBaseUnpinned.name },
                 testGlobs = testGlobs,
                 criteria = if (waitsForJudgmentCalls) criteriaFacts(verification, issue) else null,
+                unconfinedSimulator = AutoMerge.hasUnconfinedSimulator(kind.checks + kind.holdout),
             )
         var failures = AutoMerge.failures(facts)
         events.exceptionOrNull()?.let { error ->
@@ -216,6 +217,19 @@ internal class AutoMergeGate(
                 { AutoMerge.judgmentCallsFailure(criteriaFacts(verificationOf(wait, it), issue)) },
                 { FailedCondition(AutoMergeCondition.JUDGMENT_CALLS, eventsUnread(it)) },
             ) ?: return null
+        return fallBack(listOf(failure), risk, null, "${failure.condition.wire}: ${failure.reason}")
+    }
+
+    /**
+     * The `unconfined_simulator` condition again, right before the merge, in case [workflow] was reloaded during the
+     * review to add an unconfined `ios-simulator` check.
+     */
+    fun unconfinedSimulatorAfterReview(
+        workflow: WorkflowFile,
+        risk: RiskAssessment,
+    ): GateOutcome.FallBack? {
+        val kind = workflow.config.kinds?.code ?: return null
+        val failure = AutoMerge.unconfinedSimulatorFailure(kind.checks + kind.holdout) ?: return null
         return fallBack(listOf(failure), risk, null, "${failure.condition.wire}: ${failure.reason}")
     }
 
