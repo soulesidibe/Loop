@@ -110,7 +110,7 @@ Never open a folder that holds a login, such as `~/.config` or `~/.aws`. `loop i
 
 The test guards refute a result that deletes tests, skips tests or weakens assertions. For a language that Loop knows, its name is enough: `languages: [python]`. The [list of these languages](spec-decisions.md#the-languages-a-workflow-names-in-guardslanguages-extension) is in the decisions.
 
-On macOS, `loop init` counts the tests in the files that git tracks. When it finds tests in the languages that Loop knows, it turns on the guards for these languages. The guards then read no test of another language, until you add its patterns.
+On macOS, `loop init` counts the tests in the files that git tracks. When it finds tests in the languages that Loop knows, it turns on the guards for these languages. The guards then read no test of another language, until you add it. When you add tests in another language that Loop knows, `loop doctor` and `loop run` warn you. For a language that Loop does not know, there is no warning.
 
 For any other language, describe its tests. When `loop init` finds no test, it writes the example below as a comment. To use it:
 

@@ -4856,6 +4856,25 @@ warn  guards: zig, no test found in 7 files, the test pattern finds nothing. Fix
 
 The tests are in `spec-core/src/test/kotlin/loop/core/verify/TestCountsTest.kt` and `cli/src/test/kotlin/loop/cli/DoctorCommandTest.kt`.
 
+### The warning for tests that the guards do not read (extension)
+
+A project can have tests in a language that `guards.languages` does not name. The guards then see no deleted test in this language, and nothing said so. For example, a user adds Python tests to a Kotlin project after `loop init`. `loop doctor` and the start of `loop run` now warn:
+
+```text
+warn  guards: this project has Python tests, but the guards do not read them. Fix: add python to kinds.code.verify.guards.languages.
+loop run: warning: this project has Python tests, but the guards do not read them. Add python to kinds.code.verify.guards.languages.
+```
+
+- **It is only a warning.** It does not stop `loop run`. It does not change a verdict, an exit code or `WORKFLOW.md`, and it turns no language on. The user decides what the guards read.
+- **When Loop looks.** A kind must have `guards.deny`. Loop looks for the tests of every language that it knows by name. Kinds with the same gap share one warning, which names the list of each kind.
+- **A test, not a file.** The `test` pattern of the language must find at least one test. Thus a `.rs` file with no `#[test]` gives no warning.
+- **The files.** Loop reads only the files that git tracks, and it leaves out the [vendored folders](#the-guards-and-the-acceptance-commands-of-loop-init-extension), as `loop init` does. It also leaves out each file that the globs of a language of the kind match, a map of the user included. Loop does not check that this language finds the tests: the [count of `loop doctor`](#the-tests-that-loop-doctor-counts-extension) shows it. A map also covers the language that has the same name.
+- **`kotest` and `quick`.** The guards always read Kotlin and Swift test files, but their patterns miss the specs of Kotest and Quick. So Loop counts the tests twice, with the built in language and with the one that replaces it. When the replacement finds more tests, the warning tells the user to name it. A test file must also import `io.kotest.core.spec` or `Quick`. Without this rule, a sample in a string of a JUnit test looked like a Kotest spec.
+- **No setting turns it off.** The user names the language, or describes it in a map. Then the warning stops.
+- **The limit.** The search ends after 5 seconds, git included. The count of one language ends after 2 seconds. When Loop finds no test before the limit, or when git fails, there is no warning. For `kotest` and `quick`, the count of the built in language must also end. `loop run` then starts as before.
+
+The tests are in `cli/src/test/kotlin/loop/cli/UnreadTestsTest.kt`.
+
 ### A tool that `loop init` does not know (extension)
 
 `WORKFLOW.md` could already hold the setup of any language. But the user had to find each key and write it by hand. Now `loop init` helps with it, and [`custom-language.md`](custom-language.md) explains each part. A new language needs no new version of Loop.
@@ -4876,7 +4895,7 @@ On macOS, `loop init` now writes the readiness section, `diff_policy`, `acceptan
 
 - **The languages come from the tests, not from the type of the project.** A Go service can have JavaScript tests. So `TestLanguageFinder` counts the tests of every language that Loop knows, in the files that git tracks. It uses `TestCounts`, as `loop doctor` does, so both count the same way. `loop init` writes the languages that have at least one test.
 - **`kotest` and `quick`.** Each one replaces a built in language, and one file has one reader. So `loop init` counts them apart. It writes `kotest` in place of `kotlin`, or `quick` in place of `swift`, when the replacement finds more tests. It also does so when both counts stop before the first test. The replacement reads all that the built in language reads, so no test is lost.
-- **Vendored tests do not count.** The tests of a library in `node_modules`, `bower_components`, `vendor`, `third_party`, `Pods` or `Carthage` are not the tests of the project. They do not turn the test guards on. A folder such as `packages` or `external` counts, because a project can use this name for its own code. The guards and `loop doctor` still read vendored tests that git tracks. So the doctor can show more tests than `loop init` counted.
+- **Vendored tests do not count.** The tests of a library in `node_modules`, `bower_components`, `vendor`, `third_party`, `Pods`, `Carthage` or `.build` are not the tests of the project. They do not turn the test guards on. A folder such as `packages` or `external` counts, because a project can use this name for its own code. The guards and `loop doctor` still read vendored tests that git tracks. So the doctor can show more tests than `loop init` counted.
 - **`kotlin` and `swift` are in the list when they have tests.** The guards always read them. The name shows the user what the guards read.
 - **The count has a limit.** It stops after 5 seconds, or after 2 seconds for one language. It tries no glob on a file whose extension is of no known language. When a count stops before the first test, `loop init` still writes the language if it has test files.
 - **No test gives no `deny`.** The deny guards pass when they read no test. An active `deny` would then look like a proof that no test was lost. So `deny` and `languages` are a comment that tells the user how to turn them on. After a yes to auto merge, the comment says that auto merge is held.

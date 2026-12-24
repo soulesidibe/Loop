@@ -228,7 +228,7 @@ class DoctorCommand(
         }
         if (draft != null) lines += readerLines(draft)
         draft?.let { androidSdkLine(it) }?.let { lines += it }
-        if (draft != null) lines += guardsBaseLines(draft) + guardLines(draft)
+        if (draft != null) lines += guardsBaseLines(draft) + guardLines(draft) + unreadTestsLines(draft)
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
         // Lines name secrets, never their values; the redactor is a second guard over the values read.
@@ -355,6 +355,10 @@ class DoctorCommand(
         val names = shown.groupingBy { it.name }.eachCount()
         return shown.map { it.line(alone = names[it.name] == 1) }
     }
+
+    /** A warning per language whose tests the guards of [workflow] do not read, the one of `loop run` ([unreadTests]). */
+    private fun unreadTestsLines(workflow: WorkflowFile): List<DoctorLine> =
+        unreadTests(workflow, host.rawEnv).map { DoctorLine(Status.WARN, GUARDS, it.found, it.fix) }
 
     private fun javaLine(machine: DoctorMachine): DoctorLine {
         val source = javaSource(machine.javaHome, machine.installHome, host.env("JAVA_HOME"))

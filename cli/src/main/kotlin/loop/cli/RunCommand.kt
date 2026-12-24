@@ -295,6 +295,8 @@ class RunCommand(
         guardWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
         // Loop-469: so does a comment reader that cannot run, rather than on each tick an approver comments.
         commentReaderWarning(workflow, host.rawEnv)?.let { warn(redactor.redact(it)) }
+        // The tests that the deny guards do not read: said once at startup, and nothing else depends on it.
+        unreadTests(workflow, host.rawEnv).forEach { warn(redactor.redact(it.warning)) }
         // m5-24: the host paths of the hook profile, read once, when the first sandboxed hook needs them.
         val hookHostPaths by lazy { HostPaths.read(host.rawEnv) }
         val workspacesOf = { wf: WorkflowFile ->

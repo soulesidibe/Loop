@@ -2,6 +2,7 @@ package loop.cli.starter
 
 import loop.cli.InitCommandFixture
 import loop.core.verify.WorkspaceGit
+import loop.core.workflow.TestLanguage
 import org.junit.jupiter.api.BeforeEach
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -95,6 +96,7 @@ internal class TestLanguageFinderTest : InitCommandFixture() {
                 "third_party/googletest/a_test.go" to go,
                 "ios/Pods/Lib/Tests/ATests.swift" to "func testAdds() {}\n",
                 "Carthage/Checkouts/Lib/Tests/ATests.swift" to "func testAdds() {}\n",
+                ".build/checkouts/lib/Tests/ATests/ATests.swift" to "func testAdds() {}\n",
                 "main.py" to "pass\n",
             )
 
@@ -119,6 +121,22 @@ internal class TestLanguageFinderTest : InitCommandFixture() {
         assertEquals("go", found.likely)
         repo.git("rm", "--quiet", "--cached", "a.go", "b.go", "x.py")
         assertNull(TestLanguageFinder(WorkspaceGit(repo.env)).find(project).likely)
+    }
+
+    @Test
+    fun `an unread language needs a test that the count found, so a count that stops before it gives none`() {
+        files("a_test.go" to "func TestA(t *testing.T) {}\n")
+        repo.git("add", ".")
+        val unread = { perLanguage: Duration ->
+            TestLanguageFinder(WorkspaceGit(repo.env), perLanguage = perLanguage)
+                .unread(project, setOf(TestLanguage.BUILT_IN))
+                .values
+                .single()
+                .map { it.name }
+        }
+
+        assertEquals(listOf("go"), unread(TestLanguageFinder.PER_LANGUAGE))
+        assertEquals(emptyList(), unread(Duration.ZERO))
     }
 
     @Test
