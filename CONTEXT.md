@@ -135,9 +135,9 @@ A long lived branch, `release/<name>`, where the issues of one milestone land. S
 _Avoid_: Feature branch, milestone branch
 
 **Auto merge condition**:
-One hard veto of conditional auto merge (m2-28, story 100). Loop reads the conditions right before the merge of a pull request that the `auto` policy approved. The conditions are `verified`, `merge_check`, `ci`, `no_lost_tests`, `protected_paths`, `diff_size`, `diff_base_pinned`, `judgment_calls` and `no_change_request`. If any one condition fails, Loop falls back to the `human` policy, and the comment names the condition.
+One hard veto of conditional auto merge (m2-28, story 100). Loop reads the conditions right before the merge of a pull request that the `auto` policy approved. The conditions are `verified`, `merge_check`, `ci`, `no_lost_tests`, `protected_paths`, `diff_size`, `diff_base_pinned`, `judgment_calls`, `unconfined_simulator` and `no_change_request`. If any one condition fails, Loop falls back to the `human` policy, and the comment names the condition.
 
-`judgment_calls` applies only with `auto_merge.judgment_calls: wait`. Loop reads it before the merge risk review and again right before the merge. `no_change_request` (bl-265) means that no change request of a trusted reviewer stands, on any head. Loop reads it with `ci`, after the merge risk review.
+`judgment_calls` applies only with `auto_merge.judgment_calls: wait`. Loop reads it before the merge risk review and again right before the merge. `unconfined_simulator` means that no check of the kind, visible or holdout, holds an iOS simulator. The code that such a check runs can leave the sandbox. Loop reads this condition at the same two times. `no_change_request` (bl-265) means that no change request of a trusted reviewer stands, on any head. Loop reads it with `ci`, after the merge risk review.
 _Avoid_: Merge gate (for one condition), rule, check (a check is part of the verify contract)
 
 **Merge risk assessment**:

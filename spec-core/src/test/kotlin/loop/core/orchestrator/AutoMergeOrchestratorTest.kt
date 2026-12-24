@@ -2153,42 +2153,63 @@ class AutoMergeOrchestratorTest {
             assertCiFellBack(run, "cannot read whether pull request #7 is mergeable: 404 Not Found")
         }
 
-    @Test
-    fun `policy auto with an ios-simulator check falls back and names the reason`() =
-        runTest {
-            val run =
-                autoMerge(
-                    workflow(
-                        checks =
-                            listOf(
-                                CheckConfig.Command("xcodebuild test", resource = "ios-simulator"),
-                                everyGuard,
-                            ),
-                    ),
-                )
+    private val simulatorCheck = CheckConfig.Command("xcodebuild test", resource = "ios-simulator")
 
-            assertTrue(run.fellBack())
-            assertEquals(emptyList(), run.remote.merges)
-            val fallback = run.sink.events.last { it.kind == AutoMergeFallback.name }
-            assertEquals("unconfined_simulator", fallback.data[AutoMergeFallback.CONDITIONS])
-            assertContains(fallback.data[AutoMergeFallback.REASON].orEmpty(), "ios-simulator")
-            assertContains(run.comment, "unconfined_simulator")
+    @Test
+    fun `condition unconfined_simulator, a check that holds an ios-simulator falls back and the comment says so`() =
+        runTest {
+            val run = autoMerge(workflow(checks = listOf(simulatorCheck, everyGuard)))
+
+            assertFellBack(run, "unconfined_simulator", "a check holds an unconfined ios-simulator resource")
         }
 
     @Test
-    fun `policy auto with an ios-simulator holdout check also falls back`() =
+    fun `condition unconfined_simulator, a holdout check that passed and holds an ios-simulator falls back without naming it`() =
         runTest {
             val run =
                 autoMerge(
-                    workflow(
-                        holdout = listOf(CheckConfig.Command("xcodebuild test", resource = "ios-simulator")),
-                    ),
+                    workflow(holdout = listOf(simulatorCheck)),
+                    wait = { autoWait(clean(it), checks = "- check 0, ./gradlew test: passed\n- hidden check 1: passed") },
                 )
 
-            assertTrue(run.fellBack())
-            assertEquals(emptyList(), run.remote.merges)
-            val fallback = run.sink.events.last { it.kind == AutoMergeFallback.name }
-            assertContains(fallback.data[AutoMergeFallback.CONDITIONS].orEmpty(), "unconfined_simulator")
+            assertFellBack(run, "unconfined_simulator", "a check holds an unconfined ios-simulator resource")
+            assertFalse("xcodebuild" in run.comment, "the comment does not name the holdout check")
+        }
+
+    /** One auto merge whose workflow [reloaded] replaces while the reviewer runs. */
+    private suspend fun TestScope.reloadedDuringReview(reloaded: WorkflowFile): Run {
+        lateinit var orchestrator: Orchestrator
+        var changed = false
+        val reviewer =
+            reviewer().apply {
+                during = {
+                    changed = true
+                    orchestrator.tick()
+                }
+            }
+        return autoMerge(
+            reviewer = reviewer,
+            preflight = { started -> PreflightCheck { PreflightResult.Ok(if (changed) reloaded else started) } },
+            started = { orchestrator = it },
+        )
+    }
+
+    @Test
+    fun `a reload that adds an ios-simulator check while the reviewer runs falls back`() =
+        runTest {
+            val run = reloadedDuringReview(workflow(checks = listOf(simulatorCheck, everyGuard)).copy(sourceHash = "simulator"))
+
+            assertEquals(1, run.sink.all("config_reloaded").size, "the reload happened during the review")
+            assertFellBack(run, "unconfined_simulator", "a check holds an unconfined ios-simulator resource")
+        }
+
+    @Test
+    fun `a reload that adds an ios-simulator holdout check while the reviewer runs falls back`() =
+        runTest {
+            val run = reloadedDuringReview(workflow(holdout = listOf(simulatorCheck)).copy(sourceHash = "simulator"))
+
+            assertEquals(1, run.sink.all("config_reloaded").size, "the reload happened during the review")
+            assertFellBack(run, "unconfined_simulator", "a check holds an unconfined ios-simulator resource")
         }
 
     private companion object {

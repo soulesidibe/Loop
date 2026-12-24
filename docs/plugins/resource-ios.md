@@ -132,7 +132,7 @@ xcodebuild test -scheme App -destination "id=$LOOP_RESOURCE_UDID" \
 
 The check must look up `com.apple.CoreSimulator.CoreSimulatorService`, and `xcrun simctl spawn <udid> <host binary>` asks CoreSimulator to run any host command, with no dialog, outside the profile. So the commands an iOS check runs, the agent's build scripts and tests included, are not inside the boundary: they run outside every rule of the profile, so they can read, write and run anything as the owner. They can read the holdout folder, `~/.ssh`, `~/.config/gh` and Loop's keychain file. The access to processes outside the profile adds nothing to that: `simctl spawn` can already signal them. Running only the simulator steps host side would not close it, since the app and the test bundle are agent written. How to close it is open question 11 of the M5 spec, not decided. Until it is, a kind whose checks hold an iOS simulator is not sandboxed against the agent's code in any sense that matters for secrets, whatever `sandbox.kind` says.
 
-Because those checks run outside the sandbox, `policy: auto` never merges when any visible or holdout check holds `resource: ios-simulator`. The auto merge gate fails the `unconfined_simulator` condition and falls back to human approval with the reason in the comment.
+So Loop never merges on its own when a check of the `code` kind, visible or holdout, has `resource: ios-simulator`. The auto merge condition `unconfined_simulator` fails, and the comment gives the reason. The result then waits for `loop approve`, which merges it.
 
 ## Limits
 

@@ -107,7 +107,8 @@ data class CriteriaFacts(
  * the [mergedHead] and the head the provider shows, [shownHead], the [denyGuards] of the kind's `diff_policy`, the
  * [diff] against the checked base, the [autoMerge] config, whether the attempt recorded `diff_base_unpinned`,
  * [unpinned], and the [testGlobs] of the guards' languages, whose files `diff_size` does not count (bl-96). [criteria] is
- * read under `judgment_calls: wait` only, null otherwise. The CI condition reads [CiFacts] instead, later.
+ * read under `judgment_calls: wait` only, null otherwise. [unconfinedSimulator] is whether a check of the kind holds an iOS
+ * simulator, see [AutoMerge.hasUnconfinedSimulator]. The CI condition reads [CiFacts] instead, later.
  */
 data class AutoMergeFacts(
     val verifiedVerdict: Boolean,
