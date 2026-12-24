@@ -64,7 +64,7 @@ internal class StarterCheck(
     val iosUiTest: IosUiTestStarter? = null,
     /** Ready Xcode analysis used by interactive `loop init` to ask for scheme and UI test mode. */
     val iosPlan: XcodeProject.XcodePlan.Ready? = null,
-    /** Optional `workspace.hooks.after_create` command (such as `xcodegen generate`). */
+    /** Optional `hooks.after_create` command (such as `xcodegen generate`). */
     val afterCreateHook: String? = null,
     /** Extra prompt paragraphs added to `WORKFLOW.md` for this check (such as `run_ui_tests` guidance). */
     val promptNotes: List<String> = emptyList(),
@@ -205,6 +205,11 @@ internal class SandboxSetup(
      * open it. When this project is known to need the host, say it in [StarterCheck.nextSteps] too.
      */
     val closedHosts: List<String> = emptyList(),
+    /**
+     * Whether [env] gives git a config with no name and no email. The agent gets the same config, so init also writes
+     * the name and the email of the user in `sandbox.env`, for the commits of the agent.
+     */
+    val gitIdentity: Boolean = false,
 ) {
     /** This setup with [other] after it, for a type that builds on another one. */
     operator fun plus(other: SandboxSetup): SandboxSetup =
@@ -217,6 +222,7 @@ internal class SandboxSetup(
             readHomeNames = readHomeNames + other.readHomeNames,
             hosts = hosts + other.hosts,
             closedHosts = closedHosts + other.closedHosts,
+            gitIdentity = gitIdentity || other.gitIdentity,
         )
 
     companion object {

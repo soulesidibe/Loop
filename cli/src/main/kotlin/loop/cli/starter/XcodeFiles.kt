@@ -240,7 +240,9 @@ internal class XcodeFiles(
     /** The packages that `Package.resolved` pins, those that other packages need included, or null without a readable one. */
     val pinnedPackages: List<RemotePackage>? by lazy { packageResolved?.let { parsePins(it.projectText()) } }
 
-    private val parsed: Map<Path, PbxProject?> by lazy { workspaceProjects.associateWith { parsePbxProject(it, plistToJson) } }
+    private val parsed: Map<Path, PbxProject?> by lazy {
+        workspaceProjects.associateWith { parsePbxProject(it, plistToJson, boundary = folder.path) }
+    }
 
     /** Parsed `project.pbxproj` of [primaryProject], or null when absent or unreadable. */
     val parsedProject: PbxProject? by lazy { primaryProject?.let { parsed[it] } }
@@ -363,10 +365,14 @@ internal class XcodeFiles(
                 }
         }
 
-        /** Parses `<project>.xcodeproj/project.pbxproj` using [readPlist]. */
+        /**
+         * Parses `<project>.xcodeproj/project.pbxproj` using [readPlist]. An `.xcconfig` is read only inside [boundary],
+         * the repository: a project in a subfolder often keeps its `.xcconfig` files beside that folder.
+         */
         internal fun parsePbxProject(
             projectDir: Path,
             readPlist: (Path) -> JsonObject? = ::defaultReadPlist,
+            boundary: Path = projectDir.parent ?: projectDir,
         ): PbxProject? {
             val pbxFile = projectDir.resolve("project.pbxproj")
             if (!pbxFile.isRegularFile()) return null
@@ -375,11 +381,12 @@ internal class XcodeFiles(
             val rootId = root.str("rootObject") ?: return null
             val projectObj = objects[rootId] as? JsonObject ?: return null
 
-            val projectRoot = projectDir.parent ?: projectDir
+            val projectRoot = (projectDir.parent ?: projectDir).toAbsolutePath().normalize()
+            val xcconfigs = XcconfigRoots(projectRoot, boundary.toAbsolutePath().normalize())
             val mainGroupId = projectObj.str("mainGroup")
-            val filePaths = resolveFilePaths(objects, mainGroupId, projectRoot)
+            val filePaths = resolveFilePaths(objects, mainGroupId, xcconfigs)
 
-            val projectSettings = readBuildSettings(objects, projectObj.str("buildConfigurationList"), projectRoot, filePaths)
+            val projectSettings = readBuildSettings(objects, projectObj.str("buildConfigurationList"), xcconfigs, filePaths)
             val targetIds = (projectObj["targets"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             val targets =
                 targetIds.mapNotNull { id ->
@@ -387,7 +394,7 @@ internal class XcodeFiles(
                     if (obj.str("isa") != "PBXNativeTarget") return@mapNotNull null
                     val name = obj.str("name") ?: return@mapNotNull null
                     val productType = obj.str("productType")
-                    val targetSettings = readBuildSettings(objects, obj.str("buildConfigurationList"), projectRoot, filePaths)
+                    val targetSettings = readBuildSettings(objects, obj.str("buildConfigurationList"), xcconfigs, filePaths)
                     val merged = projectSettings + targetSettings
                     Target(
                         name = name,
@@ -415,7 +422,7 @@ internal class XcodeFiles(
             val synchronizedGroups =
                 objects.values
                     .mapNotNull { it as? JsonObject }
-                    .filter { it.str("isa") == "PBXFileSystemSynchronizedRootGroup" }
+                    .filter { it.str("isa") == SYNCHRONIZED_GROUP }
                     .mapNotNull { it.str("path") ?: it.str("name") }
                     .sorted()
 
@@ -489,7 +496,7 @@ internal class XcodeFiles(
         private fun readBuildSettings(
             objects: JsonObject,
             configListId: String?,
-            projectRoot: Path,
+            roots: XcconfigRoots,
             filePaths: Map<String, Path>,
         ): Map<String, String> {
             val listObj = configListId?.let { objects[it] as? JsonObject } ?: return emptyMap()
@@ -502,10 +509,8 @@ internal class XcodeFiles(
                     ?: configs.firstOrNull()
                     ?: return emptyMap()
             val xcconfigSettings =
-                chosen
-                    .str("baseConfigurationReference")
-                    ?.let { refId -> resolveXcconfigPath(refId, objects, projectRoot, filePaths) }
-                    ?.let { path -> parseXcconfig(path, projectRoot) }
+                resolveXcconfigPath(chosen, objects, roots, filePaths)
+                    ?.let { path -> parseXcconfig(path, roots.boundary) }
                     .orEmpty()
             val settings = chosen["buildSettings"] as? JsonObject
             val inlineSettings =
@@ -528,10 +533,20 @@ internal class XcodeFiles(
             return xcconfigSettings + inlineSettings
         }
 
+        /**
+         * Where the paths of a project start, [project], the folder of its `.xcodeproj`, and how far an `.xcconfig` may
+         * be from it, [boundary], the repository. Both are absolute and normalized.
+         */
+        private class XcconfigRoots(
+            val project: Path,
+            val boundary: Path,
+        )
+
+        /** The path of each file reference and each synchronized folder under the main group, by its id. */
         private fun resolveFilePaths(
             objects: JsonObject,
             mainGroupId: String?,
-            projectRoot: Path,
+            roots: XcconfigRoots,
         ): Map<String, Path> {
             if (mainGroupId == null) return emptyMap()
             val resolved = mutableMapOf<String, Path>()
@@ -548,13 +563,14 @@ internal class XcodeFiles(
                 val current =
                     when {
                         rawPath == null -> base
-                        sourceTree == "SOURCE_ROOT" -> projectRoot.resolve(rawPath).normalize()
+                        sourceTree == "SOURCE_ROOT" -> roots.project.resolve(rawPath).normalize()
                         sourceTree == "<absolute>" -> return
                         sourceTree == "<group>" || sourceTree == null -> base.resolve(rawPath).normalize()
                         else -> return
                     }
-                if (!current.startsWith(projectRoot)) return
-                if (obj.str("isa") == "PBXFileReference") {
+                if (!current.startsWith(roots.boundary)) return
+                // A synchronized folder lists no file: a configuration names an `.xcconfig` in it by a path from the folder.
+                if (obj.str("isa") == "PBXFileReference" || obj.str("isa") == SYNCHRONIZED_GROUP) {
                     resolved[id] = current
                     return
                 }
@@ -563,21 +579,32 @@ internal class XcodeFiles(
                     walk(childId, current)
                 }
             }
-            walk(mainGroupId, projectRoot)
+            walk(mainGroupId, roots.project)
             return resolved
         }
 
+        /**
+         * The `.xcconfig` of the build configuration [config], or null. Xcode names it by a file reference,
+         * `baseConfigurationReference`, or, for a file in a synchronized folder (Xcode 16), by that folder and a path
+         * from it: `baseConfigurationReferenceAnchor` and `baseConfigurationReferenceRelativePath`.
+         */
         private fun resolveXcconfigPath(
-            refId: String,
+            config: JsonObject,
             objects: JsonObject,
-            projectRoot: Path,
+            roots: XcconfigRoots,
             filePaths: Map<String, Path>,
         ): Path? {
+            val anchor = config.str("baseConfigurationReferenceAnchor")
+            val relative = config.str("baseConfigurationReferenceRelativePath")
+            if (anchor != null && relative != null) {
+                return filePaths[anchor]?.resolve(relative)?.normalize()?.takeIf { it.startsWith(roots.boundary) }
+            }
+            val refId = config.str("baseConfigurationReference") ?: return null
             filePaths[refId]?.let { return it }
             val ref = objects[refId] as? JsonObject ?: return null
             val rawPath = ref.str("path") ?: return null
-            val candidate = projectRoot.resolve(rawPath).normalize()
-            return candidate.takeIf { it.startsWith(projectRoot) }
+            val candidate = roots.project.resolve(rawPath).normalize()
+            return candidate.takeIf { it.startsWith(roots.boundary) }
         }
 
         /** Parses an `.xcconfig` file and its `#include` / `#include?` files safely inside [projectRoot]. */
@@ -592,6 +619,10 @@ internal class XcodeFiles(
             val normalizedFile = file.toAbsolutePath().normalize()
             if (!normalizedFile.startsWith(normalizedRoot)) return emptyMap()
             if (!normalizedFile.isRegularFile() || Files.isSymbolicLink(normalizedFile)) return emptyMap()
+            // A folder on the path can be a link too, which the names alone do not show.
+            val realRoot = runCatching { normalizedRoot.toRealPath() }.getOrNull() ?: return emptyMap()
+            val realFile = runCatching { normalizedFile.toRealPath() }.getOrNull() ?: return emptyMap()
+            if (!realFile.startsWith(realRoot)) return emptyMap()
             if (runCatching { normalizedFile.fileSize() }.getOrDefault(Long.MAX_VALUE) > MAX_XCCONFIG_BYTES) return emptyMap()
             if (!seen.add(normalizedFile)) return emptyMap()
 
@@ -643,6 +674,7 @@ internal class XcodeFiles(
             return line
         }
 
+        private const val SYNCHRONIZED_GROUP = "PBXFileSystemSynchronizedRootGroup"
         private const val MAX_XCCONFIG_DEPTH = 8
         private const val MAX_XCCONFIG_BYTES = 256L * 1024
         private val XCCONFIG_INCLUDE = Regex("""^#include\??\s+"([^"]+)"\s*$""")

@@ -1,6 +1,8 @@
 package loop.cli.starter
 
 import loop.core.workflow.IosSandboxMode
+import loop.core.workflow.IosTestIdentifiers
+import loop.core.workspace.SwiftPackageCopies
 import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -42,7 +44,10 @@ internal object XcodeProject : ProjectType {
         }
     }
 
-    /** Re-evaluates test target inclusion for a user-chosen [scheme] against shared `.xcscheme` files in [files]. */
+    /**
+     * Re-evaluates test target inclusion for a user-chosen [scheme] against shared `.xcscheme` files in [files]. For a
+     * [plan] with no default scheme only: the test targets of another plan are already those of its default scheme.
+     */
     fun forScheme(
         files: XcodeFiles,
         plan: XcodePlan.Ready,
@@ -94,12 +99,13 @@ internal object XcodeProject : ProjectType {
         folder: ProjectFolder,
     ): StarterCheck {
         val xcodegenFolders = if (plan.usesXcodeGen) folder.toolFolders("xcodegen") else emptyList()
-        val sandbox =
+        val xcodegen =
             if (xcodegenFolders.isNotEmpty()) {
                 SandboxSetup(readHome = xcodegenFolders, readHomeNames = listOf("xcodegen"))
             } else {
                 SandboxSetup.NONE
             }
+        val sandbox = if (plan.gitHubPackages.isEmpty()) xcodegen else xcodegen + PACKAGE_COPIES
         val afterCreate = if (plan.usesXcodeGen) "xcodegen generate" else null
         val extraSteps =
             buildList {
@@ -107,7 +113,10 @@ internal object XcodeProject : ProjectType {
                     add("Add .build/ to .gitignore so DerivedData stays out of the diff.")
                 }
                 if (plan.gitHubPackages.isNotEmpty()) {
-                    add("Loop mirrors the pinned GitHub Swift packages on the host, so github.com stays closed to the agent.")
+                    add(
+                        "Loop copies the pinned GitHub Swift packages on the host into $PACKAGES_FOLDER, " +
+                            "so github.com stays closed to the agent.",
+                    )
                 }
             }
 
@@ -116,7 +125,8 @@ internal object XcodeProject : ProjectType {
                 command = null,
                 comment =
                     listOf(
-                        "Multiple app targets or shared schemes were found. Set the scheme in an ios_ui_test check, such as",
+                        "Loop cannot tell which scheme to build: the project has several, or none for one app. " +
+                            "Set the scheme in an ios_ui_test check, such as",
                         "type: ios_ui_test with scheme: <scheme>.",
                     ),
                 sandbox = sandbox,
@@ -129,16 +139,25 @@ internal object XcodeProject : ProjectType {
         }
 
         val groupNote =
-            if (!plan.usesSynchronizedFolders) {
-                "This Xcode project uses classic groups in project.pbxproj. If you add or rename a Swift file, " +
-                    "update project.pbxproj; changes to project.pbxproj wait for human approval."
-            } else {
-                null
+            when {
+                // Git ignores the project.pbxproj that XcodeGen makes, so the agent makes it again and never edits it.
+                plan.usesXcodeGen ->
+                    "XcodeGen makes the Xcode project from project.yml. After you add, rename or delete a Swift file, " +
+                        "run `xcodegen generate`, and never edit project.pbxproj."
+                !plan.usesSynchronizedFolders ->
+                    "This Xcode project uses classic groups in project.pbxproj. If you add or rename a Swift file, " +
+                        "update project.pbxproj; changes to project.pbxproj wait for human approval."
+                else -> null
             }
 
-        // Build-only: either the project has no test targets, its shared scheme enables none, or it has only UI tests
-        // and the user opted out with `none`.
-        val runBuildOnly = plan.buildOnly || (uiTestMode == IosUiTestMode.NONE && !plan.hasUnitTests)
+        // `only_testing` takes a name of letters, digits and a few signs: with another one, such as "My AppTests", the
+        // workflow would not load, so the unit tests cannot be the only ones to run.
+        val unnamed = plan.unitTestTargets.filterNot(IosTestIdentifiers::isValid)
+        val unitTestsOnly = uiTestMode == IosUiTestMode.NONE && plan.hasUiTests && plan.hasUnitTests
+        // Build-only: either the project has no test targets, its shared scheme enables none, or the user opted out of
+        // the UI tests with `none` and no unit test is left to run alone.
+        val runBuildOnly =
+            plan.buildOnly || (uiTestMode == IosUiTestMode.NONE && !plan.hasUnitTests) || (unitTestsOnly && unnamed.isNotEmpty())
         if (runBuildOnly) {
             val containerFlag = if (plan.isWorkspace) "-workspace" else "-project"
             val cmd =
@@ -151,6 +170,9 @@ internal object XcodeProject : ProjectType {
                 buildList {
                     if (plan.schemeExcludesTests) {
                         add("Shared scheme $scheme enables no test targets; this check builds only until you add tests to the scheme.")
+                    } else if (unitTestsOnly && unnamed.isNotEmpty()) {
+                        add("Local UI tests are skipped, and only_testing cannot name the unit test target ${unnamed.first()}.")
+                        add("This check builds the app in the closed sandbox. To run the unit tests, rename the target.")
                     } else if (uiTestMode == IosUiTestMode.NONE && plan.hasUiTests) {
                         add("Local UI tests are skipped; this check builds the app in the closed sandbox (run UI tests in CI).")
                     } else {
@@ -172,7 +194,7 @@ internal object XcodeProject : ProjectType {
         }
 
         val sandboxMode = if (uiTestMode == IosUiTestMode.UNCONFINED) IosSandboxMode.Unconfined else IosSandboxMode.Sandboxed
-        val onlyTesting = if (uiTestMode == IosUiTestMode.NONE && plan.hasUiTests) plan.unitTestTargets else emptyList()
+        val onlyTesting = if (unitTestsOnly) plan.unitTestTargets else emptyList()
         val comment =
             buildList {
                 when {
@@ -221,6 +243,29 @@ internal object XcodeProject : ProjectType {
         )
     }
 
+    /** Where Loop copies the pinned GitHub packages on the host, see `SwiftPackageCopies`. */
+    private const val PACKAGES_FOLDER = "~/${SwiftPackageCopies.TOOLS_DIR}/${SwiftPackageCopies.PACKAGES_DIR}"
+
+    /**
+     * What turns the copies on: Loop makes them only when `sandbox.read_home` covers their folder, and a build reads
+     * them only through the git config that Loop writes there. The agent gets that config too, which has no name and no
+     * email, so init also writes those of the user.
+     */
+    private val PACKAGE_COPIES =
+        SandboxSetup(
+            env =
+                listOf(
+                    SandboxVariable(
+                        "GIT_CONFIG_GLOBAL",
+                        "$PACKAGES_FOLDER/${SwiftPackageCopies.GITCONFIG_FILE}",
+                        comment = "Sends git to Loop's copies of the pinned GitHub Swift packages, in place of github.com.",
+                    ),
+                ),
+            readHome = listOf(PACKAGES_FOLDER),
+            readHomeNames = listOf("Loop's copies of your Swift packages"),
+            gitIdentity = true,
+        )
+
     private fun placeholderCheck(comment: List<String>): StarterCheck =
         StarterCheck(
             null,
@@ -238,8 +283,8 @@ internal object XcodeProject : ProjectType {
     val FILES = listOf("**/*.xcodeproj/", "**/*.xcworkspace/")
 
     /**
-     * The protected paths of an iOS project whose check builds it. [check] does not use them yet: it is a placeholder,
-     * without auto merge.
+     * The protected paths of an iOS project whose check builds it: those of a check that can have auto merge, see
+     * [starterCheckFor].
      */
     val PROTECTED: List<String> =
         StarterCheck.ANY_PROJECT +

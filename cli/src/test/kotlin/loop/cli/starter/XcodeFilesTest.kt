@@ -700,7 +700,7 @@ internal class XcodeFilesTest {
         val f = folder("parity", "App.xcodeproj/project.pbxproj" to content)
         val projDir = f.path.resolve("App.xcodeproj")
 
-        val fromKotlin = assertNotNull(XcodeFiles.parsePbxProject(projDir) { OpenStepPlist.parse(it.toFile().readText()) })
+        val fromKotlin = assertNotNull(XcodeFiles.parsePbxProject(projDir, { OpenStepPlist.parse(it.toFile().readText()) }))
         if (Files.isExecutable(Path.of("/usr/bin/plutil"))) {
             val fromPlutil = assertNotNull(XcodeFiles.parsePbxProject(projDir, XcodeFiles::plutilToJson))
             assertEquals(fromPlutil, fromKotlin)
@@ -768,6 +768,112 @@ internal class XcodeFilesTest {
             )
         val plan = assertIs<XcodeProject.XcodePlan.Placeholder>(XcodeProject.analyze(XcodeFiles(f)))
         assertEquals(XcodeProject.PlaceholderReason.NON_IOS_PLATFORM, plan.reason)
+    }
+
+    /** A macOS-only project whose platform is set only in the `.xcconfig` that [configuration] names. */
+    private fun macByXcconfig(
+        configuration: String,
+        groups: String,
+    ): String =
+        """
+        |// !$*UTF8*$!
+        |{
+        |  archiveVersion = 1;
+        |  objects = {
+        |    $groups
+        |    PROJ_DBG = { isa = XCBuildConfiguration; name = Debug; $configuration buildSettings = { }; };
+        |    PROJ_CL = { isa = XCConfigurationList; buildConfigurations = (PROJ_DBG); defaultConfigurationName = Debug; };
+        |    T1_DBG = { isa = XCBuildConfiguration; name = Debug; buildSettings = { }; };
+        |    T1_CL = { isa = XCConfigurationList; buildConfigurations = (T1_DBG); defaultConfigurationName = Debug; };
+        |    T1 = { isa = PBXNativeTarget; name = MacApp; productType = "com.apple.product-type.application"; buildConfigurationList = T1_CL; };
+        |    ROOT = { isa = PBXProject; mainGroup = MAIN; buildConfigurationList = PROJ_CL; targets = (T1); };
+        |  };
+        |  rootObject = ROOT;
+        |}
+        """.trimMargin()
+
+    private fun assertNotIos(folder: ProjectFolder) {
+        val plan = assertIs<XcodeProject.XcodePlan.Placeholder>(XcodeProject.analyze(XcodeFiles(folder)))
+        assertEquals(XcodeProject.PlaceholderReason.NON_IOS_PLATFORM, plan.reason)
+    }
+
+    @Test
+    fun `an xcconfig in a synchronized folder is read through its anchor and relative path`() {
+        // What Xcode 16 writes for an `.xcconfig` in a synchronized folder: no file reference, the folder and a path from it.
+        val pbx =
+            macByXcconfig(
+                configuration = "baseConfigurationReferenceAnchor = SG; baseConfigurationReferenceRelativePath = Config/Mac.xcconfig;",
+                groups =
+                    """MAIN = { isa = PBXGroup; children = (SG); sourceTree = "<group>"; };
+                    |    SG = { isa = PBXFileSystemSynchronizedRootGroup; path = MacApp; sourceTree = "<group>"; };
+                    """.trimMargin(),
+            )
+        assertNotIos(
+            folder(
+                "xcconfig-anchor",
+                "MacApp.xcodeproj/project.pbxproj" to pbx,
+                "MacApp/Config/Mac.xcconfig" to "SDKROOT = macosx\n",
+            ),
+        )
+    }
+
+    @Test
+    fun `an xcconfig above the project folder is read when it is inside the repository`() {
+        val pbx =
+            macByXcconfig(
+                configuration = "baseConfigurationReference = CFG_REF;",
+                groups =
+                    """MAIN = { isa = PBXGroup; children = (CFG_REF); sourceTree = "<group>"; };
+                    |    CFG_REF = { isa = PBXFileReference; path = ../Config/Mac.xcconfig; sourceTree = "<group>"; };
+                    """.trimMargin(),
+            )
+        val workspace =
+            """
+            |<?xml version="1.0" encoding="UTF-8"?>
+            |<Workspace version = "1.0">
+            |   <FileRef location = "group:ios/MacApp.xcodeproj"></FileRef>
+            |</Workspace>
+            """.trimMargin()
+        assertNotIos(
+            folder(
+                "xcconfig-above",
+                "MacApp.xcworkspace/contents.xcworkspacedata" to workspace,
+                "ios/MacApp.xcodeproj/project.pbxproj" to pbx,
+                "Config/Mac.xcconfig" to "SDKROOT = macosx\n",
+            ),
+        )
+    }
+
+    @Test
+    fun `an xcconfig is not read outside the repository, by its path or through a linked folder`() {
+        val outside = root.resolve("outside").createDirectories()
+        outside.resolve("Mac.xcconfig").writeText("SDKROOT = macosx\n")
+
+        fun pbx(path: String) =
+            macByXcconfig(
+                configuration = "baseConfigurationReference = CFG_REF;",
+                groups =
+                    """MAIN = { isa = PBXGroup; children = (CFG_REF); sourceTree = "<group>"; };
+                    |    CFG_REF = { isa = PBXFileReference; path = $path; sourceTree = "<group>"; };
+                    """.trimMargin(),
+            )
+
+        // With no setting read, the app target counts as iOS, the default of Xcode.
+        val byPath = folder("xcconfig-path-out", "MacApp.xcodeproj/project.pbxproj" to pbx("../outside/Mac.xcconfig"))
+        assertIs<XcodeProject.XcodePlan.Ready>(XcodeProject.analyze(XcodeFiles(byPath)))
+
+        val byLink = folder("xcconfig-link-out", "MacApp.xcodeproj/project.pbxproj" to pbx("Config/Mac.xcconfig"))
+        Files.createSymbolicLink(byLink.path.resolve("Config"), outside)
+        assertIs<XcodeProject.XcodePlan.Ready>(XcodeProject.analyze(XcodeFiles(byLink)))
+
+        // The same file inside the repository is read: the two cases above differ only by where the file is.
+        val inside =
+            folder(
+                "xcconfig-inside",
+                "MacApp.xcodeproj/project.pbxproj" to pbx("Config/Mac.xcconfig"),
+                "Config/Mac.xcconfig" to "SDKROOT = macosx\n",
+            )
+        assertNotIos(inside)
     }
 
     @Test
