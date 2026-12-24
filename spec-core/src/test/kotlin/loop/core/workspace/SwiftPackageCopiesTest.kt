@@ -15,6 +15,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -139,9 +140,8 @@ class SwiftPackageCopiesTest {
         assertTrue(gitConfig.exists())
         val configText = gitConfig.readText()
         assertTrue("insteadOf = https://github.com/Acme/Kit-A.git" in configText, configText)
-        assertTrue("insteadOf = https://github.com/Acme/Kit-A\n" in configText, configText)
+        assertFalse("insteadOf = https://github.com/Acme/Kit-A\n" in configText, "SwiftPM asks for the pinned form only")
         assertTrue("insteadOf = https://github.com/acme/kit-a.git" in configText, configText)
-        assertTrue("insteadOf = https://github.com/Acme/Kit-B.git" in configText, configText)
         assertTrue("insteadOf = https://github.com/Acme/Kit-B\n" in configText, configText)
 
         // Verify git using the generated gitconfig resolves both https://github.com URLs locally with no network.
@@ -435,6 +435,212 @@ class SwiftPackageCopiesTest {
 
         assertNull(SwiftPackageCopies(packagesDir(), fetch).prepare(dir, "main"))
         assertTrue(fetch.calls.isEmpty())
+    }
+
+    /** A git that serves `https://github.com/<owner>/<repo>.git` from `upstreams/<owner>/<repo>`, for the real fetch. */
+    private fun gitServing(): String {
+        val script = root.resolve("git-serving-upstreams")
+        val upstreams = "file://${root.resolve("upstreams").toRealPath()}/"
+        script.writeText(
+            "#!/bin/sh\nexec git -c protocol.file.allow=always -c 'url.$upstreams.insteadOf=https://github.com/' \"\$@\"\n",
+        )
+        script.toFile().setExecutable(true)
+        return script.toString()
+    }
+
+    private fun pinned(
+        location: String,
+        revision: String,
+        version: String = "1.0.0",
+    ) =
+        """{"pins":[{"identity":"a","kind":"remoteSourceControl","location":"$location","state":{"revision":"$revision","version":"$version"}}],"version":2}"""
+
+    @Test
+    fun `a bumped pin reaches the clone SwiftPM keeps, since the real fetch brings the whole history`() {
+        val (upstream, commits) = upstreamRepo("acme/kit.git", extraCommit = true)
+        runGit(upstream, "config", "uploadpack.allowAnySHA1InWant", "true")
+        val copies = SwiftPackageCopies(packagesDir(), GitHubPackageFetch(git = gitServing()))
+        val project = projectRepo("bump", "Package.resolved" to pinned("https://github.com/acme/kit.git", commits[0], "1.0.0"))
+        val first = assertNotNull(copies.prepare(project, "main"))
+        assertEquals(listOf(SwiftPackageCopies.Outcome.FETCHED), first.copies.map { it.outcome }, first.copies.toString())
+        val mirror = packagesDir().resolve("github.com/acme/kit.git")
+        val client = root.resolve("client.git")
+        runGit(root, "clone", "-q", "--mirror", "file://$mirror", client.toString())
+
+        project.resolve("Package.resolved").writeText(pinned("https://github.com/acme/kit.git", commits[1], "1.1.0"))
+        runGit(project, "commit", "-qam", "bump")
+        val second = assertNotNull(copies.prepare(project, "main"))
+        assertEquals(listOf(SwiftPackageCopies.Outcome.FETCHED), second.copies.map { it.outcome }, second.copies.toString())
+
+        assertEquals("false", runGit(mirror, "rev-parse", "--is-shallow-repository").trim())
+        runGit(client, "remote", "update", "-p")
+        assertEquals(commits[1], runGit(client, "rev-parse", "refs/tags/1.1.0^{commit}").trim())
+    }
+
+    @Test
+    fun `a pin with no dot git keeps the repositories whose names start with its name`() {
+        val (repo, commits) = upstreamRepo("nio")
+        val project = projectRepo("prefix", "Package.resolved" to pinned("https://github.com/Acme/nio", commits[0]))
+        val copies = SwiftPackageCopies(packagesDir(), LocalFetch(mapOf("acme/nio" to repo)))
+        val config = assertNotNull(assertNotNull(copies.prepare(project, "main")).gitConfig)
+
+        fun resolved(url: String) =
+            runGit(root, "ls-remote", "--get-url", url, extraEnv = mapOf("GIT_CONFIG_GLOBAL" to config.toString())).trim()
+
+        val mirror = "file://${packagesDir().toRealPath().resolve("github.com/acme/nio.git")}"
+        assertEquals(mirror, resolved("https://github.com/Acme/nio"))
+        for (other in listOf("nio-ssl.git", "nio-ssl", "nioUI", "nio2.git", "nio_x", "nio.swift.git")) {
+            assertEquals("https://github.com/Acme/$other", resolved("https://github.com/Acme/$other"))
+        }
+    }
+
+    @Test
+    fun `nothing is mirrored in a folder the sandbox may write`() {
+        val (repo, commits) = upstreamRepo("kit")
+        val project = projectRepo("writable", "Package.resolved" to pinned("https://github.com/acme/kit.git", commits[0]))
+        val fetch = LocalFetch(mapOf("acme/kit" to repo))
+        val copies = SwiftPackageCopies(packagesDir(), fetch)
+        val link = Files.createSymbolicLink(root.resolve("link"), root.resolve("loop-tools").createDirectories())
+
+        for (writable in listOf(root, packagesDir(), packagesDir().resolve("github.com"), link)) {
+            val prepared = assertNotNull(copies.prepare(project, "main", writable = listOf(writable)))
+            assertEquals(SwiftPackageCopies.Outcome.SKIPPED, prepared.copies.single().outcome, "$writable")
+            assertTrue(
+                "sandbox.writable" in
+                    prepared.copies
+                        .single()
+                        .reason
+                        .orEmpty(),
+                prepared.copies.toString(),
+            )
+            assertNull(prepared.gitConfig)
+        }
+        assertTrue(fetch.calls.isEmpty())
+        assertNotNull(assertNotNull(copies.prepare(project, "main", writable = listOf(root.resolve("caches")))).gitConfig)
+    }
+
+    @Test
+    fun `the user info of a refused URL is in no outcome`() {
+        val sha = "0123456789abcdef0123456789abcdef01234567"
+        val project =
+            projectRepo(
+                "secret",
+                "Package.resolved" to pinned("https://me:hunter2@github.com/acme/kit.git", sha),
+                "b/Package.resolved" to pinned("https://hunter2@github.com/acme/kit/x y.git", sha),
+            )
+
+        val prepared = assertNotNull(SwiftPackageCopies(packagesDir(), LocalFetch(emptyMap())).prepare(project, "main"))
+
+        assertEquals(2, prepared.copies.size)
+        assertFalse("hunter2" in prepared.copies.toString(), prepared.copies.toString())
+    }
+
+    @Test
+    fun `a Package resolved that cannot be read is a failure, and the others still count`() {
+        val (repo, commits) = upstreamRepo("kit")
+        val project =
+            projectRepo(
+                "unreadable",
+                "a/Package.resolved" to "<<<<<<< not json",
+                "b/Package.resolved" to " ".repeat(SwiftPackageCopies.MAX_RESOLVED_BYTES + 1),
+                "c/Package.resolved" to pinned("https://github.com/acme/kit.git", commits[0]),
+            )
+        val copies = SwiftPackageCopies(packagesDir(), LocalFetch(mapOf("acme/kit" to repo)))
+
+        val prepared = assertNotNull(copies.prepare(project, "main"))
+        assertEquals(listOf("failed", "failed", "fetched"), prepared.copies.map { it.outcome.value }, prepared.copies.toString())
+        assertTrue("a/Package.resolved" in prepared.copies[0].reason.orEmpty())
+        assertTrue("larger than" in prepared.copies[1].reason.orEmpty())
+
+        val noBase = assertNotNull(copies.prepare(project, "no-such-ref"))
+        assertEquals(SwiftPackageCopies.Outcome.FAILED, noBase.copies.single().outcome)
+    }
+
+    @Test
+    fun `no new fetch starts once the time budget is used up, and a copy in place still counts`() {
+        val (repo, commits) = upstreamRepo("kit")
+        val project = projectRepo("budget", "Package.resolved" to pinned("https://github.com/acme/kit.git", commits[0]))
+        val fetch = LocalFetch(mapOf("acme/kit" to repo))
+        val late = SwiftPackageCopies(packagesDir(), fetch, budget = Duration.ZERO)
+
+        assertEquals(
+            SwiftPackageCopies.Outcome.SKIPPED,
+            assertNotNull(late.prepare(project, "main")).copies.single().outcome,
+        )
+        assertTrue(fetch.calls.isEmpty())
+        SwiftPackageCopies(packagesDir(), fetch).prepare(project, "main")
+        val present = assertNotNull(late.prepare(project, "main"))
+        assertTrue(present.copies.isEmpty(), present.copies.toString())
+        assertNotNull(present.gitConfig)
+    }
+
+    @Test
+    fun `an interrupt stops the pins after it`() {
+        val sha = "0123456789abcdef0123456789abcdef01234567"
+        val project =
+            projectRepo(
+                "interrupted",
+                "a/Package.resolved" to pinned("https://github.com/acme/one.git", sha),
+                "b/Package.resolved" to pinned("https://github.com/acme/two.git", sha),
+            )
+        val calls = AtomicInteger(0)
+        val copies =
+            SwiftPackageCopies(packagesDir(), fetch = { _, _ ->
+                calls.incrementAndGet()
+                throw InterruptedException()
+            })
+
+        assertFailsWith<InterruptedException> { copies.prepare(project, "main") }
+        assertEquals(1, calls.get())
+    }
+
+    @Test
+    fun `a copy another loop run placed meanwhile at another commit gets the pinned commit too`() {
+        val (repo, commits) = upstreamRepo("kit", extraCommit = true)
+        val project = projectRepo("race", "Package.resolved" to pinned("https://github.com/acme/kit.git", commits[1], "2.0.0"))
+        val placed = packagesDir().resolve("github.com/acme/kit.git")
+        val fetch =
+            LocalFetch(mapOf("acme/kit" to repo)) {
+                if (!placed.exists()) {
+                    runGit(root, "init", "-q", "--bare", placed.toString())
+                    runGit(placed, "fetch", "-q", repo.toString(), "${commits[0]}:refs/tags/1.0.0")
+                }
+            }
+
+        val prepared = assertNotNull(SwiftPackageCopies(packagesDir(), fetch).prepare(project, "main"))
+
+        assertEquals(SwiftPackageCopies.Outcome.FETCHED, prepared.copies.single().outcome, prepared.copies.toString())
+        assertEquals(commits[1], runGit(placed, "rev-parse", "refs/tags/2.0.0").trim())
+        assertEquals(commits[0], runGit(placed, "rev-parse", "refs/tags/1.0.0").trim())
+    }
+
+    @Test
+    fun `an attempt that waited for a failed fetch does not start it again`() {
+        val sha = "1234567890abcdef1234567890abcdef12345678"
+        val project = projectRepo("waited", "Package.resolved" to pinned("https://github.com/acme/kit.git", sha))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+        val copies =
+            SwiftPackageCopies(packagesDir(), fetch = { _, _ ->
+                calls.incrementAndGet()
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                throw IOException("network unreachable")
+            })
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val first = pool.submit<SwiftPackageCopies.Prepared?> { copies.prepare(project, "main") }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val second = pool.submit<SwiftPackageCopies.Prepared?> { copies.prepare(project, "main") }
+            Thread.sleep(100)
+            release.countDown()
+            val outcomes = listOf(first, second).map { assertNotNull(it.get(15, TimeUnit.SECONDS)).copies.single().outcome }
+            assertEquals(listOf(SwiftPackageCopies.Outcome.FAILED, SwiftPackageCopies.Outcome.SKIPPED), outcomes)
+            assertEquals(1, calls.get())
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     @Test

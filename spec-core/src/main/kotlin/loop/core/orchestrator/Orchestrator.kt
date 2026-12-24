@@ -3719,7 +3719,8 @@ class Orchestrator(
         /**
          * Mirrors pinned `https://github.com/` Swift packages declared in `Package.resolved` on the project's base
          * commit into `~/.loop-tools/packages`, recorded and logged. Reads only from the project repository's base
-         * commit, never from the workspace working tree. Never fails the attempt.
+         * commit, never from the workspace working tree, and only when `sandbox.read_home` lets a build read the copies.
+         * Never fails the attempt.
          */
         private suspend fun fetchSwiftPackages(
             fetchedBase: String?,
@@ -3727,16 +3728,14 @@ class Orchestrator(
         ) {
             val copies = swiftPackageCopies ?: return
             val sandbox = workflow.config.sandbox ?: return
-            if (sandbox.none) return
-            val candidates =
-                listOfNotNull(fetchedBase) +
-                    if (configuredBase != null) listOf(configuredBase) else listOf("main", "master", "origin/HEAD")
-            val baseCommit =
-                candidates.firstNotNullOfOrNull { resolveGitCommit(workflow.path.parent, it) } ?: return
+            if (sandbox.none || !copies.readableIn(sandbox)) return
+            val project = workflow.path.parent
+            val base = resolveAttemptBaseRef(null, fetchedBase, configuredBase) ?: return
+            val baseCommit = resolveGitCommit(project, base) ?: return
             val prepared =
                 runInterruptible(io) {
                     try {
-                        copies.prepare(workflow.path.parent, baseCommit, scopedGit)
+                        copies.prepare(project, baseCommit, scopedGit, sandbox.writable)
                     } catch (e: InterruptedException) {
                         throw e
                     } catch (e: Exception) {

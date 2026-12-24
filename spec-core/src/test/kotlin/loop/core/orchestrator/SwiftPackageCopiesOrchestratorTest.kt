@@ -57,7 +57,11 @@ class SwiftPackageCopiesOrchestratorTest {
         runGit(projectDir, "commit", "-q", "-m", "initial")
     }
 
-    private fun workflow(sandboxKind: String = "seatbelt"): WorkflowFile =
+    private fun workflow(
+        sandboxKind: String = "seatbelt",
+        readHome: List<Path> = listOf(packagesDir),
+        writable: List<Path> = emptyList(),
+    ): WorkflowFile =
         WorkflowFile(
             path = projectDir.resolve("WORKFLOW.md"),
             trackerKind = "files",
@@ -71,7 +75,7 @@ class SwiftPackageCopiesOrchestratorTest {
             promptTemplate = "Do {{ issue.identifier }}.",
             config =
                 WorkflowConfig(
-                    sandbox = SandboxConfig(kind = sandboxKind),
+                    sandbox = SandboxConfig(kind = sandboxKind, readHome = readHome, writable = writable),
                 ),
         )
 
@@ -191,5 +195,28 @@ class SwiftPackageCopiesOrchestratorTest {
             assertEquals(AttemptOutcome.Succeeded, summary.outcome)
             assertFalse(called)
             assertTrue(sink.events.none { it.kind == "swift_package_copy" })
+        }
+
+    @Test
+    fun `nothing is mirrored when the sandbox cannot read the copies, and a skip is recorded when it may write them`() =
+        runTest {
+            val sha = "0123456789abcdef0123456789abcdef01234567"
+            initProject(
+                """{"pins":[{"identity":"kit","kind":"remoteSourceControl","location":"https://github.com/acme/kit.git","state":{"revision":"$sha","version":"1.0.0"}}],"version":2}""",
+            )
+            var called = false
+            val copies = SwiftPackageCopies(packagesDir, fetch = { _, _ -> called = true })
+
+            val closed = FakeSink()
+            orchestrator(workflow(readHome = emptyList()), closed, copies).tick()
+            assertTrue(closed.events.none { it.kind == "swift_package_copy" })
+
+            val open = FakeSink()
+            val summary = orchestrator(workflow(writable = listOf(packagesDir)), open, copies).tick().attempts.single()
+            assertEquals(AttemptOutcome.Succeeded, summary.outcome)
+            val event = open.events.single { it.kind == "swift_package_copy" }
+            assertEquals("skipped", event.data["outcome"])
+            assertTrue("sandbox.writable" in event.data["reason"].orEmpty())
+            assertFalse(called)
         }
 }

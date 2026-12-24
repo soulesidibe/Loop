@@ -288,6 +288,42 @@ The fetch is a request of Loop itself, not of a sandboxed process. So it does no
 
 `loop trace <identifier>` shows each fetch as a `gradle_distribution_fetch` event, with the URL, the outcome and the duration. See [the decisions](spec-decisions.md#the-gradle-distribution-fetched-on-the-host-fix-loop-551).
 
+#### Swift packages from GitHub
+
+A sandboxed Swift build cannot fetch a package from `github.com`, because the allow list does not have this host. Loop can copy the pinned packages on the host instead, outside the sandbox, into `~/.loop-tools/packages`. Loop also writes `~/.loop-tools/packages/gitconfig`. With this git config, git reads the copies in place of `github.com`.
+
+To use the copies, let the sandbox read the folder and give its git config to the builds:
+
+```yaml
+sandbox:
+  kind: seatbelt
+  read_home:
+    - ~/.loop-tools/packages
+  env:
+    GIT_CONFIG_GLOBAL: ~/.loop-tools/packages/gitconfig
+    GIT_AUTHOR_NAME: Your Name
+    GIT_AUTHOR_EMAIL: you@example.com
+    GIT_COMMITTER_NAME: Your Name
+    GIT_COMMITTER_EMAIL: you@example.com
+```
+
+The agent also gets this `GIT_CONFIG_GLOBAL`, and the file has no name and no email. So the four other variables give the agent the identity that its commits need. Remove a `GIT_CONFIG_GLOBAL=/dev/null` that `loop init` wrote at the start of the check.
+
+Loop makes the copies when an attempt prepares its workspace, under a sandbox kind other than `none`:
+
+- Loop copies nothing when `read_home` does not cover `~/.loop-tools/packages`.
+- Do not list this folder, or a folder above it, in `writable`, in any workflow. Git on the host reads the copies, so an agent that can change them can run a command on the host. Loop copies nothing for a workflow that lists it.
+- Loop reads each `Package.resolved` of the base branch, never the one of the workspace. A package that the agent adds, or a version that it changes, has no copy until the change is on the base branch.
+- Loop copies only `https://github.com/<owner>/<repo>` packages, with no login. It skips a private repository, another host and an `ssh` URL.
+- Loop copies the whole history of the pinned commit. The first copy of a large package can take some minutes.
+- One fetch stops after 10 minutes, or after 60 seconds with almost no data. When the packages of an attempt took more than 10 minutes, Loop starts no new fetch, and the next attempt fetches the others.
+- A failure never fails the attempt. The same `loop run` waits 15 minutes before it tries that commit again.
+- Loop does not copy the git submodules of a package.
+
+The copies are shared by all your projects, and Loop never deletes them. You can delete `~/.loop-tools/packages` when no `loop run` is active. The next attempt makes it again.
+
+`loop trace <identifier>` shows each copy as a `swift_package_copy` event, with the URL, the commit, the outcome and the duration. A package that is already there gives no event. See [the decisions](spec-decisions.md#swift-packages-copied-on-the-host-extension-604).
+
 ### Issue ids in commands
 
 Since m4-12 the store, the ledger and events name every issue with its tracker, as `<tracker id>:<native id>`, such as `default:m4-12`. Since m4-47 you type and read ids as before:
