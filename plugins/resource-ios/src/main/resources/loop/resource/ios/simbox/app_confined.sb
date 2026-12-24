@@ -2,13 +2,18 @@
 (allow default)
 ; Canary verified immediately by s.dylib via raw SYS_open (must return EPERM)
 (deny file-read* (literal "/private/etc/shells"))
-; Deny all reads in user's home folder except this simulator's container, logs, and staged products
+; Deny all reads in user's home folder except this simulator's container, logs, and staging folder
 (deny file-read* (subpath (param "HOME")))
 (allow file-read-metadata (subpath (param "HOME")))
+; Deny the contents of Loop's own entries in the shared temp folders, as Loop's other profiles do, but this run's staging
+(deny file-read*
+  (regex #"^/private/tmp/loop")
+  (regex #"^/private/var/folders/[^/]+/[^/]+/T/loop"))
+(allow file-read-metadata (regex #"^/private/tmp/loop"))
 (allow file-read*
   (subpath (param "DEVICE"))
   (subpath (param "LOGS"))
-  (subpath (param "PRODUCTS")))
+  (subpath (param "STAGE")))
 ; Deny all writes except simulator device data, logs, user temp folders, and null/tty devices
 (deny file-write*)
 (allow file-write*
@@ -20,9 +25,18 @@
   (literal "/dev/ptmx")
   (literal "/dev/dtracehelper")
   (regex #"^/private/var/folders/"))
-; Deny all IP network (internet and localhost unless explicitly opted in), allow unix domain sockets for simulator IPC
+(deny file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/loop"))
+; Signal only processes of this simulator, never the host's
+(deny signal)
+(allow signal (target same-sandbox))
+; Deny all network but the simulator's own Unix sockets: the host's reach DNS, the SSH agent or a container daemon
 (deny network*)
-(allow network* (local unix) (remote unix))
+(allow network-bind network-inbound (local unix-socket))
+(allow network-outbound
+  (subpath (param "DEVICE"))
+  (literal "/private/var/run/syslog")
+  (regex #"^/private/var/tmp/com\.apple\.launchd\.")
+  (subpath (string-append "/private/var/tmp/com.apple.CoreSimulator.SimDevice." (param "UDID"))))
 ;__LOOP_LOCALHOST_RULE__
 ; Deny executing any child processes
 (deny process-exec*)

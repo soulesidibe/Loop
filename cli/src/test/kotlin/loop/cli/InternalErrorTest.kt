@@ -117,6 +117,7 @@ class InternalErrorTest {
                 "move",
                 "comment",
                 "mcp",
+                "run-ui-tests",
                 "mcp",
                 "install",
                 "claude-code",

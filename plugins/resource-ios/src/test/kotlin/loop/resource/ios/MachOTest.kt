@@ -25,6 +25,9 @@ class MachOTest {
         rpaths: List<String> = listOf("@executable_path/Frameworks"),
         sectionFileOffset: Int = 4096,
         totalSize: Int = 8192,
+        dylibCmd: Int = 0x0C,
+        extraCommand: Pair<Int, String>? = null,
+        slack: Int = 0,
     ): ByteArray {
         val bytes = ByteArray(totalSize)
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -52,7 +55,7 @@ class MachOTest {
         for (dylib in dylibs) {
             val nameBytes = dylib.toByteArray(Charsets.US_ASCII)
             val cmdSize = (24 + nameBytes.size + 1 + 7) and 7.inv()
-            buf.putInt(off, 0x0C)
+            buf.putInt(off, if (dylib == MachO.SIMBOX_INSTALL_NAME) dylibCmd else 0x0C)
             buf.putInt(off + 4, cmdSize)
             buf.putInt(off + 8, 24)
             buf.putInt(off + 12, 2)
@@ -74,6 +77,19 @@ class MachOTest {
             off += cmdSize
             ncmds++
         }
+
+        // A command holding one string at offset 12, such as LC_LOAD_DYLINKER or LC_DYLD_ENVIRONMENT.
+        extraCommand?.let { (cmd, text) ->
+            val textBytes = text.toByteArray(Charsets.US_ASCII)
+            val cmdSize = (12 + textBytes.size + 1 + 7) and 7.inv()
+            buf.putInt(off, cmd)
+            buf.putInt(off + 4, cmdSize)
+            buf.putInt(off + 8, 12)
+            System.arraycopy(textBytes, 0, bytes, off + 12, textBytes.size)
+            off += cmdSize
+            ncmds++
+        }
+        off += slack
 
         // Write mach_header_64
         buf.putInt(0, 0xFEEDFACF.toInt()) // MH_MAGIC_64
@@ -147,7 +163,8 @@ class MachOTest {
 
     @Test
     fun `rejects disallowed dylib paths and traversal`() {
-        for (bad in listOf("/Users/attacker/evil.dylib", "/tmp/evil.dylib", "@rpath/../../evil.dylib", "/opt/homebrew/lib/x.dylib")) {
+        for (bad in listOf("/Users/attacker/evil.dylib", "/tmp/evil.dylib", "@rpath/../../evil.dylib", "/opt/homebrew/lib/x.dylib") +
+            DATA_VOLUME) {
             val bytes = syntheticMachO(dylibs = listOf("/usr/lib/libSystem.B.dylib", bad))
             val result = MachO.auditBytes(bytes, "BadDylib")
             assertTrue(result.isFailure, "expected rejection for $bad")
@@ -157,12 +174,54 @@ class MachOTest {
 
     @Test
     fun `rejects disallowed LC_RPATH entries`() {
-        for (bad in listOf("/Users/attacker/lib", "/tmp", "@executable_path/../../outside")) {
+        for (bad in listOf("/Users/attacker/lib", "/tmp", "@executable_path/../../outside") + DATA_VOLUME) {
             val bytes = syntheticMachO(rpaths = listOf(bad))
             val result = MachO.auditBytes(bytes, "BadRpath")
             assertTrue(result.isFailure, "expected rejection for $bad")
             assertTrue("LC_RPATH" in result.exceptionOrNull()?.message.orEmpty(), bad)
         }
+    }
+
+    @Test
+    fun `rejects slack after the last load command, which dyld would read in place of the injected one`() {
+        val result = MachO.auditBytes(syntheticMachO(slack = 40), "SlackApp")
+        assertTrue("load commands end at" in result.exceptionOrNull()?.message.orEmpty(), result.toString())
+    }
+
+    @Test
+    fun `rejects dyld environment commands, static executables and other dynamic linkers`() {
+        val bad =
+            listOf(
+                (0x27 to "DYLD_LIBRARY_PATH=@executable_path/evil") to "LC_DYLD_ENVIRONMENT",
+                (0x05 to "") to "static executables",
+                (0x0E to "/private/tmp/dyld") to "disallowed dynamic linker",
+            )
+        for ((command, reason) in bad) {
+            val result = MachO.auditBytes(syntheticMachO(extraCommand = command), "EarlyCode")
+            assertTrue(reason in result.exceptionOrNull()?.message.orEmpty(), "$reason: $result")
+        }
+        assertTrue(MachO.auditBytes(syntheticMachO(extraCommand = 0x0E to "/usr/lib/dyld")).isSuccess)
+    }
+
+    @Test
+    fun `a weak or lazy load of the confinement dylib does not stand for the injected one`() {
+        for (cmd in listOf(0x80000018.toInt(), 0x20)) {
+            val raw = syntheticMachO(dylibs = listOf("/usr/lib/libSystem.B.dylib", MachO.SIMBOX_INSTALL_NAME), dylibCmd = cmd)
+            val injected = MachO.auditBytes(MachO.injectLoadDylibBytes(raw).getOrThrow()).getOrThrow()
+            assertEquals(MachO.SIMBOX_INSTALL_NAME, injected.strongDylibs.last())
+            assertEquals(2, injected.dylibs.count { it == MachO.SIMBOX_INSTALL_NAME })
+        }
+    }
+
+    @Test
+    fun `auditNameUnused finds a planted dylib in a nested folder, a link included`() {
+        val products = root.resolve("Debug-iphonesimulator").createDirectories()
+        val nested = products.resolve("App.app/PlugIns/T.xctest/evil").createDirectories()
+        assertTrue(MachO.auditNameUnused(products, "s.dylib").isSuccess)
+
+        Files.createSymbolicLink(nested.resolve("s.dylib"), Path.of("other.dylib"))
+        val failed = MachO.auditNameUnused(products, "s.dylib")
+        assertTrue("reserved" in failed.exceptionOrNull()?.message.orEmpty(), failed.toString())
     }
 
     @Test
@@ -189,5 +248,11 @@ class MachOTest {
         val failed = MachO.auditBundleSymlinks(bundle)
         assertTrue(failed.isFailure)
         assertTrue("escapes" in failed.exceptionOrNull()?.message.orEmpty())
+    }
+
+    private companion object {
+        /** Spellings of the data volume, where the user can write, that start like an Apple system path. */
+        val DATA_VOLUME =
+            listOf("/System/Volumes/Data/private/tmp/x", "/System/volumes/data/x", "/System/./Volumes/Data/x", "/System//Volumes/x")
     }
 }

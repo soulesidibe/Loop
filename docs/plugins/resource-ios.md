@@ -11,7 +11,8 @@ Written 2026-11-25 in issue m4-27, the checks under a sandbox added in m5-26. Te
 3. [Checks of the settings](#checks-of-the-settings)
 4. [How it runs](#how-it-runs)
 5. [Checks under a sandbox](#checks-under-a-sandbox)
-6. [Limits](#limits)
+6. [The `ios_ui_test` check](#the-ios_ui_test-check)
+7. [Limits](#limits)
 
 ## Configuration
 
@@ -133,6 +134,46 @@ xcodebuild test -scheme App -destination "id=$LOOP_RESOURCE_UDID" \
 The check must look up `com.apple.CoreSimulator.CoreSimulatorService`, and `xcrun simctl spawn <udid> <host binary>` asks CoreSimulator to run any host command, with no dialog, outside the profile. So the commands an iOS check runs, the agent's build scripts and tests included, are not inside the boundary: they run outside every rule of the profile, so they can read, write and run anything as the owner. They can read the holdout folder, `~/.ssh`, `~/.config/gh` and Loop's keychain file. The access to processes outside the profile adds nothing to that: `simctl spawn` can already signal them. Running only the simulator steps host side would not close it, since the app and the test bundle are agent written. How to close it is open question 11 of the M5 spec, not decided. Until it is, a kind whose checks hold an iOS simulator is not sandboxed against the agent's code in any sense that matters for secrets, whatever `sandbox.kind` says.
 
 So Loop never merges on its own when a check of the `code` kind, visible or holdout, has `resource: ios-simulator`. The auto merge condition `unconfined_simulator` fails, and the comment gives the reason. The result then waits for `loop approve`, which merges it.
+
+## The `ios_ui_test` check
+
+This check builds an Xcode project and runs its tests on a simulator that Loop makes for the run. It needs no entry in `resources:`. The reasons are in [`spec-decisions.md`](../spec-decisions.md#the-ios_ui_test-check-and-the-run_ui_tests-tool-extension).
+
+```yaml
+kinds:
+  code:
+    verify:
+      checks:
+        - type: ios_ui_test
+          project: App.xcodeproj
+          scheme: App
+```
+
+| Key | Default | What it does |
+|---|---|---|
+| `project` or `workspace` | none, exactly one is required | The `.xcodeproj` or `.xcworkspace`, relative to the workspace of the issue. |
+| `scheme` | required | The scheme to build and test. |
+| `sandbox_mode` | `sandboxed` | `unconfined` runs the app and the tests outside each profile. Loop then never merges on its own. |
+| `device_type` | the first iPhone of the runtime | The device type for `simctl create`. |
+| `runtime` | the newest available iOS | The runtime for `simctl create`. |
+| `only_testing` | all the tests | At most 50 test identifiers, such as `AppUITests/HomeTests/testTap` or `AppTests/Cart/total(of:)`. |
+| `allow_localhost` | `false` | `true` lets the app and the tests use the ports of `localhost`. |
+| `timeout_ms` | one hour | The limit for the build and the tests together. |
+
+Loop does these steps:
+
+1. It builds in the check profile, with no access to CoreSimulator.
+2. It copies the built products to its own folder and audits each binary.
+3. It creates a simulator and boots it with the simulator profile.
+4. It runs `xcodebuild test-without-building`.
+5. It deletes the simulator and the folder.
+
+The agent runs the same check during its turn with the `run_ui_tests` tool, or with `loop tool run-ui-tests --only-testing <id>`.
+
+- **A run with no test does not pass.** When the scheme or `only_testing` matches no test, the check could not run.
+- **Ignore `.build/`.** The build writes `.build/DerivedData` in the workspace. Add `.build/` to `.gitignore`, so that it stays out of the diff.
+- **What the profile still permits.** A process of the simulator reads files outside your home folder, and writes the temporary and cache folders of your user. It reads no entry of Loop in these folders.
+- **App extensions are refused.** Xcode gives an extension the search path `@executable_path/../../Frameworks`. The audit refuses each path with `..`, so the check cannot run. Use `sandbox_mode: unconfined` for such an app.
 
 ## Limits
 

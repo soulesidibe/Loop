@@ -2,7 +2,11 @@ package loop.resource.ios
 
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -52,6 +56,8 @@ class ConfinedIosTestRunnerTest {
                 xctestrun.toString(),
                 "-destination",
                 "id=11111111-2222-3333-4444-555555555555",
+                "-parallel-testing-enabled",
+                "NO",
                 "-only-testing:AppUITests/HomeTests/testTap",
                 "-only-testing:AppTests",
             ),
@@ -86,6 +92,62 @@ class ConfinedIosTestRunnerTest {
             assertEquals(65, outcome.exitCode)
             assertTrue("cannot find 'foo' in scope" in outcome.output, outcome.output)
         }
+
+    @Test
+    fun `an xctestrun of an earlier build never stands for this one's`() =
+        runTest {
+            val products = root.resolve(".build/DerivedData/Build/Products").createDirectories()
+            val stale = products.resolve("App_old.xctestrun").also { it.writeText("stale") }
+            val outcome =
+                ConfinedIosTestRunner(hostHome = root, hostEnv = emptyMap())
+                    .run(IosTestSpec(project = "App.xcodeproj", scheme = "App"), root, emptyMap()) { _, _, _, _ -> IosBuildOutcome(0, "") }
+
+            assertFalse(stale.exists())
+            assertTrue("produced no .xctestrun" in outcome.startError.orEmpty(), outcome.toString())
+        }
+
+    @Test
+    fun `a products folder linked out of the workspace is refused and nothing in it is deleted`() =
+        runTest {
+            val outside = root.resolve("outside").createDirectories()
+            val other = outside.resolve("Other.xctestrun").also { it.writeText("theirs") }
+            val workspace = root.resolve("workspace").createDirectories()
+            val build = workspace.resolve(".build/DerivedData/Build").createDirectories()
+            Files.createSymbolicLink(build.resolve("Products"), outside)
+            val outcome =
+                ConfinedIosTestRunner(hostHome = root, hostEnv = emptyMap())
+                    .run(IosTestSpec(project = "App.xcodeproj", scheme = "App"), workspace, emptyMap()) { _, _, _, _ ->
+                        IosBuildOutcome(0, "")
+                    }
+
+            assertTrue(other.exists())
+            assertTrue("inside the workspace" in outcome.startError.orEmpty(), outcome.toString())
+        }
+
+    @Test
+    fun `both profiles open no host socket and signal no host process`() {
+        for (name in listOf("app_confined.sb", "sim_device.sb")) {
+            val profile = SimboxBuilder.renderProfile(SimboxBuilder.readResource(name), allowLocalhost = false)
+            assertFalse("(remote unix)" in profile, name)
+            assertTrue("(deny signal)\n(allow signal (target same-sandbox))" in profile, name)
+        }
+    }
+
+    @Test
+    fun `IosTestOutput shows the reason of a run that failed before any test`() {
+        val summary = IosTestOutput.summarize("Testing failed:\n\tMissing bundle ID.\n** TEST EXECUTE FAILED **\n", exitCode = 65)
+        assertTrue("Missing bundle ID." in summary, summary)
+    }
+
+    @Test
+    fun `a run whose every count is zero ran no test, one with a Swift Testing count did`() {
+        val none = "Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds\n** TEST EXECUTE SUCCEEDED **"
+        assertTrue(IosTestOutput.ranNoTest(none))
+        assertFalse(IosTestOutput.ranNoTest("$none\nTest run with 3 tests in 1 suite passed after 0.1 seconds."))
+        assertFalse(IosTestOutput.ranNoTest("$none\nTest case 'Cart/total()' passed on 'iPhone 17' (0.001 seconds)"))
+        assertFalse(IosTestOutput.ranNoTest("Executed 10 tests, with 0 failures (0 unexpected) in 1.0 (1.1) seconds"))
+        assertFalse(IosTestOutput.ranNoTest("** TEST EXECUTE SUCCEEDED **"))
+    }
 
     @Test
     fun `IosTestOutput keeps test summary and error lines`() {

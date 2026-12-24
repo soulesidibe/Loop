@@ -14,9 +14,13 @@ import loop.api.AttemptId
 import loop.api.Redactor
 import loop.core.verify.CheckProcess
 import loop.core.verify.CheckResult
-import java.util.concurrent.ConcurrentHashMap
+import loop.core.verify.CheckRunner
+import loop.core.workflow.CheckConfig
+import java.nio.file.Path
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * Runs the attempt's configured `ios_ui_test` check on behalf of a sandboxed agent during its turn via
@@ -27,13 +31,15 @@ import kotlin.time.Duration.Companion.seconds
  * - Answers immediately when the run finishes within [waitWindow] (default 120 s, under `BrokerSocket.SERVE_TIMEOUT`);
  *   for longer cold builds, returns `status: running` so a subsequent `run_ui_tests` call picks up the result without
  *   hitting the broker socket timeout.
- * - Stopped immediately when the turn ends ([stopRuns]) or the attempt ends ([forget]), so no simulator build or test
- *   run continues while Loop applies turn requests or runs verification.
+ * - Stopped when the turn ends ([stopRuns]) or the attempt ends ([forget]), waited for at most [stopWait], so no
+ *   simulator build or test run continues while Loop applies turn requests or runs verification. A call that was already
+ *   on its way when the turn or the attempt ended starts nothing.
  */
 class BrokerUiTests(
     private val envForAttempt: () -> Map<String, String> = { emptyMap() },
     private val waitWindow: Duration = DEFAULT_WAIT_WINDOW,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val stopWait: Duration = STOP_WAIT,
 ) {
     /** Structured JSON response returned to the agent over the broker. */
     data class Answer(
@@ -47,15 +53,12 @@ class BrokerUiTests(
         val result: CompletableDeferred<Answer>,
     )
 
-    private class AttemptSlot {
-        @Volatile
-        var blocked: Boolean = false
+    private val lock = Any()
+    private val inFlight = HashMap<AttemptId, InFlight>()
+    private val betweenTurns = HashSet<AttemptId>()
 
-        @Volatile
-        var inFlight: InFlight? = null
-    }
-
-    private val slots = ConcurrentHashMap<AttemptId, AttemptSlot>()
+    /** The attempts that ended, which never start a run again, kept [AttemptLedgers.FORGOTTEN_KEEP] after it. */
+    private val ended = LinkedHashMap<AttemptId, TimeMark>()
 
     suspend fun run(
         grant: AttemptGrant,
@@ -72,50 +75,28 @@ class BrokerUiTests(
             grant.checks()
                 ?: return errorAnswer("no_check_runner", "No check runner is available for this attempt.")
 
-        val slot = slots.computeIfAbsent(grant.attemptId) { AttemptSlot() }
         val active: InFlight =
-            synchronized(slot) {
-                if (slot.blocked) {
+            synchronized(lock) {
+                if (grant.attemptId in betweenTurns || grant.attemptId in ended) {
                     return errorAnswer("turn_ended", "The turn has ended; call run_ui_tests during an active turn.")
                 }
-                val existing = slot.inFlight
-                if (existing != null) {
-                    if (existing.result.isCompleted) {
-                        slot.inFlight = null
-                        existing
-                    } else if (existing.filters != onlyTesting) {
+                val existing = inFlight[grant.attemptId]
+                when {
+                    existing == null -> start(grant.attemptId, runner, check, workspace, onlyTesting, redactor)
+                    existing.filters == onlyTesting -> existing
+                    // An uncollected result of other filters says nothing about these ones: it is dropped for a new run.
+                    existing.result.isCompleted -> start(grant.attemptId, runner, check, workspace, onlyTesting, redactor)
+                    else ->
                         return errorAnswer(
                             "already_running",
                             "A run_ui_tests call is already in progress for this attempt. Call again with the same filters to poll it.",
                         )
-                    } else {
-                        existing
-                    }
-                } else {
-                    val effectiveCheck = if (onlyTesting.isNotEmpty()) check.copy(onlyTesting = onlyTesting) else check
-                    val deferred = CompletableDeferred<Answer>()
-                    val job =
-                        scope.launch {
-                            val outcome =
-                                try {
-                                    val checkResult = runner.run(effectiveCheck, workspace, envForAttempt(), CheckProcess.CHECK)
-                                    formatResult(checkResult, redactor)
-                                } catch (e: CancellationException) {
-                                    errorAnswer("stopped", "UI test run was stopped because the turn ended.")
-                                } catch (e: Exception) {
-                                    errorAnswer("failed", redactor.redact(e.message ?: e::class.simpleName ?: "unknown error"))
-                                }
-                            deferred.complete(outcome)
-                        }
-                    InFlight(onlyTesting, job, deferred).also { slot.inFlight = it }
                 }
             }
 
         val answer = withTimeoutOrNull(waitWindow) { active.result.await() }
         if (answer != null) {
-            synchronized(slot) {
-                if (slot.inFlight === active) slot.inFlight = null
-            }
+            synchronized(lock) { inFlight.remove(grant.attemptId, active) }
             return answer
         }
         return Answer(
@@ -130,39 +111,60 @@ class BrokerUiTests(
         )
     }
 
+    /** Starts a run and records it as the attempt's only one. Called under [lock]. */
+    private fun start(
+        attemptId: AttemptId,
+        runner: CheckRunner,
+        check: CheckConfig.IosUiTest,
+        workspace: Path,
+        onlyTesting: List<String>,
+        redactor: Redactor,
+    ): InFlight {
+        val effectiveCheck = if (onlyTesting.isNotEmpty()) check.copy(onlyTesting = onlyTesting) else check
+        val deferred = CompletableDeferred<Answer>()
+        val job =
+            scope.launch {
+                val outcome =
+                    try {
+                        formatResult(runner.run(effectiveCheck, workspace, envForAttempt(), CheckProcess.CHECK), redactor)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        errorAnswer("failed", redactor.redact(e.message ?: e::class.simpleName ?: "unknown error"))
+                    }
+                deferred.complete(outcome)
+            }
+        // Also answers for a run cancelled before its first instruction, whose body never ran.
+        job.invokeOnCompletion { deferred.complete(errorAnswer("stopped", "UI test run was stopped because the turn ended.")) }
+        return InFlight(onlyTesting, job, deferred).also { inFlight[attemptId] = it }
+    }
+
     /** Stops any running UI test for [attemptId] and blocks new runs until [resumeRuns]. */
     suspend fun stopRuns(attemptId: AttemptId) {
-        val slot = slots[attemptId] ?: return
         val running =
-            synchronized(slot) {
-                slot.blocked = true
-                slot.inFlight.also { slot.inFlight = null }
-            }
-        if (running != null) {
-            running.job.cancel(CancellationException("turn ended"))
-            runCatching { running.job.join() }
-        }
+            synchronized(lock) {
+                betweenTurns += attemptId
+                inFlight.remove(attemptId)
+            } ?: return
+        running.job.cancel(CancellationException("turn ended"))
+        withTimeoutOrNull(stopWait) { running.job.join() }
     }
 
-    /** Allows [attemptId] to run UI tests again when its next turn starts. */
+    /** Allows [attemptId] to run UI tests again when its next turn starts. An ended attempt stays blocked. */
     fun resumeRuns(attemptId: AttemptId) {
-        slots[attemptId]?.let { slot ->
-            synchronized(slot) {
-                slot.blocked = false
-            }
-        }
+        synchronized(lock) { betweenTurns -= attemptId }
     }
 
-    /** Drops state for [attemptId] once its attempt ends. */
+    /** Drops the state of [attemptId] once its attempt ends, and refuses every later run of it. */
     fun forget(attemptId: AttemptId) {
-        slots.remove(attemptId)?.let { slot ->
-            val running =
-                synchronized(slot) {
-                    slot.blocked = true
-                    slot.inFlight.also { slot.inFlight = null }
-                }
-            running?.job?.cancel(CancellationException("attempt ended"))
-        }
+        val running =
+            synchronized(lock) {
+                betweenTurns -= attemptId
+                ended[attemptId] = TimeSource.Monotonic.markNow()
+                ended.values.removeIf { it.elapsedNow() > AttemptLedgers.FORGOTTEN_KEEP }
+                inFlight.remove(attemptId)
+            }
+        running?.job?.cancel(CancellationException("attempt ended"))
     }
 
     private fun formatResult(
@@ -175,14 +177,15 @@ class BrokerUiTests(
                 result.exitCode == 0 -> "passed"
                 else -> "failed"
             }
-        val rawSummary =
-            result.couldNotRun
-                ?: result.output
-                    .lines()
-                    .takeLast(MAX_SUMMARY_LINES)
-                    .joinToString("\n")
-                    .take(MAX_SUMMARY_CHARS)
-        val summary = redactor.redact(rawSummary)
+        // Redacted whole, before the cuts: half a secret matches no pattern.
+        val output =
+            redactor
+                .redact(result.output)
+                .lines()
+                .takeLast(MAX_SUMMARY_LINES)
+                .joinToString("\n")
+        val reason = result.couldNotRun?.let(redactor::redact)
+        val summary = listOfNotNull(reason, output.takeIf { it.isNotBlank() }).joinToString("\n").take(MAX_SUMMARY_CHARS)
         val fields =
             buildMap {
                 put("status", JsonPrimitive(status))
@@ -213,6 +216,9 @@ class BrokerUiTests(
     public companion object {
         /** Stays safely under `BrokerSocket.SERVE_TIMEOUT` (150 s). */
         public val DEFAULT_WAIT_WINDOW: Duration = 120.seconds
+
+        /** How long the end of a turn waits for a stopped run, whose simulator may still be on its way out. */
+        private val STOP_WAIT: Duration = 10.seconds
         private const val MAX_SUMMARY_LINES = 30
         private const val MAX_SUMMARY_CHARS = 4_000
     }

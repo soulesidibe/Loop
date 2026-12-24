@@ -107,6 +107,19 @@ public class ConfinedIosTestRunner(
         val derivedData = workspace.resolve(".build/DerivedData")
         val buildArgv = buildForTestingArgs(spec, derivedData, hostArch)
 
+        // An .xctestrun of an earlier build must never stand for this one's.
+        val productsRoot = derivedData.resolve("Build/Products")
+        try {
+            if (insideWorkspace(productsRoot, workspace)) findXctestruns(productsRoot).forEach { Files.deleteIfExists(it) }
+        } catch (e: IOException) {
+            return IosTestOutcome(
+                null,
+                "",
+                started.elapsedNow().inWholeMilliseconds,
+                startError = "cannot remove the .xctestrun of an earlier build: ${e.message}",
+            )
+        }
+
         // Step 1: Closed build inside Loop's Seatbelt check profile.
         val build = closedBuild.run(buildArgv, workspace, buildEnv, remainingMs())
         if (build.startError != null) {
@@ -129,7 +142,14 @@ public class ConfinedIosTestRunner(
         }
 
         // Step 2: Locate built products and .xctestrun.
-        val productsRoot = derivedData.resolve("Build/Products")
+        if (!insideWorkspace(productsRoot, workspace)) {
+            return IosTestOutcome(
+                null,
+                "",
+                started.elapsedNow().inWholeMilliseconds,
+                startError = "xcodebuild build-for-testing left no products folder inside the workspace at $productsRoot",
+            )
+        }
         val xctestrunSrc =
             findNewestXctestrun(productsRoot)
                 ?: return IosTestOutcome(
@@ -149,6 +169,8 @@ public class ConfinedIosTestRunner(
 
         // Step 3: Create ephemeral simulator and stage/confine bundles.
         var udid: String? = null
+        // Set right before the create: a create stopped halfway may leave a simulator whose UDID was never read.
+        var created: String? = null
         val stageDir = Files.createTempDirectory(stageRoot.createDirectories(), STAGE_PREFIX).toRealPath()
         try {
             val xcrun = Xcrun(hostEnv, launcher, stageDir)
@@ -174,6 +196,7 @@ public class ConfinedIosTestRunner(
                 }
             val simName = "$EPHEMERAL_PREFIX${ProcessHandle.current().pid()}-${UUID.randomUUID().toString().take(8)}"
             val createArgs = listOfNotNull("simctl", "create", simName, deviceType, resolvedRuntime)
+            created = simName
             udid =
                 runInterruptible(Dispatchers.IO) {
                     xcrun
@@ -242,7 +265,10 @@ public class ConfinedIosTestRunner(
                 output = sanitizedOutput,
                 durationMs = started.elapsedNow().inWholeMilliseconds,
                 timedOut = testResult.timedOut,
-                startError = testResult.startError,
+                startError =
+                    testResult.startError
+                        ?: "no test ran: the scheme or only_testing matches none"
+                            .takeIf { testResult.exitCode == 0 && IosTestOutput.ranNoTest(testResult.output) },
             )
         } catch (e: CancellationException) {
             throw e
@@ -256,7 +282,7 @@ public class ConfinedIosTestRunner(
         } finally {
             // Always clean up the ephemeral simulator and staging folder, even on cancellation or timeout.
             withContext(kotlinx.coroutines.NonCancellable) {
-                udid?.let { id ->
+                (udid ?: created)?.let { id ->
                     runCatching {
                         val cleanup = Xcrun(hostEnv, launcher, Path.of("/private/tmp"))
                         runCatching { cleanup.run(listOf("simctl", "shutdown", id), 30.seconds) }
@@ -279,6 +305,7 @@ public class ConfinedIosTestRunner(
     ): Path {
         copyAppBundles(productsSrc, stagedProducts, stripPreviewDylib = true)
         MachO.auditBundleSymlinks(stagedProducts).getOrThrow()
+        MachO.auditNameUnused(stagedProducts, SIMBOX_FILE).getOrThrow()
         thinUniversalMachOs(stagedProducts)
 
         val simbox = SimboxBuilder(cacheDir, hostEnv, hostArch)
@@ -291,7 +318,6 @@ public class ConfinedIosTestRunner(
                     home = hostHome,
                     deviceDir = deviceDir,
                     logsDir = logsDir,
-                    productsDir = stagedProducts,
                     udid = udid,
                     allowLocalhost = allowLocalhost,
                 ),
@@ -303,11 +329,11 @@ public class ConfinedIosTestRunner(
             .filter { it.isDirectory() && !Files.isSymbolicLink(it) }
             .forEach { app ->
                 val fw = app.resolve("Frameworks").createDirectories()
-                Files.copy(artifacts.appDylib, fw.resolve("s.dylib"), StandardCopyOption.REPLACE_EXISTING)
+                Files.copy(artifacts.appDylib, fw.resolve(SIMBOX_FILE), StandardCopyOption.REPLACE_EXISTING)
             }
 
-        // Audit and inject LC_LOAD_DYLIB @rpath/s.dylib into every non-system Mach-O except s.dylib.
-        val machOs = findMachOs(stagedProducts).filter { it.name != "s.dylib" }
+        // Audit and inject LC_LOAD_DYLIB @rpath/s.dylib into every Mach-O but Loop's own copies, the only ones of that name.
+        val machOs = findMachOs(stagedProducts).filter { it.name != SIMBOX_FILE }
         for (binary in machOs) {
             MachO.injectLoadDylib(binary, MachO.SIMBOX_INSTALL_NAME).getOrThrow()
         }
@@ -541,11 +567,25 @@ public class ConfinedIosTestRunner(
         return iphones.lastOrNull()?.identifier?.let { it to requestedRuntime }
     }
 
-    private fun findNewestXctestrun(productsRoot: Path): Path? {
-        if (!productsRoot.isDirectory()) return null
-        return productsRoot
+    /** True when [folder] exists and no link on the way takes it out of [workspace], which agent code can write. */
+    private fun insideWorkspace(
+        folder: Path,
+        workspace: Path,
+    ): Boolean =
+        try {
+            folder.toRealPath() == workspace.toRealPath().resolve(workspace.relativize(folder))
+        } catch (_: IOException) {
+            false
+        }
+
+    private fun findXctestruns(productsRoot: Path): List<Path> =
+        productsRoot
             .listDirectoryEntries("*.xctestrun")
             .filter { !Files.isSymbolicLink(it) && it.isRegularFile() }
+
+    private fun findNewestXctestrun(productsRoot: Path): Path? {
+        if (!productsRoot.isDirectory()) return null
+        return findXctestruns(productsRoot)
             .maxByOrNull { runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) }
     }
 
@@ -588,6 +628,7 @@ public class ConfinedIosTestRunner(
     public companion object {
         private const val STAGE_PREFIX = "loop-ios-stage-"
         private const val EPHEMERAL_PREFIX = "loop-ios-test-"
+        private const val SIMBOX_FILE = "s.dylib"
         private val JSON = Json { ignoreUnknownKeys = true }
 
         /**
@@ -674,6 +715,9 @@ public class ConfinedIosTestRunner(
                 add(xctestrun.toString())
                 add("-destination")
                 add("id=$udid")
+                // Clones of the simulator would boot without Loop's launchd_sim confinement.
+                add("-parallel-testing-enabled")
+                add("NO")
                 for (filter in onlyTesting) {
                     add("-only-testing:$filter")
                 }
@@ -688,6 +732,16 @@ public object IosTestOutput {
             """(Test Suite |Test Case |Executed \d+ test|\*\* TEST |\*\* BUILD |: error:|fatal error:|BUILD FAILED|TEST FAILED|TEST SUCCEEDED|failed \()""",
         )
 
+    /** The count of a summary line, of XCTest (`Executed 2 tests`) or of Swift Testing (`Test run with 2 tests`). */
+    private val COUNT = Regex("""(?:Executed|Test run with) (\d+) tests?\b""")
+    private val PASSED_CASE = Regex("""Test [Cc]ase '.+' passed""")
+
+    /** True when [raw] counts its tests and every count is 0: `xcodebuild` exits 0 when its filters match nothing. */
+    public fun ranNoTest(raw: String): Boolean {
+        val counts = COUNT.findAll(raw).map { it.groupValues[1].trimStart('0') }.toList()
+        return counts.isNotEmpty() && counts.all { it.isEmpty() } && !PASSED_CASE.containsMatchIn(raw)
+    }
+
     public fun summarize(
         raw: String,
         exitCode: Int?,
@@ -696,7 +750,9 @@ public object IosTestOutput {
         val lines = raw.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
         if (lines.isEmpty()) return if (exitCode == 0) "Tests passed." else "Tests failed (exit $exitCode)."
         val interesting = lines.filter { IMPORTANT.containsMatchIn(it) }
-        val chosen = if (interesting.isNotEmpty()) interesting.takeLast(maxLines) else lines.takeLast(maxLines)
+        // A run that failed before any test ran prints only its closing banner among these: its reason is in the tail.
+        val explains = if (exitCode == 0) interesting.isNotEmpty() else interesting.any { !it.startsWith("** ") }
+        val chosen = if (explains) interesting.takeLast(maxLines) else lines.takeLast(maxLines)
         return chosen.joinToString("\n")
     }
 }

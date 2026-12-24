@@ -794,7 +794,9 @@ enum class IosSandboxMode(
 object IosTestIdentifiers {
     const val MAX_COUNT = 50
     const val MAX_LENGTH = 200
-    val VALID = Regex("^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+
+    /** Letters, digits and `_./-`, plus `(`, `)` and `:` for a Swift Testing function such as `AppTests/Cart/total(of:)`. */
+    val VALID = Regex("^[A-Za-z0-9_][A-Za-z0-9_./():-]*$")
 
     fun isValid(identifier: String): Boolean =
         identifier.length in 1..MAX_LENGTH &&

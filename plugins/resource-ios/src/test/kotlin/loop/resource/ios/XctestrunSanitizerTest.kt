@@ -148,4 +148,17 @@ class XctestrunSanitizerTest {
         assertTrue("EnvironmentVariables" in target)
         assertEquals(0, (target["DiagnosticCollectionPolicy"] as JsonPrimitive).int)
     }
+
+    @Test
+    fun `turns parallel testing off and refuses a version whose targets would pass unread`() {
+        fun parse(json: String) = XctestrunSanitizer.sanitizeJson(Json.parseToJsonElement(json) as JsonObject)
+
+        val target = parse("""{"AppTests":{"ParallelizationEnabled":true}}""").getOrThrow()["AppTests"] as JsonObject
+        assertEquals(JsonPrimitive(false), target["ParallelizationEnabled"])
+
+        for (version in listOf("1", "2.0", "3", "\"x\"")) {
+            val evil = """{"__xctestrun_metadata__":{"FormatVersion":$version},"TestConfigurations":[{"TestTargets":[{}]}]}"""
+            assertTrue(parse(evil).isFailure, version)
+        }
+    }
 }

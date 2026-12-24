@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit
  *   `__PLATFORMS__`) and standard Apple runtime keys, rejecting any `DYLD_INSERT_LIBRARIES` or external paths.
  * - Validates every `TestHostPath`, `TestBundlePath`, `UITargetAppPath`, and `DependentProductPaths` entry stays
  *   inside `__TESTROOT__` (the staged products folder) or `__PLATFORMS__`, with no `..` traversal.
+ * - Turns `ParallelizationEnabled` off: a parallel target runs on simulator clones `xcodebuild` boots itself, which never
+ *   get Loop's `launchd_sim` confinement and which Loop does not delete.
  * - Sets `DiagnosticCollectionPolicy = 0` so failing tests tear down immediately without 38-second diagnostic hangs.
  */
 public object XctestrunSanitizer {
@@ -58,11 +60,16 @@ public object XctestrunSanitizer {
     ): Result<JsonObject> =
         runCatching {
             val metadata = root["__xctestrun_metadata__"] as? JsonObject
-            val formatVersion = (metadata?.get("FormatVersion") as? JsonPrimitive)?.intOrNull ?: 1
-            if (formatVersion >= 2 && root["TestConfigurations"] is JsonArray) {
-                sanitizeFormatV2(root, stripUntrustedEnv)
-            } else {
-                sanitizeFormatV1(root, stripUntrustedEnv)
+            val declared = metadata?.get("FormatVersion")
+            val formatVersion = if (declared == null) 1 else (declared as? JsonPrimitive)?.intOrNull
+            when (formatVersion) {
+                2 -> sanitizeFormatV2(root, stripUntrustedEnv)
+                1 -> {
+                    // Read as version 1 the targets under this key would pass unread.
+                    if ("TestConfigurations" in root) throw IOException("FormatVersion 1 xctestrun holds TestConfigurations")
+                    sanitizeFormatV1(root, stripUntrustedEnv)
+                }
+                else -> throw IOException("xctestrun FormatVersion $declared is not supported")
             }
         }
 
@@ -140,6 +147,7 @@ public object XctestrunSanitizer {
             }
         }
         out["DiagnosticCollectionPolicy"] = JsonPrimitive(0)
+        out["ParallelizationEnabled"] = JsonPrimitive(false)
         return JsonObject(out)
     }
 

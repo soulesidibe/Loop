@@ -84,6 +84,7 @@ class IosUiTestConfigAndBrokerTest {
                 |          only_testing:
                 |            - AppTests
                 |            - AppUITests/HomeTests/testTap
+                |            - AppTests/Cart/total(of:)
                 |          allow_localhost: true
                 |        - type: ios_ui_test
                 |          workspace: App.xcworkspace
@@ -96,7 +97,7 @@ class IosUiTestConfigAndBrokerTest {
         assertEquals("App.xcodeproj", first.project)
         assertEquals(IosSandboxMode.Sandboxed, first.sandboxMode)
         assertEquals("iPhone 17", first.deviceType)
-        assertEquals(listOf("AppTests", "AppUITests/HomeTests/testTap"), first.onlyTesting)
+        assertEquals(listOf("AppTests", "AppUITests/HomeTests/testTap", "AppTests/Cart/total(of:)"), first.onlyTesting)
         assertTrue(first.allowLocalhost)
 
         val second = assertIs<CheckConfig.IosUiTest>(checks[1])
@@ -213,5 +214,79 @@ class IosUiTestConfigAndBrokerTest {
                 )
             assertTrue(afterEnd.answerError == true)
             assertTrue("turn_ended" in afterEnd.answer.orEmpty(), afterEnd.answer.orEmpty())
+        }
+
+    private fun grant(
+        id: String,
+        workspace: Path,
+        runner: CheckRunner,
+    ) = AttemptGrant(
+        projectId = ProjectId("p1"),
+        runId = RunId("r1"),
+        attemptId = AttemptId(id),
+        issueId = "i1",
+        issueIdentifier = "LOOP-1",
+        attemptDir = workspace,
+        definedStates = listOf("todo"),
+        workspace = { workspace },
+        checks = { runner },
+        iosUiTestCheck = CheckConfig.IosUiTest(project = "App.xcodeproj", scheme = "App"),
+    )
+
+    @Test
+    fun `an uncollected result never answers a call with other filters`() =
+        runTest {
+            val runner =
+                CheckRunner.byProcess { cfg, _, _, _ ->
+                    delay(100)
+                    CheckResult(0, timedOut = false, durationMs = 1, output = "ran ${(cfg as CheckConfig.IosUiTest).onlyTesting}")
+                }
+            val uiTests = BrokerUiTests(waitWindow = 50.milliseconds, scope = backgroundScope)
+            val grant = grant("a1", root, runner)
+
+            assertTrue("running" in uiTests.run(grant, listOf("A"), Redactor.NONE).json)
+            delay(200)
+            assertTrue("running" in uiTests.run(grant, listOf("B"), Redactor.NONE).json)
+            delay(200)
+            assertTrue("ran [B]" in uiTests.run(grant, listOf("B"), Redactor.NONE).json)
+        }
+
+    @Test
+    fun `no run starts after a turn or an attempt ended, even as the first call`() =
+        runTest {
+            var runs = 0
+            val runner =
+                CheckRunner.byProcess { _, _, _, _ ->
+                    runs++
+                    CheckResult(0, timedOut = false, durationMs = 1)
+                }
+            val uiTests = BrokerUiTests(scope = backgroundScope)
+            val grant = grant("a1", root, runner)
+
+            uiTests.stopRuns(grant.attemptId)
+            assertEquals("turn_ended", uiTests.run(grant, emptyList(), Redactor.NONE).error)
+            uiTests.resumeRuns(grant.attemptId)
+            assertEquals(null, uiTests.run(grant, emptyList(), Redactor.NONE).error)
+            uiTests.forget(grant.attemptId)
+            uiTests.resumeRuns(grant.attemptId)
+            assertEquals("turn_ended", uiTests.run(grant, emptyList(), Redactor.NONE).error)
+            assertEquals(1, runs)
+        }
+
+    @Test
+    fun `a secret at the cut of a long output is redacted whole, and a timeout says why`() =
+        runTest {
+            val secret = "s3cret-value-0123456789"
+            val runner =
+                CheckRunner.byProcess { _, _, _, _ ->
+                    CheckResult(null, timedOut = true, durationMs = 5_000, output = "x".repeat(3_960) + secret)
+                }
+            val answer =
+                BrokerUiTests(
+                    scope = backgroundScope,
+                ).run(grant("a1", root, runner), emptyList(), Redactor { it.replace(secret, "***") })
+
+            assertTrue("timed out after 5 s" in answer.json, answer.json)
+            assertFalse("s3cret" in answer.json, answer.json)
         }
 }

@@ -17,7 +17,9 @@ import kotlin.io.path.writeText
 /**
  * Compiles Loop's per-run Seatbelt bytecode and self-confining simulator dylibs on macOS:
  * - Layer 1 (`s.dylib`, zero external symbol imports): injected into every non-system Mach-O of the staged app and
- *   test runner bundles via [MachO.injectLoadDylib].
+ *   test runner bundles via [MachO.injectLoadDylib]. macOS applies one profile per process and children inherit it, so
+ *   under Layer 2 the kernel refuses this one: it confines only a process that Layer 2 did not reach, and ends one that
+ *   neither confines.
  * - Layer 2 (`liblaunchd_simbox.dylib`): loaded into the ephemeral simulator's `launchd_sim` via
  *   `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` so simulator helper daemons (including `com.apple.WebKit.Networking`) cannot
  *   read the host home folder, write outside the simulator device folder, or reach the network.
@@ -38,7 +40,6 @@ public class SimboxBuilder(
         val home: Path,
         val deviceDir: Path,
         val logsDir: Path,
-        val productsDir: Path,
         val udid: String,
         val allowLocalhost: Boolean = false,
     )
@@ -63,7 +64,7 @@ public class SimboxBuilder(
         val realHome = realPath(params.home).toString()
         val realDevice = realPath(params.deviceDir).toString()
         val realLogs = realPath(params.logsDir).toString()
-        val realProducts = realPath(params.productsDir).toString()
+        val realStage = realPath(stageDir).toString()
 
         runCmd(
             listOf(
@@ -76,8 +77,10 @@ public class SimboxBuilder(
                 realDevice,
                 "LOGS",
                 realLogs,
-                "PRODUCTS",
-                realProducts,
+                "STAGE",
+                realStage,
+                "UDID",
+                params.udid,
             ),
             stageDir,
         )
@@ -92,8 +95,8 @@ public class SimboxBuilder(
                 realDevice,
                 "LOGS",
                 realLogs,
-                "PRODUCTS",
-                realProducts,
+                "STAGE",
+                realStage,
                 "UDID",
                 params.udid,
             ),

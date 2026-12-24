@@ -21,6 +21,9 @@ import kotlin.io.path.fileSize
  * - Rejects any `LC_LOAD_DYLIB` / `LC_LOAD_WEAK_DYLIB` / `LC_REEXPORT_DYLIB` / `LC_LAZY_LOAD_DYLIB` /
  *   `LC_LOAD_UPWARD_DYLIB` pointing outside Apple system paths or bundle-relative paths, or containing `..`.
  * - Rejects any `LC_RPATH` pointing outside bundle-relative or Apple system paths, or containing `..`.
+ * - Rejects what would let code run before Loop's dylib: `LC_DYLD_ENVIRONMENT` (search paths that shadow it), a dynamic
+ *   linker other than dyld, a static executable, and load commands that do not fill `sizeofcmds`, whose slack dyld would
+ *   read in place of the appended command.
  * - Appends `LC_LOAD_DYLIB @rpath/s.dylib` at `cmds_end` (never prepending, so 1-based two-level namespace
  *   ordinals in existing symbol bindings remain intact), failing closed if header pad is insufficient.
  * - Rejects any symlink inside a staged bundle whose resolved target escapes the bundle root.
@@ -43,6 +46,14 @@ public object MachO {
     private const val LC_LAZY_LOAD_DYLIB: Int = 0x20
     private const val LC_LOAD_UPWARD_DYLIB: Int = 0x23 or LC_REQ_DYLD
     private const val LC_RPATH: Int = 0x1C or LC_REQ_DYLD
+    private const val LC_THREAD: Int = 0x04
+    private const val LC_UNIXTHREAD: Int = 0x05
+    private const val LC_LOAD_DYLINKER: Int = 0x0E
+    private const val LC_DYLD_ENVIRONMENT: Int = 0x27
+
+    /** In place of the timestamp, marks a `dylib_use_command`, whose flags can make a plain load weak, upward or delayed. */
+    private const val DYLIB_USE_MARKER: Int = 0x1A741800
+    private const val DYLINKER = "/usr/lib/dyld"
 
     private const val HEADER_64_SIZE = 32
     private const val LOAD_CMD_HEADER_SIZE = 8
@@ -89,6 +100,8 @@ public object MachO {
         val minSectionOffset: Int,
         val dylibs: List<String>,
         val rpaths: List<String>,
+        /** The part of [dylibs] dyld must load before any code of the image runs: not weak, lazy or upward. */
+        val strongDylibs: List<String> = dylibs,
     ) {
         val cmdsEnd: Int get() = HEADER_64_SIZE + sizeofcmds
     }
@@ -140,6 +153,7 @@ public object MachO {
         val cmdsEnd = HEADER_64_SIZE + sizeofcmds
         var minSecOff = bytes.size
         val dylibs = mutableListOf<String>()
+        val strongDylibs = mutableListOf<String>()
         val rpaths = mutableListOf<String>()
 
         for (i in 0 until ncmds) {
@@ -189,6 +203,7 @@ public object MachO {
                         return Result.failure(IOException("Mach-O audit rejected $label: disallowed dylib path \"$path\""))
                     }
                     dylibs += path
+                    if (cmd == LC_LOAD_DYLIB && buf.getInt(off + 12) != DYLIB_USE_MARKER) strongDylibs += path
                 }
                 cmd == LC_RPATH -> {
                     if (cmdsize < RPATH_CMD_SIZE) {
@@ -203,11 +218,26 @@ public object MachO {
                     }
                     rpaths += rpath
                 }
+                cmd == LC_DYLD_ENVIRONMENT ->
+                    return Result.failure(IOException("Mach-O audit rejected $label: contains LC_DYLD_ENVIRONMENT"))
+                cmd == LC_THREAD || cmd == LC_UNIXTHREAD ->
+                    return Result.failure(IOException("Mach-O audit rejected $label: static executables start without dyld"))
+                cmd == LC_LOAD_DYLINKER -> {
+                    val linker = if (cmdsize < RPATH_CMD_SIZE) null else readCString(bytes, off, cmdsize, buf.getInt(off + 8))
+                    if (linker != DYLINKER) {
+                        return Result.failure(IOException("Mach-O audit rejected $label: disallowed dynamic linker \"$linker\""))
+                    }
+                }
             }
             off += cmdsize
         }
 
-        return Result.success(AuditInfo(ncmds, sizeofcmds, minSecOff, dylibs, rpaths))
+        // dyld walks ncmds commands, so an appended one is read only where the last of them ends.
+        if (off != cmdsEnd) {
+            return Result.failure(IOException("Mach-O audit rejected $label: load commands end at $off, sizeofcmds says $cmdsEnd"))
+        }
+
+        return Result.success(AuditInfo(ncmds, sizeofcmds, minSecOff, dylibs, rpaths, strongDylibs))
     }
 
     /** Audits [file] on disk. */
@@ -219,7 +249,8 @@ public object MachO {
 
     /**
      * Audits [bytes] and appends `LC_LOAD_DYLIB` for [installName] at `cmds_end`, returning the modified bytes.
-     * Idempotent when [installName] is already loaded. Fails closed if header pad space is insufficient.
+     * Idempotent when [installName] is already loaded by a plain `LC_LOAD_DYLIB`: a weak, lazy or upward load of it does
+     * not run it first. Fails closed if header pad space is insufficient.
      */
     public fun injectLoadDylibBytes(
         bytes: ByteArray,
@@ -227,7 +258,7 @@ public object MachO {
         label: String = "<macho>",
     ): Result<ByteArray> {
         val info = auditBytes(bytes, label).getOrElse { return Result.failure(it) }
-        if (installName in info.dylibs) return Result.success(bytes)
+        if (installName in info.strongDylibs) return Result.success(bytes)
         if (!isAllowedDylibPath(installName)) {
             return Result.failure(IllegalArgumentException("install name \"$installName\" is not an allowed dylib path"))
         }
@@ -284,6 +315,32 @@ public object MachO {
         }.map { }
     }
 
+    /**
+     * Rejects any entry named [name] under [root], which an `LC_RPATH` of the build could resolve in place of Loop's dylib.
+     * The file system answers, so a name that differs only in case is found where the volume ignores case.
+     */
+    public fun auditNameUnused(
+        root: Path,
+        name: String,
+    ): Result<Unit> =
+        runCatching {
+            Files.walkFileTree(
+                root,
+                object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(
+                        dir: Path,
+                        attrs: BasicFileAttributes,
+                    ): FileVisitResult {
+                        val taken = dir.resolve(name)
+                        if (Files.exists(taken, LinkOption.NOFOLLOW_LINKS)) {
+                            throw IOException("Bundle audit rejected $taken: the name $name is reserved for Loop's confinement dylib")
+                        }
+                        return FileVisitResult.CONTINUE
+                    }
+                },
+            )
+        }.map { }
+
     /** Rejects any symbolic link inside [bundleRoot] whose resolved target escapes [bundleRoot]. */
     public fun auditBundleSymlinks(bundleRoot: Path): Result<Unit> =
         runCatching {
@@ -329,14 +386,24 @@ public object MachO {
 
     internal fun isAllowedDylibPath(path: String): Boolean {
         if (path.isEmpty() || path.any { it.code < 0x20 || it.code > 0x7e }) return false
-        if (".." in path.split('/')) return false
+        if (!isPlainPath(path)) return false
         return ALLOWED_DYLIB_PREFIXES.any { path.startsWith(it) }
     }
 
     internal fun isAllowedRpath(path: String): Boolean {
         if (path.isEmpty() || path.any { it.code < 0x20 || it.code > 0x7e }) return false
-        if (".." in path.split('/')) return false
+        if (!isPlainPath(path.removeSuffix("/"))) return false
         return path in ALLOWED_RPATH_EXACT || ALLOWED_RPATH_PREFIXES.any { path.startsWith(it) }
+    }
+
+    /**
+     * True when [path] has no `..`, `.` or empty segment and does not reach the data volume: `/System/Volumes/Data` holds
+     * every file the user can write. The system volume ignores case, so the comparison does too.
+     */
+    private fun isPlainPath(path: String): Boolean {
+        val segments = path.removePrefix("/").split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." }) return false
+        return !path.startsWith("/System/Volumes", ignoreCase = true)
     }
 
     private fun align8(value: Int): Int = (value + 7) and 7.inv()

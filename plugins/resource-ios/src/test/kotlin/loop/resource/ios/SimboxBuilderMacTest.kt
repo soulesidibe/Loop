@@ -46,7 +46,6 @@ class SimboxBuilderMacTest {
                     home = root.resolve("home").createDirectories(),
                     deviceDir = root.resolve("device").createDirectories(),
                     logsDir = root.resolve("logs").createDirectories(),
-                    productsDir = products,
                     udid = "11111111-2222-3333-4444-555555555555",
                     allowLocalhost = false,
                 ),

@@ -174,7 +174,7 @@ internal val SUBCOMMAND_NAMES =
         "init",
     )
 
-internal val TOOL_SUBCOMMANDS = setOf("move", "comment", "mcp")
+internal val TOOL_SUBCOMMANDS = setOf("move", "comment", "mcp", "run-ui-tests")
 
 internal val OPERATOR_SUBCOMMANDS = setOf("mcp")
 
