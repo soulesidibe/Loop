@@ -1,5 +1,6 @@
 package loop.cli.starter
 
+import loop.core.workflow.IosSandboxMode
 import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -10,25 +11,225 @@ import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.name
 import kotlin.io.path.readText
 
-/** An Xcode project or workspace: a placeholder, since the scheme and the device are not known. */
+/** An Xcode project or workspace: analyzes the project on macOS and wires `ios_ui_test` or a closed build check. */
 internal object XcodeProject : ProjectType {
-    override fun check(folder: ProjectFolder): StarterCheck? =
-        if (folder.names.any { it.endsWith(".xcodeproj") || it.endsWith(".xcworkspace") }) {
-            StarterCheck(
-                null,
+    override fun check(folder: ProjectFolder): StarterCheck? {
+        val files = XcodeFiles(folder)
+        if (!files.isXcodeProject) return null
+        if (!folder.sandboxed) {
+            return placeholderCheck(
                 comment =
                     listOf(
                         "Set the check command, such as",
                         "xcodebuild test -scheme <scheme> -destination 'platform=iOS Simulator,name=<device>'",
                     ),
-                // Without auto merge, nothing reads them.
-                protectedPaths = emptyList(),
-                noAutoMerge =
-                    "Auto merge is off for an Xcode project: a check that uses a simulator does not run fully in the sandbox.",
             )
-        } else {
-            null
         }
+        return when (val plan = analyze(files, folder.iosRuntimes())) {
+            is XcodePlan.Placeholder ->
+                placeholderCheck(
+                    comment =
+                        listOf(
+                            plan.message,
+                            "Set the check command, such as",
+                            "xcodebuild test -scheme <scheme> -destination 'platform=iOS Simulator,name=<device>'",
+                        ),
+                )
+            is XcodePlan.Ready -> {
+                val defaultMode = if (plan.hasUiTests) IosUiTestMode.SANDBOXED else IosUiTestMode.NONE
+                starterCheckFor(plan, scheme = plan.defaultScheme, uiTestMode = defaultMode, folder = folder)
+            }
+        }
+    }
+
+    /** Re-evaluates test target inclusion for a user-chosen [scheme] against shared `.xcscheme` files in [files]. */
+    fun forScheme(
+        files: XcodeFiles,
+        plan: XcodePlan.Ready,
+        scheme: String,
+    ): XcodePlan.Ready {
+        val hasShared = files.hasSharedScheme(scheme)
+        val unitTargets =
+            if (hasShared) {
+                plan.unitTestTargets.filter { files.schemeRunsAny(scheme, listOf(it)) }
+            } else {
+                plan.unitTestTargets
+            }
+        val uiTargets =
+            if (hasShared) {
+                plan.uiTestTargets.filter { files.schemeRunsAny(scheme, listOf(it)) }
+            } else {
+                plan.uiTestTargets
+            }
+        val hadAny = plan.unitTestTargets.isNotEmpty() || plan.uiTestTargets.isNotEmpty()
+        val hasUnit = unitTargets.isNotEmpty()
+        val hasUi = uiTargets.isNotEmpty()
+        return plan.copy(
+            defaultScheme = scheme,
+            hasUnitTests = hasUnit,
+            hasUiTests = hasUi,
+            unitTestTargets = unitTargets,
+            uiTestTargets = uiTargets,
+            schemeExcludesTests = hadAny && hasShared && !hasUnit && !hasUi,
+            buildOnly = !hasUnit && !hasUi,
+        )
+    }
+
+    /** Tradeoff summary printed by interactive `loop init` before asking which UI test mode to use. */
+    val UI_TEST_MODE_TEXT: List<String> =
+        listOf(
+            "Loop found an iOS UI test target. Choose how to run UI tests:",
+            "  - sandboxed (default): builds in the closed sandbox and confines the app and UI test runner in an ephemeral " +
+                "simulator. Auto merge stays available. Uses an undocumented macOS syscall and fails closed if an OS update breaks it.",
+            "  - unconfined: builds in the closed sandbox, then runs tests on a normal simulator without app confinement. " +
+                "Agent code in the app or UI tests can read your home folder and reach the network. Auto merge is forced off.",
+            "  - none: skips local UI tests (run UI tests in CI instead).",
+        )
+
+    /** Builds the [StarterCheck] for a ready iOS [plan], chosen [scheme], and chosen [uiTestMode]. */
+    fun starterCheckFor(
+        plan: XcodePlan.Ready,
+        scheme: String?,
+        uiTestMode: IosUiTestMode,
+        folder: ProjectFolder,
+    ): StarterCheck {
+        val xcodegenFolders = if (plan.usesXcodeGen) folder.toolFolders("xcodegen") else emptyList()
+        val sandbox =
+            if (xcodegenFolders.isNotEmpty()) {
+                SandboxSetup(readHome = xcodegenFolders, readHomeNames = listOf("xcodegen"))
+            } else {
+                SandboxSetup.NONE
+            }
+        val afterCreate = if (plan.usesXcodeGen) "xcodegen generate" else null
+        val extraSteps =
+            buildList {
+                if (folder.inClone(folder.path.resolve(".build/DerivedData"))) {
+                    add("Add .build/ to .gitignore so DerivedData stays out of the diff.")
+                }
+                if (plan.gitHubPackages.isNotEmpty()) {
+                    add("Loop mirrors the pinned GitHub Swift packages on the host, so github.com stays closed to the agent.")
+                }
+            }
+
+        if (scheme == null) {
+            return StarterCheck(
+                command = null,
+                comment =
+                    listOf(
+                        "Multiple app targets or shared schemes were found. Set the scheme in an ios_ui_test check, such as",
+                        "type: ios_ui_test with scheme: <scheme>.",
+                    ),
+                sandbox = sandbox,
+                nextSteps = extraSteps,
+                protectedPaths = emptyList(),
+                noAutoMerge = "Auto merge is off until you choose a scheme for this Xcode project.",
+                iosPlan = plan,
+                afterCreateHook = afterCreate,
+            )
+        }
+
+        val groupNote =
+            if (!plan.usesSynchronizedFolders) {
+                "This Xcode project uses classic groups in project.pbxproj. If you add or rename a Swift file, " +
+                    "update project.pbxproj; changes to project.pbxproj wait for human approval."
+            } else {
+                null
+            }
+
+        // Build-only: either the project has no test targets, its shared scheme enables none, or it has only UI tests
+        // and the user opted out with `none`.
+        val runBuildOnly = plan.buildOnly || (uiTestMode == IosUiTestMode.NONE && !plan.hasUnitTests)
+        if (runBuildOnly) {
+            val containerFlag = if (plan.isWorkspace) "-workspace" else "-project"
+            val cmd =
+                "xcodebuild build-for-testing $containerFlag ${shellWord(plan.containerPath)} -scheme ${shellWord(scheme)} " +
+                    "-destination 'generic/platform=iOS Simulator' -derivedDataPath .build/DerivedData -scmProvider system " +
+                    "-IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES " +
+                    "-skipMacroValidation -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO " +
+                    "OTHER_SWIFT_FLAGS='\$(inherited) -Xfrontend -disable-sandbox'"
+            val comment =
+                buildList {
+                    if (plan.schemeExcludesTests) {
+                        add("Shared scheme $scheme enables no test targets; this check builds only until you add tests to the scheme.")
+                    } else if (uiTestMode == IosUiTestMode.NONE && plan.hasUiTests) {
+                        add("Local UI tests are skipped; this check builds the app in the closed sandbox (run UI tests in CI).")
+                    } else {
+                        add("No iOS test targets were found; this check builds the app in the closed sandbox.")
+                    }
+                }
+            return StarterCheck(
+                command = cmd,
+                comment = comment,
+                sandbox = sandbox,
+                nextSteps = extraSteps,
+                runsTool = StarterCheck.uses("xcodebuild"),
+                protectedPaths = PROTECTED,
+                noAutoMerge = "Auto merge is off: this check builds the app but runs no tests.",
+                iosPlan = plan,
+                afterCreateHook = afterCreate,
+                promptNotes = listOfNotNull(groupNote),
+            )
+        }
+
+        val sandboxMode = if (uiTestMode == IosUiTestMode.UNCONFINED) IosSandboxMode.Unconfined else IosSandboxMode.Sandboxed
+        val onlyTesting = if (uiTestMode == IosUiTestMode.NONE && plan.hasUiTests) plan.unitTestTargets else emptyList()
+        val comment =
+            buildList {
+                when {
+                    sandboxMode == IosSandboxMode.Unconfined -> {
+                        add("Unconfined iOS simulator tests: app and UI test code run without app confinement.")
+                        add("Auto merge stays off while sandbox_mode is unconfined.")
+                    }
+                    onlyTesting.isNotEmpty() -> {
+                        add("Sandboxed iOS unit tests only (local UI tests skipped; run UI tests in CI).")
+                    }
+                    else -> {
+                        add("Builds in the closed sandbox, then runs tests on a confined ephemeral iOS simulator.")
+                    }
+                }
+            }
+        val promptNotes =
+            listOfNotNull(
+                "Run the iOS tests with Loop's run_ui_tests tool (`mcp__loop__run_ui_tests`, or " +
+                    "`loop tool run-ui-tests --only-testing <Target/Class/testMethod>`) before you hand off: " +
+                    "Loop runs them on a simulator too, and delivers only a result that passes.",
+                groupNote,
+            )
+        return StarterCheck(
+            command = null,
+            comment = comment,
+            sandbox = sandbox,
+            nextSteps = extraSteps,
+            protectedPaths = if (sandboxMode == IosSandboxMode.Sandboxed) PROTECTED else emptyList(),
+            noAutoMerge =
+                if (sandboxMode == IosSandboxMode.Unconfined) {
+                    "Auto merge is off: unconfined iOS simulator tests run outside the app sandbox."
+                } else {
+                    null
+                },
+            iosUiTest =
+                IosUiTestStarter(
+                    containerPath = plan.containerPath,
+                    isWorkspace = plan.isWorkspace,
+                    scheme = scheme,
+                    sandboxMode = sandboxMode,
+                    onlyTesting = onlyTesting,
+                ),
+            iosPlan = plan,
+            afterCreateHook = afterCreate,
+            promptNotes = promptNotes,
+        )
+    }
+
+    private fun placeholderCheck(comment: List<String>): StarterCheck =
+        StarterCheck(
+            null,
+            comment = comment,
+            // Without auto merge, nothing reads them.
+            protectedPaths = emptyList(),
+            noAutoMerge =
+                "Auto merge is off for an Xcode project: a check that uses a simulator does not run fully in the sandbox.",
+        )
 
     /**
      * The project files of Xcode beside those of another type, such as `ios/App.xcodeproj` in a Node project: the check of
@@ -121,7 +322,13 @@ internal object XcodeProject : ProjectType {
             val hasUnitTests: Boolean,
             /** True when the project has at least one iOS UI test target. */
             val hasUiTests: Boolean,
-            /** True when neither unit nor UI tests exist (build-only; auto merge held). */
+            /** iOS unit test target names. */
+            val unitTestTargets: List<String> = emptyList(),
+            /** iOS UI test target names. */
+            val uiTestTargets: List<String> = emptyList(),
+            /** True when a shared `.xcscheme` exists for [defaultScheme] but enables none of the project's test targets. */
+            val schemeExcludesTests: Boolean = false,
+            /** True when neither unit nor UI tests will run (build-only; auto merge held). */
             val buildOnly: Boolean,
             /** iOS app target names. The scheme of one is [XcodeFiles.schemeOf] it, often not the same name. */
             val appTargets: List<String>,
@@ -224,14 +431,32 @@ internal object XcodeProject : ProjectType {
 
         val workspace = files.primaryWorkspace
         val apps = iosTargets.named(XcodeFiles.TargetKind.APP)
-        val hasUnitTests = iosTargets.any { it.kind == XcodeFiles.TargetKind.UNIT_TEST }
-        val hasUiTests = iosTargets.any { it.kind == XcodeFiles.TargetKind.UI_TEST }
+        val unitTargets = iosTargets.named(XcodeFiles.TargetKind.UNIT_TEST)
+        val uiTargets = iosTargets.named(XcodeFiles.TargetKind.UI_TEST)
         val defaultTarget =
             if (apps.isEmpty()) {
                 iosTargets.named(XcodeFiles.TargetKind.FRAMEWORK).let { all -> all.firstOrNull { it == name } ?: all.singleOrNull() }
             } else {
                 apps.singleOrNull() ?: apps.firstOrNull { it == name }
             }
+        val defaultScheme = defaultTarget?.let(files::schemeOf)
+        val hasSharedDefault = files.hasSharedScheme(defaultScheme)
+        val effectiveUnitTargets =
+            if (hasSharedDefault) {
+                unitTargets.filter { files.schemeRunsAny(defaultScheme, listOf(it)) }
+            } else {
+                unitTargets
+            }
+        val effectiveUiTargets =
+            if (hasSharedDefault) {
+                uiTargets.filter { files.schemeRunsAny(defaultScheme, listOf(it)) }
+            } else {
+                uiTargets
+            }
+        val anyTargetTests = unitTargets.isNotEmpty() || uiTargets.isNotEmpty()
+        val hasUnitTests = effectiveUnitTargets.isNotEmpty()
+        val hasUiTests = effectiveUiTargets.isNotEmpty()
+        val schemeExcludesTests = anyTargetTests && hasSharedDefault && !hasUnitTests && !hasUiTests
 
         return XcodePlan.Ready(
             containerPath =
@@ -242,10 +467,13 @@ internal object XcodeProject : ProjectType {
             usesXcodeGen = files.hasXcodeGen && files.projectIgnored,
             hasUnitTests = hasUnitTests,
             hasUiTests = hasUiTests,
+            unitTestTargets = effectiveUnitTargets,
+            uiTestTargets = effectiveUiTargets,
+            schemeExcludesTests = schemeExcludesTests,
             buildOnly = !hasUnitTests && !hasUiTests,
             appTargets = apps,
             sharedSchemes = files.sharedSchemes,
-            defaultScheme = defaultTarget?.let(files::schemeOf),
+            defaultScheme = defaultScheme,
             usesSynchronizedFolders = projects.any { it.hasSynchronizedFolders },
             requiredIosVersion = requiredIos,
             gitHubPackages = remote.map { it.url },

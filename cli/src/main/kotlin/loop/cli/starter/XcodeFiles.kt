@@ -103,10 +103,13 @@ internal class XcodeFiles(
         val hasSynchronizedFolders: Boolean get() = synchronizedGroups.isNotEmpty()
     }
 
-    /** One shared `.xcscheme`: its name and the target it is for, null when its file does not say. */
+    /** One shared `.xcscheme`: its name, main target, and what its `<TestAction>` runs. */
     private data class SharedScheme(
         val name: String,
         val target: String?,
+        val hasTestAction: Boolean = false,
+        val hasTestPlans: Boolean = false,
+        val enabledTestTargets: Set<String> = emptySet(),
     )
 
     /** The `.xcodeproj` bundles of each top-level `.xcworkspace` that a clone holds, by its path, sorted by name. */
@@ -179,8 +182,16 @@ internal class XcodeFiles(
             }
             // The generator that makes an ignored project makes its schemes too.
             .filter { it.isRegularFile() && (projectIgnored || folder.inClone(it)) }
-            .map { SharedScheme(it.name.removeSuffix(".xcscheme"), schemeTarget(it)) }
-            .distinct()
+            .map { file ->
+                val info = parseScheme(file)
+                SharedScheme(
+                    name = file.name.removeSuffix(".xcscheme"),
+                    target = info.target,
+                    hasTestAction = info.hasTestAction,
+                    hasTestPlans = info.hasTestPlans,
+                    enabledTestTargets = info.enabledTestTargets,
+                )
+            }.distinct()
             .sortedBy { it.name }
     }
 
@@ -195,6 +206,25 @@ internal class XcodeFiles(
         val shared = schemes.filter { it.target == target }.map { it.name }.distinct()
         return if (shared.isEmpty() || target in shared) target else shared.singleOrNull()
     }
+
+    /**
+     * Whether [schemeName] runs at least one target of [targets], or uses a `.xctestplan`.
+     * When no shared `.xcscheme` exists for [schemeName], returns true if [targets] is non-empty (Xcode's automatic
+     * scheme runs the target's tests).
+     */
+    fun schemeRunsAny(
+        schemeName: String?,
+        targets: Collection<String>,
+    ): Boolean {
+        if (targets.isEmpty()) return false
+        val matching = schemeName?.let { name -> schemes.filter { it.name == name && it.hasTestAction } }.orEmpty()
+        if (matching.isEmpty()) return true
+        val targetSet = targets.toSet()
+        return matching.any { it.hasTestPlans || it.enabledTestTargets.any { name -> name in targetSet } }
+    }
+
+    /** True when a shared `.xcscheme` file with a `<TestAction>` exists on disk for [schemeName]. */
+    fun hasSharedScheme(schemeName: String?): Boolean = schemeName != null && schemes.any { it.name == schemeName && it.hasTestAction }
 
     /**
      * The `Package.resolved` that `xcodebuild` reads, when a clone holds it: that of the workspace it opens, or of the one
@@ -270,11 +300,38 @@ internal class XcodeFiles(
             return found.filterNot(::leavesProject).map { Path.of(it).normalize() }
         }
 
-        /** The target of a shared scheme: the first that it builds. That of an extension also builds the app, after it. */
-        private fun schemeTarget(scheme: Path): String? {
-            val references = xmlRoot(scheme)?.getElementsByTagName("BuildActionEntry")?.item(0) as? Element ?: return null
-            val reference = references.getElementsByTagName("BuildableReference").item(0) as? Element
-            return reference?.getAttribute("BlueprintName")?.takeIf { it.isNotEmpty() }
+        private data class SchemeInfo(
+            val target: String?,
+            val hasTestAction: Boolean,
+            val hasTestPlans: Boolean,
+            val enabledTestTargets: Set<String>,
+        )
+
+        /** Reads the primary build target and enabled test targets from a shared `.xcscheme` XML file. */
+        private fun parseScheme(scheme: Path): SchemeInfo {
+            val root = xmlRoot(scheme) ?: return SchemeInfo(null, false, false, emptySet())
+            val firstEntry = root.getElementsByTagName("BuildActionEntry").item(0) as? Element
+            val firstRef = firstEntry?.getElementsByTagName("BuildableReference")?.item(0) as? Element
+            val target = firstRef?.getAttribute("BlueprintName")?.takeIf { it.isNotEmpty() }
+
+            val testAction = root.getElementsByTagName("TestAction").item(0) as? Element
+            val hasTestPlans =
+                testAction != null &&
+                    (
+                        testAction.getElementsByTagName("TestPlans").length > 0 ||
+                            testAction.getElementsByTagName("TestPlanReference").length > 0
+                    )
+            val enabledTests = mutableSetOf<String>()
+            if (testAction != null) {
+                val testables = testAction.getElementsByTagName("TestableReference")
+                for (i in 0 until testables.length) {
+                    val testable = testables.item(i) as? Element ?: continue
+                    if (testable.getAttribute("skipped").equals("YES", ignoreCase = true)) continue
+                    val ref = testable.getElementsByTagName("BuildableReference").item(0) as? Element ?: continue
+                    ref.getAttribute("BlueprintName").takeIf { it.isNotEmpty() }?.let { enabledTests += it }
+                }
+            }
+            return SchemeInfo(target, testAction != null, hasTestPlans, enabledTests)
         }
 
         /** The root element of the XML [file], or null when it cannot be read. A document type is refused, so no entity is read. */
@@ -318,7 +375,11 @@ internal class XcodeFiles(
             val rootId = root.str("rootObject") ?: return null
             val projectObj = objects[rootId] as? JsonObject ?: return null
 
-            val projectSettings = readBuildSettings(objects, projectObj.str("buildConfigurationList"))
+            val projectRoot = projectDir.parent ?: projectDir
+            val mainGroupId = projectObj.str("mainGroup")
+            val filePaths = resolveFilePaths(objects, mainGroupId, projectRoot)
+
+            val projectSettings = readBuildSettings(objects, projectObj.str("buildConfigurationList"), projectRoot, filePaths)
             val targetIds = (projectObj["targets"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             val targets =
                 targetIds.mapNotNull { id ->
@@ -326,7 +387,7 @@ internal class XcodeFiles(
                     if (obj.str("isa") != "PBXNativeTarget") return@mapNotNull null
                     val name = obj.str("name") ?: return@mapNotNull null
                     val productType = obj.str("productType")
-                    val targetSettings = readBuildSettings(objects, obj.str("buildConfigurationList"))
+                    val targetSettings = readBuildSettings(objects, obj.str("buildConfigurationList"), projectRoot, filePaths)
                     val merged = projectSettings + targetSettings
                     Target(
                         name = name,
@@ -351,7 +412,6 @@ internal class XcodeFiles(
                         )
                     }
 
-            val mainGroupId = projectObj.str("mainGroup")
             val synchronizedGroups =
                 objects.values
                     .mapNotNull { it as? JsonObject }
@@ -422,10 +482,15 @@ internal class XcodeFiles(
             return !otherOnly
         }
 
-        /** Merges build settings from the default (or Debug, else first) `XCBuildConfiguration` of [configListId]. */
+        /**
+         * Merges build settings from the default (or Debug, else first) `XCBuildConfiguration` of [configListId],
+         * reading its `baseConfigurationReference` `.xcconfig` file first so inline `buildSettings` win over `.xcconfig`.
+         */
         private fun readBuildSettings(
             objects: JsonObject,
             configListId: String?,
+            projectRoot: Path,
+            filePaths: Map<String, Path>,
         ): Map<String, String> {
             val listObj = configListId?.let { objects[it] as? JsonObject } ?: return emptyMap()
             val defaultName = listObj.str("defaultConfigurationName")
@@ -436,18 +501,195 @@ internal class XcodeFiles(
                     ?: configs.firstOrNull { defaultName != null && it.str("name") == defaultName }
                     ?: configs.firstOrNull()
                     ?: return emptyMap()
-            val settings = chosen["buildSettings"] as? JsonObject ?: return emptyMap()
-            return buildMap {
-                for ((k, v) in settings) {
-                    when (v) {
-                        is JsonPrimitive -> v.contentOrNull?.let { put(k, it) }
-                        is JsonArray -> {
-                            val joined = v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(" ")
-                            if (joined.isNotEmpty()) put(k, joined)
+            val xcconfigSettings =
+                chosen
+                    .str("baseConfigurationReference")
+                    ?.let { refId -> resolveXcconfigPath(refId, objects, projectRoot, filePaths) }
+                    ?.let { path -> parseXcconfig(path, projectRoot) }
+                    .orEmpty()
+            val settings = chosen["buildSettings"] as? JsonObject
+            val inlineSettings =
+                if (settings == null) {
+                    emptyMap()
+                } else {
+                    buildMap {
+                        for ((k, v) in settings) {
+                            when (v) {
+                                is JsonPrimitive -> v.contentOrNull?.let { put(k, it) }
+                                is JsonArray -> {
+                                    val joined = v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(" ")
+                                    if (joined.isNotEmpty()) put(k, joined)
+                                }
+                                else -> Unit
+                            }
                         }
-                        else -> Unit
                     }
                 }
+            return xcconfigSettings + inlineSettings
+        }
+
+        private fun resolveFilePaths(
+            objects: JsonObject,
+            mainGroupId: String?,
+            projectRoot: Path,
+        ): Map<String, Path> {
+            if (mainGroupId == null) return emptyMap()
+            val resolved = mutableMapOf<String, Path>()
+            val visited = mutableSetOf<String>()
+
+            fun walk(
+                id: String,
+                base: Path,
+            ) {
+                if (!visited.add(id)) return
+                val obj = objects[id] as? JsonObject ?: return
+                val sourceTree = obj.str("sourceTree")
+                val rawPath = obj.str("path")
+                val current =
+                    when {
+                        rawPath == null -> base
+                        sourceTree == "SOURCE_ROOT" -> projectRoot.resolve(rawPath).normalize()
+                        sourceTree == "<absolute>" -> return
+                        sourceTree == "<group>" || sourceTree == null -> base.resolve(rawPath).normalize()
+                        else -> return
+                    }
+                if (!current.startsWith(projectRoot)) return
+                if (obj.str("isa") == "PBXFileReference") {
+                    resolved[id] = current
+                    return
+                }
+                val children = (obj["children"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                for (childId in children) {
+                    walk(childId, current)
+                }
+            }
+            walk(mainGroupId, projectRoot)
+            return resolved
+        }
+
+        private fun resolveXcconfigPath(
+            refId: String,
+            objects: JsonObject,
+            projectRoot: Path,
+            filePaths: Map<String, Path>,
+        ): Path? {
+            filePaths[refId]?.let { return it }
+            val ref = objects[refId] as? JsonObject ?: return null
+            val rawPath = ref.str("path") ?: return null
+            val candidate = projectRoot.resolve(rawPath).normalize()
+            return candidate.takeIf { it.startsWith(projectRoot) }
+        }
+
+        /** Parses an `.xcconfig` file and its `#include` / `#include?` files safely inside [projectRoot]. */
+        internal fun parseXcconfig(
+            file: Path,
+            projectRoot: Path,
+            depth: Int = 0,
+            seen: MutableSet<Path> = mutableSetOf(),
+        ): Map<String, String> {
+            if (depth > MAX_XCCONFIG_DEPTH) return emptyMap()
+            val normalizedRoot = projectRoot.toAbsolutePath().normalize()
+            val normalizedFile = file.toAbsolutePath().normalize()
+            if (!normalizedFile.startsWith(normalizedRoot)) return emptyMap()
+            if (!normalizedFile.isRegularFile() || Files.isSymbolicLink(normalizedFile)) return emptyMap()
+            if (runCatching { normalizedFile.fileSize() }.getOrDefault(Long.MAX_VALUE) > MAX_XCCONFIG_BYTES) return emptyMap()
+            if (!seen.add(normalizedFile)) return emptyMap()
+
+            val text = runCatching { normalizedFile.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyMap()
+            val out = linkedMapOf<String, String>()
+            for (rawLine in text.lines()) {
+                val line = stripXcconfigComment(rawLine).trim()
+                if (line.isEmpty()) continue
+                val include = XCCONFIG_INCLUDE.matchEntire(line)
+                if (include != null) {
+                    val rel = include.groupValues[1].trim()
+                    if (rel.isEmpty() ||
+                        leavesProject(rel) &&
+                        !normalizedFile.parent
+                            .resolve(rel)
+                            .normalize()
+                            .startsWith(normalizedRoot)
+                    ) {
+                        continue
+                    }
+                    val target =
+                        normalizedFile.parent
+                            ?.resolve(rel)
+                            ?.normalize()
+                            ?.takeIf { it.startsWith(normalizedRoot) && it.isRegularFile() }
+                            ?: normalizedRoot.resolve(rel).normalize().takeIf { it.startsWith(normalizedRoot) && it.isRegularFile() }
+                    if (target != null) {
+                        out.putAll(parseXcconfig(target, normalizedRoot, depth + 1, seen))
+                    }
+                    continue
+                }
+                val assign = XCCONFIG_ASSIGN.matchEntire(line) ?: continue
+                val key = assign.groupValues[1]
+                val value = assign.groupValues[2].trim()
+                if (value.isNotEmpty()) out[key] = value
+            }
+            return out
+        }
+
+        private fun stripXcconfigComment(line: String): String {
+            var i = 0
+            while (i + 1 < line.length) {
+                if (line[i] == '/' && line[i + 1] == '/') {
+                    // Preserve URLs like https:// inside values.
+                    if (i == 0 || line[i - 1] != ':') return line.substring(0, i)
+                }
+                i++
+            }
+            return line
+        }
+
+        private const val MAX_XCCONFIG_DEPTH = 8
+        private const val MAX_XCCONFIG_BYTES = 256L * 1024
+        private val XCCONFIG_INCLUDE = Regex("""^#include\??\s+"([^"]+)"\s*$""")
+        private val XCCONFIG_ASSIGN = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$""")
+
+        /**
+         * Reads available iOS simulator runtime versions from `xcrun simctl list runtimes -j` with a short timeout.
+         * Returns null when `xcrun` cannot start, fails, or times out.
+         */
+        internal fun installedIosRuntimes(env: Map<String, String>): List<IosVersion>? {
+            val builder = ProcessBuilder("xcrun", "simctl", "list", "runtimes", "-j")
+            builder.redirectError(ProcessBuilder.Redirect.DISCARD)
+            builder.environment().apply {
+                clear()
+                putAll(env)
+            }
+            val process = runCatching { builder.start() }.getOrNull() ?: return null
+            val out = ByteArrayOutputStream()
+            val reader = Thread { runCatching { process.inputStream.use { it.copyTo(out) } } }.apply { isDaemon = true }
+            reader.start()
+            return try {
+                if (!process.waitFor(PLUTIL_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                    process.destroyForcibly()
+                    return null
+                }
+                reader.join(1_000L)
+                if (process.exitValue() != 0) return null
+                parseRuntimesJson(out.toString(Charsets.UTF_8))
+            } catch (_: InterruptedException) {
+                process.destroyForcibly()
+                Thread.currentThread().interrupt()
+                null
+            }
+        }
+
+        internal fun parseRuntimesJson(text: String): List<IosVersion>? {
+            val root = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return null
+            val runtimes = root["runtimes"] as? JsonArray ?: return null
+            return runtimes.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val available = (obj["isAvailable"] as? JsonPrimitive)?.contentOrNull?.equals("true", ignoreCase = true) == true
+                if (!available) return@mapNotNull null
+                val platform = obj.str("platform").orEmpty()
+                val identifier = obj.str("identifier").orEmpty()
+                val isIos = platform.equals("iOS", ignoreCase = true) || identifier.contains("SimRuntime.iOS-")
+                if (!isIos) return@mapNotNull null
+                IosVersion.parse(obj.str("version"))
             }
         }
 

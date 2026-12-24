@@ -738,4 +738,149 @@ internal class XcodeFilesTest {
         assertNull(matcher.match("App/ContentView.swift"))
         assertNull(matcher.match("AppTests/ContentViewTests.swift"))
     }
+
+    @Test
+    fun `xcconfig platform settings prevent a macOS project from looking like iOS`() {
+        val pbx =
+            """
+            |// !$*UTF8*$!
+            |{
+            |  archiveVersion = 1;
+            |  objects = {
+            |    MAIN = { isa = PBXGroup; children = (CFG_REF); sourceTree = "<group>"; };
+            |    CFG_REF = { isa = PBXFileReference; path = Config/MacOnly.xcconfig; sourceTree = "<group>"; };
+            |    PROJ_DBG = { isa = XCBuildConfiguration; name = Debug; baseConfigurationReference = CFG_REF; buildSettings = { }; };
+            |    PROJ_CL = { isa = XCConfigurationList; buildConfigurations = (PROJ_DBG); defaultConfigurationName = Debug; };
+            |    T1_DBG = { isa = XCBuildConfiguration; name = Debug; buildSettings = { }; };
+            |    T1_CL = { isa = XCConfigurationList; buildConfigurations = (T1_DBG); defaultConfigurationName = Debug; };
+            |    T1 = { isa = PBXNativeTarget; name = MacApp; productType = "com.apple.product-type.application"; buildConfigurationList = T1_CL; };
+            |    ROOT = { isa = PBXProject; mainGroup = MAIN; buildConfigurationList = PROJ_CL; targets = (T1); };
+            |  };
+            |  rootObject = ROOT;
+            |}
+            """.trimMargin()
+        val f =
+            folder(
+                "xcconfig-mac",
+                "MacApp.xcodeproj/project.pbxproj" to pbx,
+                "Config/Shared.xcconfig" to "SDKROOT = macosx\nMACOSX_DEPLOYMENT_TARGET = 14.0\n",
+                "Config/MacOnly.xcconfig" to "#include \"Shared.xcconfig\"\n",
+            )
+        val plan = assertIs<XcodeProject.XcodePlan.Placeholder>(XcodeProject.analyze(XcodeFiles(f)))
+        assertEquals(XcodeProject.PlaceholderReason.NON_IOS_PLATFORM, plan.reason)
+    }
+
+    @Test
+    fun `xcconfig supplies iOS deployment target when omitted from inline buildSettings`() {
+        val pbx =
+            """
+            |// !$*UTF8*$!
+            |{
+            |  archiveVersion = 1;
+            |  objects = {
+            |    MAIN = { isa = PBXGroup; children = (CFG_REF); sourceTree = "<group>"; };
+            |    CFG_REF = { isa = PBXFileReference; path = Base.xcconfig; sourceTree = "<group>"; };
+            |    PROJ_DBG = { isa = XCBuildConfiguration; name = Debug; baseConfigurationReference = CFG_REF; buildSettings = { }; };
+            |    PROJ_CL = { isa = XCConfigurationList; buildConfigurations = (PROJ_DBG); defaultConfigurationName = Debug; };
+            |    T1_DBG = { isa = XCBuildConfiguration; name = Debug; buildSettings = { }; };
+            |    T1_CL = { isa = XCConfigurationList; buildConfigurations = (T1_DBG); defaultConfigurationName = Debug; };
+            |    T1 = { isa = PBXNativeTarget; name = IosApp; productType = "com.apple.product-type.application"; buildConfigurationList = T1_CL; };
+            |    ROOT = { isa = PBXProject; mainGroup = MAIN; buildConfigurationList = PROJ_CL; targets = (T1); };
+            |  };
+            |  rootObject = ROOT;
+            |}
+            """.trimMargin()
+        val f =
+            folder(
+                "xcconfig-ios",
+                "IosApp.xcodeproj/project.pbxproj" to pbx,
+                "Base.xcconfig" to "// comment\nSDKROOT = iphoneos\nIPHONEOS_DEPLOYMENT_TARGET = 18.2\n",
+            )
+        val plan = assertIs<XcodeProject.XcodePlan.Ready>(XcodeProject.analyze(XcodeFiles(f)))
+        assertEquals(XcodeFiles.IosVersion(18, 2), plan.requiredIosVersion)
+    }
+
+    @Test
+    fun `shared scheme testables control whether unit and UI tests are enabled`() {
+        val pbx = pbxproj(listOf(appTarget, unitTestTarget, uiTestTarget))
+        val schemeUnitOnly =
+            """
+            |<Scheme LastUpgradeVersion="1600" version="1.7">
+            |  <BuildAction><BuildActionEntries>
+            |    <BuildActionEntry><BuildableReference BlueprintName="App" /></BuildActionEntry>
+            |  </BuildActionEntries></BuildAction>
+            |  <TestAction>
+            |    <Testables>
+            |      <TestableReference skipped="NO"><BuildableReference BlueprintName="AppTests" /></TestableReference>
+            |      <TestableReference skipped="YES"><BuildableReference BlueprintName="AppUITests" /></TestableReference>
+            |    </Testables>
+            |  </TestAction>
+            |</Scheme>
+            """.trimMargin()
+        val unitOnlyFolder =
+            folder(
+                "scheme-unit-only",
+                "App.xcodeproj/project.pbxproj" to pbx,
+                "App.xcodeproj/xcshareddata/xcschemes/App.xcscheme" to schemeUnitOnly,
+            )
+        val unitOnlyPlan = assertIs<XcodeProject.XcodePlan.Ready>(XcodeProject.analyze(XcodeFiles(unitOnlyFolder)))
+        assertTrue(unitOnlyPlan.hasUnitTests)
+        assertFalse(unitOnlyPlan.hasUiTests)
+        assertFalse(unitOnlyPlan.schemeExcludesTests)
+
+        val schemeNoTests =
+            """
+            |<Scheme LastUpgradeVersion="1600" version="1.7">
+            |  <BuildAction><BuildActionEntries>
+            |    <BuildActionEntry><BuildableReference BlueprintName="App" /></BuildActionEntry>
+            |  </BuildActionEntries></BuildAction>
+            |  <TestAction><Testables></Testables></TestAction>
+            |</Scheme>
+            """.trimMargin()
+        val noTestsFolder =
+            folder(
+                "scheme-no-tests",
+                "App.xcodeproj/project.pbxproj" to pbx,
+                "App.xcodeproj/xcshareddata/xcschemes/App.xcscheme" to schemeNoTests,
+            )
+        val noTestsPlan = assertIs<XcodeProject.XcodePlan.Ready>(XcodeProject.analyze(XcodeFiles(noTestsFolder)))
+        assertFalse(noTestsPlan.hasUnitTests)
+        assertFalse(noTestsPlan.hasUiTests)
+        assertTrue(noTestsPlan.schemeExcludesTests)
+        assertTrue(noTestsPlan.buildOnly)
+
+        val schemeTestPlan =
+            """
+            |<Scheme LastUpgradeVersion="1600" version="1.7">
+            |  <BuildAction><BuildActionEntries>
+            |    <BuildActionEntry><BuildableReference BlueprintName="App" /></BuildActionEntry>
+            |  </BuildActionEntries></BuildAction>
+            |  <TestAction><TestPlans><TestPlanReference reference="container:App.xctestplan" default="YES" /></TestPlans></TestAction>
+            |</Scheme>
+            """.trimMargin()
+        val testPlanFolder =
+            folder(
+                "scheme-test-plan",
+                "App.xcodeproj/project.pbxproj" to pbx,
+                "App.xcodeproj/xcshareddata/xcschemes/App.xcscheme" to schemeTestPlan,
+            )
+        val testPlanResult = assertIs<XcodeProject.XcodePlan.Ready>(XcodeProject.analyze(XcodeFiles(testPlanFolder)))
+        assertTrue(testPlanResult.hasUnitTests)
+        assertTrue(testPlanResult.hasUiTests)
+    }
+
+    @Test
+    fun `parseRuntimesJson returns available iOS runtimes only`() {
+        val json =
+            """
+            |{
+            |  "runtimes": [
+            |    {"platform": "iOS", "version": "18.4", "isAvailable": true, "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-4"},
+            |    {"platform": "iOS", "version": "26.5", "isAvailable": false, "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5"},
+            |    {"platform": "tvOS", "version": "18.4", "isAvailable": true, "identifier": "com.apple.CoreSimulator.SimRuntime.tvOS-18-4"}
+            |  ]
+            |}
+            """.trimMargin()
+        assertEquals(listOf(XcodeFiles.IosVersion(18, 4)), XcodeFiles.parseRuntimesJson(json))
+    }
 }
