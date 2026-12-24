@@ -76,7 +76,7 @@ class SwiftPackageCopiesTest {
         return dir
     }
 
-    /** A test [SwiftPackageCopies.GitFetch] that copies commits from local upstream repos keyed by `owner/repo` (lowercased). */
+    /** A test [SwiftPackageCopies.GitFetch] that fetches the pinned commit alone, as the real one does, from local upstream repos keyed by `owner/repo` (lowercased). */
     private class LocalFetch(
         private val upstreams: Map<String, Path>,
         private val onFetch: (SwiftPackageCopies.Pin) -> Unit = {},
@@ -97,9 +97,9 @@ class SwiftPackageCopiesTest {
                 bareRepo.toString(),
                 "fetch",
                 "-q",
+                "--no-tags",
                 source.toString(),
-                "+refs/heads/*:refs/heads/*",
-                "+refs/tags/*:refs/tags/*",
+                pin.revision,
             )
         }
     }
@@ -330,7 +330,7 @@ class SwiftPackageCopiesTest {
     }
 
     @Test
-    fun `failed fetch leaves no broken repo and backs off within retryAfter`() {
+    fun `a failed first fetch leaves no repo and backs off within retryAfter`() {
         val sha = "1234567890abcdef1234567890abcdef12345678"
         val project =
             projectRepo(
@@ -391,7 +391,7 @@ class SwiftPackageCopiesTest {
     }
 
     @Test
-    fun `refuses a symlink at packagesDir or repo path`() {
+    fun `refuses a symlink at packagesDir`() {
         val (repoA, commitsA) = upstreamRepo("kit-link", tag = "1.0.0")
         val project =
             projectRepo(
@@ -416,6 +416,62 @@ class SwiftPackageCopiesTest {
             prepared.copies.toString(),
         )
         assertTrue(fetch.calls.isEmpty())
+    }
+
+    @Test
+    fun `refuses a symlink at the path of a repo`() {
+        val (repo, commits) = upstreamRepo("kit")
+        val project = projectRepo("repo-link", "Package.resolved" to pinned("https://github.com/acme/kit.git", commits[0]))
+        val target = root.resolve("elsewhere.git")
+        runGit(root, "init", "-q", "--bare", target.toString())
+        Files.createSymbolicLink(packagesDir().resolve("github.com/acme").createDirectories().resolve("kit.git"), target)
+        val fetch = LocalFetch(mapOf("acme/kit" to repo))
+
+        val prepared = assertNotNull(SwiftPackageCopies(packagesDir(), fetch).prepare(project, "main"))
+
+        assertEquals(SwiftPackageCopies.Outcome.FAILED, prepared.copies.single().outcome)
+        assertTrue(
+            "is a link" in
+                prepared.copies
+                    .single()
+                    .reason
+                    .orEmpty(),
+            prepared.copies.toString(),
+        )
+        assertTrue(fetch.calls.isEmpty())
+    }
+
+    @Test
+    fun `a commit an interrupted fetch left without its files is fetched again`() {
+        val (upstream, commits) = upstreamRepo("acme/kit.git")
+        val project = projectRepo("partial", "Package.resolved" to pinned("https://github.com/acme/kit.git", commits[0]))
+        val git = gitServing()
+        SwiftPackageCopies(packagesDir(), GitHubPackageFetch(git = git)).prepare(project, "main")
+        val mirror = packagesDir().resolve("github.com/acme/kit.git")
+
+        upstream.resolve("README.md").writeText("bumped\n")
+        runGit(upstream, "commit", "-qam", "bump")
+        val bumped = runGit(upstream, "rev-parse", "HEAD").trim()
+        // What a killed fetch of a small pack leaves: the commit alone, with neither its tree nor its file.
+        val commit = root.resolve("commit").also { it.writeText(runGit(upstream, "cat-file", "commit", bumped)) }
+        assertEquals(bumped, runGit(mirror, "hash-object", "-w", "--literally", "-t", "commit", commit.toString()).trim())
+        project.resolve("Package.resolved").writeText(pinned("https://github.com/acme/kit.git", bumped, "1.1.0"))
+        runGit(project, "commit", "-qam", "bump")
+
+        val prepared = assertNotNull(SwiftPackageCopies(packagesDir(), GitHubPackageFetch(git = git)).prepare(project, "main"))
+
+        assertEquals(listOf(SwiftPackageCopies.Outcome.FETCHED), prepared.copies.map { it.outcome }, prepared.copies.toString())
+        assertEquals("bumped\n", runGit(mirror, "show", "refs/tags/1.1.0:README.md"))
+    }
+
+    @Test
+    fun `a small fetch is kept as one pack, so a killed one leaves no part of it`() {
+        val (_, commits) = upstreamRepo("acme/kit.git")
+        val project = projectRepo("pack", "Package.resolved" to pinned("https://github.com/acme/kit.git", commits[0]))
+        SwiftPackageCopies(packagesDir(), GitHubPackageFetch(git = gitServing())).prepare(project, "main")
+
+        val counted = runGit(packagesDir().resolve("github.com/acme/kit.git"), "count-objects", "-v").lines()
+        assertTrue("count: 0" in counted && "packs: 1" in counted, counted.toString())
     }
 
     @Test

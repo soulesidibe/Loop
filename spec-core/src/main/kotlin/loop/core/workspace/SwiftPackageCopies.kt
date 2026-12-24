@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.verify.WorkspaceGit
 import java.io.IOException
@@ -58,7 +59,8 @@ class SwiftPackageCopies(
     private val packagesDir: Path,
     private val fetch: GitFetch = GitHubPackageFetch(),
     private val retryAfter: Duration = Duration.ofMinutes(RETRY_MINUTES),
-    private val staging: () -> Path = { createTempDirectory("loop-swift-package") },
+    /** A new folder no sandboxed process writes: every profile denies the entries of this prefix in the temporary folder. */
+    private val staging: () -> Path = { createTempDirectory("${Profiles.LOOP_ENTRY_PREFIX}-swift-package") },
     private val git: WorkspaceGit = WorkspaceGit(),
     private val localGit: String = "git",
     private val budget: Duration = Duration.ofMinutes(BUDGET_MINUTES),
@@ -239,7 +241,7 @@ class SwiftPackageCopies(
                 return end(Outcome.FAILED, "$bareRepo is a link, Loop reads or writes nothing through it")
             }
             val exists = isValidBareRepo(base, bareRepo)
-            if (exists && hasCommit(bareRepo, pin.revision)) {
+            if (exists && isComplete(bareRepo, pin.revision)) {
                 record(bareRepo, pin)
                 return null
             }
@@ -301,7 +303,7 @@ class SwiftPackageCopies(
             fetchInto(stagedRepo, pin)
             // Another `loop run` placed its own copy meanwhile, maybe at another commit: that one gets the pin too.
             if (!placeRepo(base, stagedRepo, bareRepo)) {
-                if (hasCommit(bareRepo, pin.revision)) record(bareRepo, pin) else fetchInto(bareRepo, pin)
+                if (isComplete(bareRepo, pin.revision)) record(bareRepo, pin) else fetchInto(bareRepo, pin)
             }
         } catch (e: Exception) {
             made.asReversed().forEach { runCatching { if (it.listDirectoryEntries().isEmpty()) Files.delete(it) } }
@@ -387,6 +389,18 @@ class SwiftPackageCopies(
         bareRepo: Path,
         revision: String,
     ): Boolean = runLocalGit(bareRepo, listOf("--git-dir", bareRepo.toString(), "cat-file", "-e", "$revision^{commit}")).code == 0
+
+    /**
+     * Whether a ref of [bareRepo] reaches [revision]. Loop writes a ref only after a fetch that succeeded, so the commit has
+     * its files; [hasCommit] alone also takes the commit a killed fetch left without them.
+     */
+    private fun isComplete(
+        bareRepo: Path,
+        revision: String,
+    ): Boolean {
+        val args = listOf("--git-dir", bareRepo.toString(), "for-each-ref", "--count=1", "--format=%(refname)", "--contains", revision)
+        return runLocalGit(bareRepo, args).let { it.code == 0 && it.stdout.isNotBlank() }
+    }
 
     /** Persists the pin's URL as pinned inside [bareRepo], its case and `.git` kept: `insteadOf` compares both exactly. */
     private fun recordUrl(

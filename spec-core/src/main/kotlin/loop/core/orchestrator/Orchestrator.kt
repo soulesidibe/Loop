@@ -3730,8 +3730,12 @@ class Orchestrator(
             val sandbox = workflow.config.sandbox ?: return
             if (sandbox.none || !copies.readableIn(sandbox)) return
             val project = workflow.path.parent
-            val base = resolveAttemptBaseRef(null, fetchedBase, configuredBase) ?: return
-            val baseCommit = resolveGitCommit(project, base) ?: return
+            val baseCommit = resolveAttemptBaseRef(null, fetchedBase, configuredBase)?.let { resolveGitCommit(project, it) }
+            if (baseCommit == null) {
+                val reason = "the base commit was not found in the project, so no Swift package is copied"
+                log.log(LogLevel.WARN, "swift_package_copy", LogOutcome.FAILED, logContext(), reason = reason)
+                return
+            }
             val prepared =
                 runInterruptible(io) {
                     try {

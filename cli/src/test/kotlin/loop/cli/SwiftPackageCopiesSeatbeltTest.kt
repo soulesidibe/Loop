@@ -135,15 +135,15 @@ class SwiftPackageCopiesSeatbeltTest {
         val copies =
             SwiftPackageCopies(
                 packagesDir,
-                fetch = { _, bareRepo ->
+                fetch = { pin, bareRepo ->
                     upstreamRepo.git(
                         "--git-dir",
                         bareRepo.toString(),
                         "fetch",
                         "-q",
+                        "--no-tags",
                         upstream.toString(),
-                        "+refs/heads/*:refs/heads/*",
-                        "+refs/tags/*:refs/tags/*",
+                        pin.revision,
                     )
                 },
             )

@@ -60,7 +60,8 @@ class GitHubPackageFetch(
 
         /**
          * [LOCAL_GIT_FLAGS], with no credential helper and no transport but https. A transfer under 1000 bytes a second for
-         * a minute is a stalled one, and git gives up on it.
+         * a minute is a stalled one, and git gives up on it. `fetch.unpackLimit=1` keeps every pack whole: git unpacks a
+         * small one into loose objects one by one, so a fetch killed midway would leave a commit without its files.
          */
         val SAFE_GIT_FLAGS: List<String> =
             LOCAL_GIT_FLAGS +
@@ -70,6 +71,7 @@ class GitHubPackageFetch(
                     "protocol.https.allow=always",
                     "http.lowSpeedLimit=1000",
                     "http.lowSpeedTime=60",
+                    "fetch.unpackLimit=1",
                 ).flatMap { listOf("-c", it) }
 
         private val KEPT_ENV = setOf("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE")
