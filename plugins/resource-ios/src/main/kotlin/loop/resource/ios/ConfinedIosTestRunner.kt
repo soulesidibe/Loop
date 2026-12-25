@@ -103,13 +103,27 @@ public class ConfinedIosTestRunner(
     /** The longest try to delete a simulator that stopped during the tests; a seam for tests. */
     private val deleteTimeout: Duration = 10.seconds,
 ) {
-    /** Runs the full pipeline for [spec] in [workspace], using [closedBuild] for Step 1. */
-    @OptIn(ExperimentalPathApi::class)
+    /** Runs the full pipeline for [spec] in [workspace], using [closedBuild] for Step 1. The output names a staging folder left behind. */
     public suspend fun run(
         spec: IosTestSpec,
         workspace: Path,
         buildEnv: Map<String, String>,
         closedBuild: ClosedBuildExecutor,
+    ): IosTestOutcome {
+        var left: Path? = null
+        val outcome = runPipeline(spec, workspace, buildEnv, closedBuild) { left = it }
+        val stage = left ?: return outcome
+        return outcome.copy(output = "${outcome.output}\nLoop could not delete its folder $stage".trimStart())
+    }
+
+    /** The pipeline of [run]; [onStageLeft] gets the staging folder when its delete failed. */
+    @OptIn(ExperimentalPathApi::class)
+    private suspend fun runPipeline(
+        spec: IosTestSpec,
+        workspace: Path,
+        buildEnv: Map<String, String>,
+        closedBuild: ClosedBuildExecutor,
+        onStageLeft: (Path) -> Unit,
     ): IosTestOutcome {
         val started = TimeSource.Monotonic.markNow()
         val remainingMs = { (spec.timeoutMs - started.elapsedNow().inWholeMilliseconds).coerceAtLeast(1_000L) }
@@ -258,11 +272,11 @@ public class ConfinedIosTestRunner(
                 }
 
             // Step 4: Run only xcodebuild test-without-building against the staged xctestrun.
-            val testArgv = testWithoutBuildingArgs(stagedXctestrun, udid, spec.onlyTesting)
+            val testArgv = testWithoutBuildingArgs(stagedXctestrun, udid, stageDir, spec.onlyTesting)
             val testResult = bootAndTest(udid, Xcrun(bootEnv, launcher, stageDir), spec.sandboxed, testArgv, stageDir, remainingMs)
             val sanitizedOutput =
                 IosTestOutput
-                    .summarize(testResult.output, testResult.exitCode)
+                    .summarize(withoutResultBundle(testResult.output, stageDir), testResult.exitCode)
                     .replace(stageDir.toString(), "<staged>")
             return IosTestOutcome(
                 exitCode = testResult.exitCode,
@@ -292,7 +306,7 @@ public class ConfinedIosTestRunner(
                         runCatching { cleanup.run(listOf("simctl", "delete", id), 30.seconds) }
                     }
                 }
-                runCatching { stageDir.deleteRecursively() }
+                runCatching { stageDir.deleteRecursively() }.onFailure { onStageLeft(stageDir) }
             }
         }
     }
@@ -673,6 +687,21 @@ public class ConfinedIosTestRunner(
         return iphones.lastOrNull()?.identifier?.let { it to requestedRuntime }
     }
 
+    /** [output] without the lines that only say where the result bundle of [stageDir] is: it is deleted with the run. */
+    private fun withoutResultBundle(
+        output: String,
+        stageDir: Path,
+    ): String {
+        // xcodebuild may print the path without its /private.
+        val bundle = "/${stageDir.name}/$RESULT_BUNDLE"
+        return output
+            .lines()
+            .filterNot { line ->
+                val text = line.trim()
+                text in RESULT_BUNDLE_HEADINGS || (text.startsWith("/") && text.endsWith(bundle))
+            }.joinToString("\n")
+    }
+
     /** True when [folder] exists and no link on the way takes it out of [workspace], which agent code can write. */
     private fun insideWorkspace(
         folder: Path,
@@ -735,6 +764,8 @@ public class ConfinedIosTestRunner(
         private const val STAGE_PREFIX = "loop-ios-stage-"
         private const val EPHEMERAL_PREFIX = "loop-ios-test-"
         private const val SIMBOX_FILE = "s.dylib"
+        private const val RESULT_BUNDLE = "result.xcresult"
+        private val RESULT_BUNDLE_HEADINGS = setOf("Writing result bundle at path:", "Test session results, code coverage, and logs:")
         private val WATCH_INTERVAL = 200.milliseconds
         private val JSON = Json { ignoreUnknownKeys = true }
 
@@ -809,10 +840,15 @@ public class ConfinedIosTestRunner(
                 add("OTHER_SWIFT_FLAGS=\$(inherited) -Xfrontend -disable-sandbox")
             }
 
-        /** Builds the host-side `xcodebuild test-without-building` argument list. */
+        /**
+         * Builds the host-side `xcodebuild test-without-building` argument list. `xcodebuild` writes its logs and results in
+         * [outputDir], a folder of Loop: by default each run leaves a new folder in the user's DerivedData, and one that
+         * stops before the tests leaves a result bundle in the user's temporary folder.
+         */
         public fun testWithoutBuildingArgs(
             xctestrun: Path,
             udid: String,
+            outputDir: Path,
             onlyTesting: List<String> = emptyList(),
         ): List<String> =
             buildList {
@@ -822,6 +858,10 @@ public class ConfinedIosTestRunner(
                 add(xctestrun.toString())
                 add("-destination")
                 add("id=$udid")
+                add("-derivedDataPath")
+                add(outputDir.resolve("DerivedData").toString())
+                add("-resultBundlePath")
+                add(outputDir.resolve(RESULT_BUNDLE).toString())
                 // Clones of the simulator would boot without Loop's launchd_sim confinement.
                 add("-parallel-testing-enabled")
                 add("NO")
