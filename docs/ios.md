@@ -44,7 +44,7 @@ Each `ios_ui_test` run follows five steps:
 2. Loop copies the built bundles into a folder of its own. In `sandboxed` mode, Loop also audits the symlinks and the Mach-O binaries of the copies. Loop then injects a Seatbelt dylib that has no imports (`@rpath/s.dylib`).
 3. Loop creates a fresh ephemeral simulator and boots it. In `sandboxed` mode, Loop also confines `launchd_sim` so simulator helper daemons cannot read your home folder or reach the network.
 4. Loop writes a sanitized `.xctestrun` file and runs only `xcodebuild test-without-building`.
-5. Loop shuts down and deletes the ephemeral simulator and the staging folder.
+5. Loop shuts down and deletes the ephemeral simulator and the staging folder. The staging folder also holds the logs and the result bundle of `xcodebuild`, so a run leaves nothing in your DerivedData.
 
 During a turn, the agent can run the same check with the `run_ui_tests` MCP tool, or with `loop tool run-ui-tests --only-testing <Target/Class/testMethod>`. Loop runs the tests on the host, outside the sandbox of the agent. Loop runs one test job at a time for each attempt. When the turn ends, Loop stops a job that still runs.
 

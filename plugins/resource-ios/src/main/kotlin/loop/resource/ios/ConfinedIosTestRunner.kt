@@ -258,7 +258,7 @@ public class ConfinedIosTestRunner(
                 }
 
             // Step 4: Run only xcodebuild test-without-building against the staged xctestrun.
-            val testArgv = testWithoutBuildingArgs(stagedXctestrun, udid, spec.onlyTesting)
+            val testArgv = testWithoutBuildingArgs(stagedXctestrun, udid, stageDir, spec.onlyTesting)
             val testResult = bootAndTest(udid, Xcrun(bootEnv, launcher, stageDir), spec.sandboxed, testArgv, stageDir, remainingMs)
             val sanitizedOutput =
                 IosTestOutput
@@ -810,10 +810,15 @@ public class ConfinedIosTestRunner(
                 add("OTHER_SWIFT_FLAGS=\$(inherited) -Xfrontend -disable-sandbox")
             }
 
-        /** Builds the host-side `xcodebuild test-without-building` argument list. */
+        /**
+         * Builds the host-side `xcodebuild test-without-building` argument list. `xcodebuild` writes its logs and results in
+         * [outputDir], a folder of Loop: by default each run leaves a new folder in the user's DerivedData, and one that
+         * stops before the tests leaves a result bundle in the user's temporary folder.
+         */
         public fun testWithoutBuildingArgs(
             xctestrun: Path,
             udid: String,
+            outputDir: Path,
             onlyTesting: List<String> = emptyList(),
         ): List<String> =
             buildList {
@@ -823,6 +828,10 @@ public class ConfinedIosTestRunner(
                 add(xctestrun.toString())
                 add("-destination")
                 add("id=$udid")
+                add("-derivedDataPath")
+                add(outputDir.resolve("DerivedData").toString())
+                add("-resultBundlePath")
+                add(outputDir.resolve("result.xcresult").toString())
                 // Clones of the simulator would boot without Loop's launchd_sim confinement.
                 add("-parallel-testing-enabled")
                 add("NO")
