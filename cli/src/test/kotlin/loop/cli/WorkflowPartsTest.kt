@@ -33,10 +33,12 @@ class WorkflowPartsTest {
     /** The parts of a workflow with these pieces: every part is on by default, on a Mac. */
     private fun parts(
         checks: List<String> = listOf("{ type: command, run: \"./gradlew check\" }"),
+        holdout: String? = null,
         guards: String? = deny,
         delivery: String = auto,
         pullRequest: String? = "repo: acme/widgets, token: \$PR_TOKEN, allow_classic_token: true, $merge",
         sandbox: String = "seatbelt",
+        deliverable: Boolean = false,
         kinds: Boolean = true,
         mac: Boolean = true,
         counts: List<TestCount>? = listOf(count(TestLanguage.KOTLIN, 12)),
@@ -50,6 +52,7 @@ class WorkflowPartsTest {
             buildString {
                 appendLine("kinds:")
                 appendLine("  code:")
+                if (deliverable) appendLine("    deliverable: { files: [\"out/**\"] }")
                 appendLine("    delivery:")
                 appendLine("      $delivery")
                 pullRequest?.let {
@@ -59,6 +62,7 @@ class WorkflowPartsTest {
                 appendLine("    verify:")
                 appendLine("      checks:${if (checks.isEmpty()) " []" else ""}")
                 checks.forEach { appendLine("        - $it") }
+                holdout?.let { appendLine("      holdout: [$it]") }
                 guards?.let {
                     appendLine("      guards:")
                     appendLine("        protect: [WORKFLOW.md]")
@@ -120,6 +124,14 @@ class WorkflowPartsTest {
     }
 
     @Test
+    fun `with no sandbox and an unconfined simulator, the one fix covers both`() {
+        assertContains(
+            parts(sandbox = "none", checks = listOf(ios(", sandbox_mode: unconfined"))).getValue("Sandbox"),
+            "Fix: set sandbox.kind: seatbelt, and set sandbox_mode: sandboxed on the ios_ui_test check.",
+        )
+    }
+
+    @Test
     fun `an unconfined iOS test turns the sandbox off, and auto merge points to it`() {
         val lines = parts(checks = listOf(ios(", sandbox_mode: unconfined")))
 
@@ -138,7 +150,7 @@ class WorkflowPartsTest {
 
         assertEquals(
             "off      Sandbox: the check make ui uses an iOS simulator outside the sandbox. " +
-                "Fix: replace this check with an ios_ui_test check.",
+                "Fix: replace the check make ui with an ios_ui_test check.",
             lines["Sandbox"],
         )
         assertEquals("off", lines.states()["Auto merge"])
@@ -158,13 +170,24 @@ class WorkflowPartsTest {
     }
 
     @Test
-    fun `no check that runs something is off`() {
-        for (checks in listOf(emptyList(), listOf("{ type: diff_policy }"))) {
-            assertEquals(
-                "off      Checks: no check builds or tests the project. Fix: add the check command to kinds.code.verify.checks.",
-                parts(checks = checks)["Checks"],
-            )
-        }
+    fun `no check that runs something is off, and stops an auto merge only when the engine verifies nothing`() {
+        val off = "off      Checks: no check builds or tests the project. Fix: add the check command to kinds.code.verify.checks."
+        val none = parts(checks = emptyList())
+        val guardsAlone = parts(checks = listOf("{ type: diff_policy }"))
+
+        assertEquals(off, none["Checks"])
+        assertEquals("off      Auto merge: each result waits for you. Fix: fix the Checks line first.", none["Auto merge"])
+        // The engine takes diff_policy alone as proof, and merges.
+        assertEquals(off, guardsAlone["Checks"])
+        assertEquals("on", guardsAlone.states()["Auto merge"])
+    }
+
+    @Test
+    fun `holdout checks alone are named, without their content`() {
+        val lines = parts(checks = listOf("{ type: diff_policy }"), holdout = "{ type: command, run: \"make secret\" }")
+
+        assertEquals("on       Checks: only the holdout checks", lines["Checks"])
+        assertEquals("on", lines.states()["Auto merge"])
     }
 
     @Test
@@ -318,7 +341,39 @@ class WorkflowPartsTest {
                 "kinds.code.delivery.pull_request.remote.",
             parts(remotes = mapOf("upstream" to "https://github.com/acme/widgets"))["Pull request"],
         )
-        assertEquals("on", parts(remotes = null).states()["Pull request"])
+        val unknown = parts(remotes = null)
+        assertEquals("unknown  Pull request: git cannot list the remotes of this folder", unknown["Pull request"])
+        assertEquals("unknown  Auto merge: it depends on the Pull request line", unknown["Auto merge"])
+    }
+
+    @Test
+    fun `a base that is no branch name is off, on one line whatever it holds`() {
+        val forged = parts(pullRequest = "repo: acme/widgets, token: \$PR_TOKEN, base: \"main\\non       Auto merge: x\\e[2J\", $merge")
+
+        assertContains(forged.getValue("Pull request"), "is not a branch name. Fix: set kinds.code.delivery.pull_request.base")
+        assertContains(forged.getValue("Auto merge"), "Fix: fix the Pull request line first.")
+        for (line in forged.values) assertFalse(line.any { it.isISOControl() }, line)
+    }
+
+    @Test
+    fun `under policy auto with no pull request nothing waits, and the line says so`() {
+        for (checks in listOf(listOf("{ type: command, run: make }"), listOf(ios(", sandbox_mode: unconfined")))) {
+            assertEquals(
+                "off      Auto merge: policy is auto with nothing to merge, so Loop hands over each verified result with no approval. " +
+                    "Fix: fix the Pull request line first.",
+                parts(pullRequest = null, checks = checks)["Auto merge"],
+            )
+        }
+    }
+
+    @Test
+    fun `an attached result under policy auto waits for nobody either`() {
+        val attach = "policy: auto\n      attach: true\n      attach_auto: { enabled: true }"
+
+        assertEquals(
+            "off      Auto merge: there is nothing to merge, Loop attaches each verified result to its issue with no approval",
+            parts(pullRequest = null, delivery = attach, deliverable = true)["Auto merge"],
+        )
     }
 
     // Merge risk and auto merge.
@@ -338,7 +393,9 @@ class WorkflowPartsTest {
 
         val held =
             "off      Auto merge: policy is human, so each verified result waits for loop approve <issue>, and you merge it on GitHub"
-        val keys = "policy: auto, auto_merge.enabled, risk.reviewer and pull_request.merge under kinds.code.delivery"
+        val keys =
+            "policy: auto, auto_merge.enabled, risk.reviewer, on_delivered.move_to and pull_request.merge with its ci " +
+                "under kinds.code.delivery"
         assertEquals("$held. Fix: run loop init --force and answer yes, which replaces WORKFLOW.md, or set $keys.", lines["Auto merge"])
         assertEquals("off", lines.states()["Merge risk"])
         assertEquals("off      CI wait: Loop does not merge the pull request. Fix: fix the Auto merge line first.", lines["CI wait"])
@@ -359,8 +416,9 @@ class WorkflowPartsTest {
         val lines = parts(pullRequest = "repo: acme/widgets, token: \$PR_TOKEN")
 
         assertEquals(
-            "off      Auto merge: Loop opens the pull request, and you merge it on GitHub. " +
-                "Fix: set merge under kinds.code.delivery.pull_request.",
+            "off      Auto merge: Loop opens the pull request of each verified result with no approval, and you merge it on GitHub. " +
+                "Fix: set merge with its ci under kinds.code.delivery.pull_request, and risk.reviewer and on_delivered.move_to " +
+                "under kinds.code.delivery.",
             lines["Auto merge"],
         )
     }
@@ -445,6 +503,18 @@ class WorkflowPartsTest {
         )
         val some = parts(rules = BranchRules.Read(setOf("pull_request", "deletion")))["Branch rules"]
         assertContains(some!!, "no ruleset on GitHub makes main refuse a force push. ")
+    }
+
+    @Test
+    fun `rules that need an approval on GitHub stop the auto merge, not the branch rules`() {
+        val lines = parts(rules = ruled.copy(approvals = 2))
+
+        assertEquals("on", lines.states()["Branch rules"])
+        assertEquals(
+            "off      Auto merge: the rules of main on GitHub need 2 approvals, so each result waits for you. " +
+                "Fix: set the required approvals of main to 0 on GitHub.",
+            lines["Auto merge"],
+        )
     }
 
     @Test

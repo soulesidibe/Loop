@@ -262,8 +262,15 @@ class DoctorCommand(
             }
         // Read here, so that the redactor knows each secret of the read before the first line prints.
         if (path != null) {
-            val found = draft?.let { WorkflowParts(it, partsFacts(it, unread.isNotEmpty(), values::learn)).lines() }
-            parts = listOf(WorkflowParts.TITLE) + (found ?: listOf(WorkflowParts.NOT_LOADED)).map { redact(values.redact(it.render())) }
+            val found =
+                try {
+                    draft?.let { WorkflowParts(it, partsFacts(it, unread.isNotEmpty(), values::learn)).lines() }
+                        ?: listOf(WorkflowParts.NOT_LOADED)
+                } catch (e: Exception) {
+                    // The checks below still print. By its class alone, since a message could hold a value.
+                    listOf(WorkflowParts.notRead(e))
+                }
+            parts = listOf(WorkflowParts.TITLE) + found.map { redact(values.redact(it.render())) }
         }
         lines.forEach { echo(redact(values.redact(it.render()))) }
         val failed = lines.count { it.status == Status.FAIL }

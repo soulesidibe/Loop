@@ -4882,10 +4882,11 @@ After `loop init`, a user did not know which parts of Loop work in the project. 
 - **The file decides, not the answers.** `WorkflowParts` reads the loaded workflow. So the lines are also right for a file that the user wrote or changed. They are about the `code` kind only.
 - **They are not checks.** They do not change the summary, the number of warnings or the exit code. A part can be `off` by choice.
 - **The first cause.** With a placeholder check, `Auto merge` tells the user to fix the `Checks` line. The user then fixes one thing, and not each line that depends on it.
-- **The same conditions as the engine.** `Auto merge` is `off` only when the engine can never merge by itself, or when `loop init` has a reason to write `policy: human`. The engine does not need the sandbox, a counted test or a CI run. So an `off` in these lines does not turn `Auto merge` off.
+- **The same conditions as the engine.** `Auto merge` is `off` only when the engine can never merge by itself, or when `loop init` has a reason to write `policy: human`. The engine does not need the sandbox, a counted test or a CI run. It also accepts `diff_policy` as the only check. So an `off` in these lines does not turn `Auto merge` off.
+- **`policy: auto` with nothing to merge.** Loop then delivers each verified result with no approval. `Auto merge` is `off`, and the line says that no result waits.
 - **An unconfined iOS simulator turns `Sandbox` off.** The agent still runs in the sandbox, but the app that it built does not.
 - **`unknown` is never `off`.** With no token, or when GitHub does not answer, Loop does not know the branch rules. It does not tell the user to add a ruleset that can exist already. On a plan with no rulesets, the line has no fix, since the user has none in Loop.
-- **One read of the rules.** `loop status` and `loop doctor` use the same function, `baseBranchRules`. It waits at most 10 seconds. The redactor learns each secret value that it reads before a line prints.
+- **One read of the rules.** `loop status` and `loop doctor` use the same function, `baseBranchRules`. It waits at most 10 seconds. It also reads how many approvals the rules need, because GitHub blocks an auto merge without them. The redactor learns each secret value that it reads before a line prints.
 - **`loop init` prints them last.** The doctor that `loop init` runs gives the lines to `loop init`, which prints them after the next steps.
 
 The tests are in `cli/src/test/kotlin/loop/cli/WorkflowPartsTest.kt` and `cli/src/test/kotlin/loop/cli/DoctorCommandTest.kt`.

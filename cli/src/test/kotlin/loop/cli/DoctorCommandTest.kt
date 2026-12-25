@@ -97,6 +97,7 @@ class DoctorCommandTest {
     /** What GitHub says of the base branch, with no request sent unless [readsRules]. */
     private var branchRules: BranchRules = BranchRules.Unreadable("no request in this test")
     private var readsRules = false
+    private var failure: Exception? = null
 
     /** Whether the doctor leaves the lines of the parts to its caller, as `loop init` asks, and the lines it gave. */
     private var partsHeld = false
@@ -131,7 +132,7 @@ class DoctorCommandTest {
                 keychain = KeychainSecrets(security = security, env = processEnv, file = keychain),
                 osName = osName,
             )
-        val rules = { _: WorkflowFile, _: String, _: (Map<String, String>) -> Unit -> branchRules }
+        val rules = { _: WorkflowFile, _: String, _: (Map<String, String>) -> Unit -> failure?.let { throw it } ?: branchRules }
         val command = if (readsRules) DoctorCommand(host, { machine }) else DoctorCommand(host, { machine }, branchRules = rules)
         command.partsHeld = partsHeld
         return command.test(args.toList()).also { parts = command.parts }
@@ -215,6 +216,18 @@ class DoctorCommandTest {
     }
 
     @Test
+    fun `a failure while the parts are read hides no check, and shows no message`() {
+        withPullRequestToken("\$LOOP_DOCTOR_TOKEN")
+        failure = IllegalStateException(value)
+
+        val result = doctor(env = mapOf("LOOP_DOCTOR_TOKEN" to value))
+
+        assertContains(result.stdout, "ok    git: ")
+        assertContains(result.stdout, "this project:\nunknown  All parts: Loop could not read them, IllegalStateException\n")
+        assertFalse(value in result.output, result.output)
+    }
+
+    @Test
     fun `a doctor that loop init runs hands the parts over and does not print them`() {
         partsHeld = true
 
@@ -274,7 +287,7 @@ class DoctorCommandTest {
         repo.init(seed = false)
         fixture.projectDir.resolve("WidgetTest.kt").writeText("class WidgetTest {\n    @Test\n    fun works() {}\n}\n")
         repo.git("add", "WidgetTest.kt")
-        repo.git("commit", "-m", "Add a test")
+        repo.commit("Add a test")
         repo.git("branch", "-M", "main")
     }
 

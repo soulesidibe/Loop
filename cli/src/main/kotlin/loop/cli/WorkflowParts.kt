@@ -1,5 +1,6 @@
 package loop.cli
 
+import loop.api.BranchName
 import loop.cli.starter.ActionsWorkflows
 import loop.core.delivery.AutoMerge
 import loop.core.events.PrintableText
@@ -40,8 +41,9 @@ internal class PartLine(
     val fix: String? = null,
 ) {
     fun render(): String {
-        val head = "${state.word.padEnd(STATE_WIDTH)}$name: $found"
-        return if (fix == null) head else "$head. Fix: $fix."
+        val head = "$name: $found"
+        // One line whatever the workflow file holds: a line ending or an escape in a value cannot make a line of its own.
+        return state.word.padEnd(STATE_WIDTH) + PrintableText.oneLine(if (fix == null) head else "$head. Fix: $fix.")
     }
 
     private companion object {
@@ -115,12 +117,17 @@ internal class WorkflowParts(
     private val pull = pullRequestLine()
     private val unconfined = AutoMerge.hasUnconfinedSimulator(checks)
 
+    /**
+     * Whether no result is ever verified: no check at all, or a placeholder. The engine takes a kind whose only check is
+     * `diff_policy`, or whose only checks are the holdout ones.
+     */
+    private val unverified = checks.isEmpty() || checks.any(::isPlaceholder)
+
     /** The first line, in the order of the work, that keeps Loop from an auto merge whatever the policy is. */
     private val blocker: PartLine? =
         when {
-            kind == null -> check
+            unverified -> check
             unconfined -> sandbox
-            check.state == PartState.OFF -> check
             deny.isEmpty() -> guards
             pull.state == PartState.OFF -> pull
             else -> null
@@ -164,25 +171,32 @@ internal class WorkflowParts(
             config == null -> off(SANDBOX, "the workflow has no sandbox block", "fix the workflow line first")
             config.none -> {
                 val found = "sandbox.kind is ${SandboxConfig.NONE}, so the agents and the checks run with the access of your user"
-                if (facts.mac) off(SANDBOX, found, "set sandbox.kind: ${SandboxPreflight.SEATBELT}") else off(SANDBOX, "$found. $MAC_ONLY")
+                val more = simulator?.let { ", and ${simulatorFix(it)}" }.orEmpty()
+                if (facts.mac) {
+                    off(SANDBOX, found, "set sandbox.kind: ${SandboxPreflight.SEATBELT}$more")
+                } else {
+                    off(SANDBOX, "$found. $MAC_ONLY")
+                }
             }
             config.kind == SandboxPreflight.SEATBELT && !facts.mac -> off(SANDBOX, "sandbox.kind is ${config.kind}. $MAC_ONLY")
             simulator is CheckConfig.IosUiTest ->
-                off(
-                    SANDBOX,
-                    "the iOS tests run on a simulator outside the sandbox",
-                    "set sandbox_mode: ${IosSandboxMode.Sandboxed.wire} on the ios_ui_test check",
-                )
+                off(SANDBOX, "the iOS tests run on a simulator outside the sandbox", simulatorFix(simulator))
             simulator != null ->
-                off(
-                    SANDBOX,
-                    "the check ${short(simulator.label)} uses an iOS simulator outside the sandbox",
-                    "replace this check with an ios_ui_test check",
-                )
+                off(SANDBOX, "the check ${short(simulator.label)} uses an iOS simulator outside the sandbox", simulatorFix(simulator))
             config.kind == SandboxPreflight.SEATBELT -> on(SANDBOX, "the agents and the checks run in the macOS sandbox")
             else -> on(SANDBOX, "the agents and the checks run in the sandbox ${config.kind}")
         }
     }
+
+    /** How to keep the simulator of [check] in the sandbox. */
+    private fun simulatorFix(check: CheckConfig): String =
+        if (check is CheckConfig.IosUiTest) {
+            "set sandbox_mode: ${IosSandboxMode.Sandboxed.wire} on the ios_ui_test check"
+        } else {
+            "replace the check ${short(check.label)} with an ios_ui_test check"
+        }
+
+    private fun isPlaceholder(check: CheckConfig): Boolean = check is CheckConfig.Command && check.run.trim() == PLACEHOLDER_CHECK
 
     private fun checkLine(): PartLine {
         if (kind == null) {
@@ -190,10 +204,11 @@ internal class WorkflowParts(
         }
         val run = kind.checks.filterNot { it is CheckConfig.DiffPolicy || it is CheckConfig.AcceptanceCommands }
         return when {
-            run.any { it is CheckConfig.Command && it.run.trim() == PLACEHOLDER_CHECK } ->
+            checks.any(::isPlaceholder) ->
                 off(CHECKS, "the check is a placeholder that fails", "set the check command in kinds.code.verify.checks")
             run.isEmpty() && kind.checks.any { it is CheckConfig.AcceptanceCommands } ->
                 on(CHECKS, "only the command of each acceptance criterion")
+            run.isEmpty() && kind.holdout.any { it !is CheckConfig.DiffPolicy } -> on(CHECKS, "only the holdout checks")
             run.isEmpty() ->
                 off(CHECKS, "no check builds or tests the project", "add the check command to kinds.code.verify.checks")
             onlyBuilds(run) -> on(CHECKS, "builds the app, runs no test")
@@ -266,7 +281,14 @@ internal class WorkflowParts(
                 )
             pullRequest == null ->
                 off(PULL_REQUEST, "$PULL_REQUEST_KEY is not set", if (facts.mac) "$init, or set this key" else "set this key")
-            remotes != null && pullRequest.remote !in remotes ->
+            !BranchName.isBase(base) ->
+                off(
+                    PULL_REQUEST,
+                    "the base ${short(base)} is not a branch name",
+                    "set $PULL_REQUEST_KEY.base to a branch",
+                )
+            remotes == null -> PartLine(PartState.UNKNOWN, PULL_REQUEST, "git cannot list the remotes of this folder")
+            pullRequest.remote !in remotes ->
                 off(
                     PULL_REQUEST,
                     "this repository has no git remote ${short(pullRequest.remote)}",
@@ -319,11 +341,27 @@ internal class WorkflowParts(
     ): PartLine {
         val waits = "each result waits for you"
         val missing = missingDeny()
+        val approvals = (facts.rules as? BranchRules.Read)?.approvals ?: 0
         return when {
+            kind == null -> dependent(AUTO_MERGE, "Loop merges nothing", check)
+            unverified -> dependent(AUTO_MERGE, waits, check)
+            // The engine delivers these with no approval, so no line may say that they wait.
+            auto && delivery?.attach == true ->
+                off(AUTO_MERGE, "there is nothing to merge, Loop attaches each verified result to its issue with no approval")
+            auto && pullRequest == null ->
+                dependent(
+                    AUTO_MERGE,
+                    "policy is auto with nothing to merge, so Loop hands over each verified result with no approval",
+                    pull,
+                )
+            auto && merge == null ->
+                off(
+                    AUTO_MERGE,
+                    "Loop opens the pull request of each verified result with no approval, and you merge it on GitHub",
+                    "set merge with its ci under $PULL_REQUEST_KEY, and risk.reviewer and on_delivered.move_to under $DELIVERY",
+                )
             blocker != null -> dependent(AUTO_MERGE, waits, blocker)
             !auto -> humanLine()
-            merge == null ->
-                off(AUTO_MERGE, "Loop opens the pull request, and you merge it on GitHub", "set merge under $PULL_REQUEST_KEY")
             missing.isNotEmpty() ->
                 off(
                     AUTO_MERGE,
@@ -331,6 +369,13 @@ internal class WorkflowParts(
                     "add ${if (missing.size == 1) "it" else "them"} to kinds.code.verify.guards.deny",
                 )
             risk.state == PartState.OFF -> dependent(AUTO_MERGE, waits, risk)
+            approvals > 0 ->
+                off(
+                    AUTO_MERGE,
+                    "the rules of $base on GitHub need $approvals ${if (approvals == 1) "approval" else "approvals"}, so $waits",
+                    "set the required approvals of $base to 0 on GitHub",
+                )
+            pull.state == PartState.UNKNOWN -> PartLine(PartState.UNKNOWN, AUTO_MERGE, "it depends on the $PULL_REQUEST line")
             risk.state == PartState.UNKNOWN -> PartLine(PartState.UNKNOWN, AUTO_MERGE, "it depends on the $RISK line")
             // A merge with no run waits for the user, and no workflow file is here to start one.
             ci.state == PartState.UNKNOWN && ci.fix != null ->
@@ -338,7 +383,7 @@ internal class WorkflowParts(
             else -> {
                 val judged =
                     delivery?.autoMerge?.judgmentCalls == JudgmentCallsMode.Wait &&
-                        kind?.checks.orEmpty().any { it is CheckConfig.AcceptanceCommands }
+                        kind.checks.any { it is CheckConfig.AcceptanceCommands }
                 on(
                     AUTO_MERGE,
                     "Loop merges a low risk change into $base by itself, any other result waits for $APPROVE" +
@@ -352,7 +397,8 @@ internal class WorkflowParts(
     private fun humanLine(): PartLine {
         val run = kind?.checks.orEmpty().filterIsInstance<CheckConfig.Command>()
         val init = "run loop init --force"
-        val keys = "set policy: auto, auto_merge.enabled, risk.reviewer and pull_request.merge under kinds.code.delivery"
+        val keys =
+            "set policy: auto, auto_merge.enabled, risk.reviewer, on_delivered.move_to and pull_request.merge with its ci under $DELIVERY"
         return when {
             onlyBuilds(run) ->
                 off(
@@ -440,6 +486,9 @@ internal class WorkflowParts(
         /** The only line for a workflow that does not load. */
         val NOT_LOADED = PartLine(PartState.UNKNOWN, "All parts", "the workflow does not load", "fix the workflow line first")
 
+        /** The only line when reading the parts failed with [error]. */
+        fun notRead(error: Exception) = PartLine(PartState.UNKNOWN, "All parts", "Loop could not read them, ${error.javaClass.simpleName}")
+
         private const val SANDBOX = "Sandbox"
         private const val CHECKS = "Checks"
         private const val GUARDS_PART = "Test guards"
@@ -451,6 +500,7 @@ internal class WorkflowParts(
 
         private const val MAC_ONLY = "The sandbox is macOS only for now"
         private const val APPROVE = "loop approve <issue>"
+        private const val DELIVERY = "kinds.code.delivery"
         private const val XCODEBUILD = "xcodebuild"
         private const val BUILD_ONLY = "build-for-testing"
         private const val SHORT = 80
