@@ -1,10 +1,12 @@
 package loop.resource.ios
 
+import org.junit.jupiter.api.assertTimeoutPreemptively
 import org.junit.jupiter.api.io.TempDir
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
@@ -189,6 +191,19 @@ class MachOTest {
         val injected = MachO.injectLoadDylibBytes(raw, label = "Watch", location = location).getOrThrow()
         val after = MachO.auditBytes(injected, "Watch", location).getOrThrow()
         assertEquals(listOf("@executable_path/Frameworks", EXTENSION_RPATH), after.rpaths)
+    }
+
+    @Test
+    fun `injecting removes many runpaths in one pass and keeps the others in order`() {
+        val removed = List(120_000) { "/b/PackageFrameworks" }
+        val rpaths = listOf("@executable_path/A") + removed + "@executable_path/B" + removed + "@executable_path/C"
+        val raw = syntheticMachO(rpaths = rpaths, sectionFileOffset = 10_000_000, totalSize = 10_004_096)
+
+        // One move of the rest for each removed command takes much longer than this limit, and nothing can interrupt it.
+        val injected = assertTimeoutPreemptively<ByteArray>(Duration.ofSeconds(10)) { MachO.injectLoadDylibBytes(raw).getOrThrow() }
+        val after = MachO.auditBytes(injected).getOrThrow()
+        assertEquals(listOf("@executable_path/A", "@executable_path/B", "@executable_path/C"), after.rpaths)
+        assertEquals(listOf("/usr/lib/libSystem.B.dylib", MachO.SIMBOX_INSTALL_NAME), after.dylibs)
     }
 
     @Test

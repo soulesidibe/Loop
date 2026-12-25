@@ -303,17 +303,21 @@ public object MachO {
         }
         if (dropped.isEmpty()) return bytes
 
-        // The commands after a dropped one move up, in order: only dylib commands have ordinals, and none is dropped.
+        // The commands between dropped ones move up, in order: only dylib commands have ordinals, and none is dropped. Each byte
+        // moves once: the file is the agent's, and may hold a very large number of these commands.
         val updated = bytes.copyOf()
         val end = cmdsEnd.toInt()
-        for (range in dropped.asReversed()) {
-            System.arraycopy(updated, range.last + 1, updated, range.first, end - range.last - 1)
+        var keptEnd = dropped.first().first
+        dropped.forEachIndexed { index, range ->
+            val from = range.last + 1
+            val length = (dropped.getOrNull(index + 1)?.first ?: end) - from
+            System.arraycopy(bytes, from, updated, keptEnd, length)
+            keptEnd += length
         }
-        val removed = dropped.sumOf { it.count() }
-        updated.fill(0, end - removed, end)
+        updated.fill(0, keptEnd, end)
         ByteBuffer.wrap(updated).order(ByteOrder.LITTLE_ENDIAN).apply {
             putInt(16, ncmds - dropped.size)
-            putInt(20, end - removed - HEADER_64_SIZE)
+            putInt(20, keptEnd - HEADER_64_SIZE)
         }
         return updated
     }

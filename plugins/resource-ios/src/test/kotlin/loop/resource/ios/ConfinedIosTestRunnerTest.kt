@@ -122,12 +122,14 @@ class ConfinedIosTestRunnerTest {
     fun `auditLinks refuses a link from one bundle to its neighbour`() {
         val runner = ConfinedIosTestRunner(hostHome = root)
         val products = root.resolve("products")
-        val app = products.resolve("App.app/Real").createDirectories().parent
+        // No .app holds the link, so only the audit of each bundle on its own sees that it leaves one.
+        val tests = products.resolve("Tests.xctest/Real").createDirectories().parent
         products.resolve("Kit.framework").createDirectories()
-        Files.createSymbolicLink(app.resolve("Inside"), Path.of("Real"))
+        Files.createSymbolicLink(tests.resolve("Inside"), Path.of("Real"))
         runner.auditLinks(products)
 
-        Files.createSymbolicLink(app.resolve("Frameworks"), Path.of("../Kit.framework"))
+        Files.createSymbolicLink(tests.resolve("Frameworks"), Path.of("../Kit.framework"))
+        assertTrue(MachO.auditBundleSymlinks(products).isSuccess)
         val failure = assertFailsWith<IOException> { runner.auditLinks(products) }
         assertTrue("escapes" in failure.message.orEmpty(), failure.message)
     }
