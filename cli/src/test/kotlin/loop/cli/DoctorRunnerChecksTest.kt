@@ -455,6 +455,52 @@ class DoctorRunnerChecksTest {
         ): AgentRunner = error("not built by loop doctor")
     }
 
+    @Test
+    fun `the merge risk part is off when its reviewer has no login in the sandbox, with the sign in as its fix`() {
+        workflow("codex-app-server", "codex: {}", sandbox = "seatbelt")
+        val kinds =
+            """
+            |kinds:
+            |  code:
+            |    delivery:
+            |      policy: auto
+            |      auto_merge: { enabled: true }
+            |      risk: { reviewer: gpt-5.5 }
+            |      on_delivered: { move_to: done }
+            |      pull_request: { repo: acme/widgets, token: ${'$'}UNSET_TOKEN, merge: { method: merge, ci: none } }
+            |    verify:
+            |      checks: [{ type: command, run: "true" }]
+            |---
+            |Work
+            """.trimMargin()
+        fixture.workflow.writeText(
+            fixture.workflow
+                .readText()
+                .replaceAfterLast("---\n", "")
+                .removeSuffix("---\n") + kinds + "\n",
+        )
+        fakeCodex()
+        val risk = { result: CliktCommandTestResult -> result.stdout.lines().single { it.drop(9).startsWith("Merge risk:") } }
+
+        val signedOut = risk(doctor(runnerSandbox = StubRunnerSandbox(fixture.loopHome)))
+        val login = CodexAgentHome.of(fixture.loopHome).login
+        assertEquals(
+            "off      Merge risk: Codex has no agent login at $login to run in the sandbox. " +
+                "Fix: run `loop sign-in codex` and sign in.",
+            signedOut,
+        )
+
+        login.parent.createDirectories()
+        Files.writeString(login, "{}")
+        assertEquals(
+            "on       Merge risk: gpt-5.5 rates each change before an auto merge",
+            risk(doctor(runnerSandbox = StubRunnerSandbox(fixture.loopHome))),
+        )
+
+        val unbuilt = risk(doctor(sandboxOf = { Result.failure(IllegalStateException("no seatbelt here")) }))
+        assertContains(unbuilt, "unknown  Merge risk: Loop cannot build the sandbox")
+    }
+
     /** A sandbox the runner checks get, which starts no process: only its [loopHome] is read. */
     private class StubRunnerSandbox(
         override val loopHome: Path,

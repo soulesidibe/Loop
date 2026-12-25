@@ -102,8 +102,10 @@ class InitCommand(
         }
         olderGitLines(found.gitVersion).forEach { echo(it) }
         echo("Running loop doctor on it.")
-        val signedIn = runDoctor(path)
+        val doctor = runDoctor(path)
+        val signedIn = (doctor as? RunnerSignInReport)?.runnerSignedIn == true
         nextSteps(choices, found, signedIn).forEach { echo(it) }
+        (doctor as? PartsReport)?.parts?.forEach { echo(it) }
     }
 
     /**
@@ -371,18 +373,19 @@ class InitCommand(
 
     /**
      * Runs the doctor on [path] on this command's terminal. Its exit code is its own: init has done its part. Gives
-     * true when the doctor found the runner signed in (Loop-545), from the check it already ran, so init makes no
-     * second probe.
+     * the doctor back for what its run found, the sign in of the runner (Loop-545) and the parts that are on, so init
+     * makes no second probe.
      */
-    private fun runDoctor(path: Path): Boolean {
+    private fun runDoctor(path: Path): CliktCommand {
         val command = doctor()
+        (command as? PartsReport)?.partsHeld = true
         command.context { terminal = this@InitCommand.terminal }
         try {
             command.parse(listOf(path.toString()))
         } catch (e: ProgramResult) {
             // The doctor's lines already say what failed and how to fix it.
         }
-        return (command as? RunnerSignInReport)?.runnerSignedIn == true
+        return command
     }
 
     /**
@@ -1068,7 +1071,7 @@ internal class StarterWorkflow(
                 check.comment
             }
         return comment.joinToString("") { "        # ${yamlComment(it)}\n" } +
-            "        - { type: command, run: \"${yamlEscaped(check.command ?: PLACEHOLDER)}\" }\n"
+            "        - { type: command, run: \"${yamlEscaped(check.command ?: PLACEHOLDER_CHECK)}\" }\n"
     }
 
     private fun prompt(): String {
@@ -1113,7 +1116,6 @@ internal class StarterWorkflow(
     }
 
     private companion object {
-        const val PLACEHOLDER = "echo 'set the check command' >&2; exit 1"
         val PLAIN_ROOT = Regex("""\.\./[A-Za-z0-9_./~+-]*""")
         val PROTECT =
             listOf(

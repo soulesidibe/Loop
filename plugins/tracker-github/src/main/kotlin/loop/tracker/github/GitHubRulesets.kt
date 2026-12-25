@@ -3,6 +3,7 @@ package loop.tracker.github
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import loop.api.TrackerError
 import java.net.URI
 import java.net.URLEncoder
@@ -17,6 +18,8 @@ sealed interface BranchRules {
      */
     data class Read(
         val types: Set<String>,
+        /** The most approvals that a pull request rule requires, 0 when none does. GitHub blocks a merge without them. */
+        val approvals: Int = 0,
     ) : BranchRules {
         val pullRequestRequired: Boolean get() = PULL_REQUEST in types
 
@@ -105,13 +108,20 @@ class GitHubRulesets(
                 ((rule as? JsonObject)?.get("type") as? JsonPrimitive)?.takeIf { it.isString }?.content
                     ?: return BranchRules.Unreadable(NOT_RULES)
             }
-        return BranchRules.Read(types.toSet())
+        val approvals =
+            rules.maxOfOrNull { rule ->
+                val parameters = (rule as? JsonObject)?.get("parameters") as? JsonObject
+                (parameters?.get(REQUIRED_APPROVALS) as? JsonPrimitive)?.intOrNull ?: 0
+            }
+        return BranchRules.Read(types.toSet(), approvals ?: 0)
     }
 
     override fun toString(): String = "GitHubRulesets($owner/$repo, ${client.apiUrl})"
 
     private companion object {
         const val UPGRADE = "Upgrade to GitHub "
+
+        const val REQUIRED_APPROVALS = "required_approving_review_count"
 
         const val NOT_RULES = "GitHub answered with something that is not a list of rules"
 

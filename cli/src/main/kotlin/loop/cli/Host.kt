@@ -916,28 +916,36 @@ fun riskReviewerWarning(
             ?.delivery ?: return null
     if (delivery.policy != DeliveryPolicy.Auto || delivery.pullRequest?.merge == null) return null
     val model = delivery.risk.reviewer ?: return null
+    val problem = riskReviewerProblem(workflow, hostEnv) ?: return null
+    return "kinds.code.delivery.risk.reviewer is $model, but ${problem.found}, so no merge risk reviewer can run and every " +
+        "result waits for loop approve" + problem.fix?.let { ". ${it.replaceFirstChar { first -> first.uppercase() }}" }.orEmpty()
+}
+
+/** Why the merge risk reviewer of [workflow] cannot start, for [riskReviewerWarning] and `loop doctor`; null when it can. */
+internal fun riskReviewerProblem(
+    workflow: WorkflowFile,
+    hostEnv: Map<String, String>,
+): ReviewerProblem? {
     val runtime = riskReviewerRuntime(workflow)
     if (runtime == RiskReviewerRuntime.Codex) {
         codexReviewerSettings(workflow).exceptionOrNull()?.let {
-            return "kinds.code.delivery.risk.reviewer is $model, but runners.codex cannot be read (${it.message}), so no " +
-                "merge risk reviewer can run and every result waits for loop approve"
+            return ReviewerProblem("runners.codex cannot be read (${it.message})", fix = null)
         }
     }
     val command = riskReviewerCommand(workflow)
     if (resolveCommand(command, hostEnv) != null) return null
     val fix =
         when (runtime) {
-            RiskReviewerRuntime.ClaudeCode -> "Install Claude Code or set runners.claude-code.command"
-            RiskReviewerRuntime.Codex -> "Install Codex or set runners.codex.command"
+            RiskReviewerRuntime.ClaudeCode -> "install Claude Code or set runners.claude-code.command"
+            RiskReviewerRuntime.Codex -> "install Codex or set runners.codex.command"
             RiskReviewerRuntime.Gemini ->
                 if (geminiReviewerOwnsCommand(workflow)) {
-                    "Install the Antigravity CLI or set runners.acp.command"
+                    "install the Antigravity CLI or set runners.acp.command"
                 } else {
-                    "Install the Antigravity CLI so agy is on PATH"
+                    "install the Antigravity CLI so agy is on PATH"
                 }
         }
-    return "kinds.code.delivery.risk.reviewer is $model, but its command $command cannot be found, so no merge risk " +
-        "reviewer can run and every result waits for loop approve. $fix"
+    return ReviewerProblem("its command $command cannot be found", fix)
 }
 
 /**

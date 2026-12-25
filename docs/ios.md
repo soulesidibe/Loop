@@ -36,6 +36,18 @@ When `loop init` finds an enabled UI test target, it prints the tradeoffs and as
 
 When `sandbox_mode` is `unconfined`, Loop's merge gate refuses auto merge even if `policy: auto` is set in `WORKFLOW.md`. The same rule blocks auto merge for any `command` check that holds `resource: ios-simulator`.
 
+The last lines of `loop init` and `loop doctor` show the effect of the mode:
+
+| Mode | `Sandbox` | `Checks` | `Auto merge` |
+|---|---|---|---|
+| `sandboxed` | `on` | `on` | Can be `on` |
+| `unconfined` | `off` | `on` | `off` |
+| `none`, with unit tests | `on` | `on`, and the line says that UI tests are not run | Can be `on` |
+| `none`, build only | `on` | `on`, and the line says that the check runs no test | `off` |
+| Placeholder check | `on` | `off` | `off` |
+
+[The parts that are on and off](self-hosting.md#the-parts-that-are-on-and-off) explains the other lines.
+
 ## How `ios_ui_test` and `run_ui_tests` work
 
 Each `ios_ui_test` run follows five steps:
