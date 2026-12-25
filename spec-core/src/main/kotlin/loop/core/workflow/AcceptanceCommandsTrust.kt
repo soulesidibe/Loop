@@ -135,7 +135,7 @@ fun untrustedAcceptanceCommands(workflow: WorkflowFile): String? {
         .firstNotNullOfOrNull { (name, kind) ->
             val index =
                 kind.checks.indexOfFirst { it is CheckConfig.AcceptanceCommands }.takeIf { it >= 0 } ?: return@firstNotNullOfOrNull null
-            val untrusted = untrustedTrackerOf(kind, trackers) ?: return@firstNotNullOfOrNull null
+            val untrusted = untrustedTrackersOf(kind, trackers).firstOrNull() ?: return@firstNotNullOfOrNull null
             "kinds.$name.verify.checks[$index] ${untrustedSentence(untrusted.id, untrusted.trust)}"
         }
 }
@@ -148,14 +148,14 @@ class UntrustedTracker(
 )
 
 /**
- * The first tracker [kind] can take an issue from whose issue text is untrusted, null when it has none. With one,
- * preflight refuses `acceptance_commands` in the kind ([untrustedAcceptanceCommands]).
+ * The trackers [kind] can take an issue from whose issue text is untrusted, in the order written. With one, preflight
+ * refuses `acceptance_commands` in the kind ([untrustedAcceptanceCommands]).
  */
-fun untrustedTrackerOf(
+fun untrustedTrackersOf(
     kind: KindConfig,
     trackers: TrackersConfig,
-): UntrustedTracker? =
-    takenFrom(kind.match, trackers).firstNotNullOfOrNull { entry ->
+): List<UntrustedTracker> =
+    takenFrom(kind.match, trackers).mapNotNull { entry ->
         (entry.issueTextTrust as? IssueTextTrust.Untrusted)?.let { UntrustedTracker(entry.id, entry.kind, it) }
     }
 

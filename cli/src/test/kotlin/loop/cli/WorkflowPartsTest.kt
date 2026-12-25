@@ -1,9 +1,11 @@
 package loop.cli
 
+import loop.api.IssueTextTrust
 import loop.cli.starter.ActionsWorkflows
 import loop.core.verify.TestCount
 import loop.core.workflow.NamedTestLanguages
 import loop.core.workflow.TestLanguage
+import loop.core.workflow.WorkflowFile
 import loop.tracker.github.BranchRules
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -23,6 +25,8 @@ class WorkflowPartsTest {
     private val deny = "[deleted_tests, added_skips, weaker_assertions]"
 
     private val criteria = "{ type: acceptance_commands }"
+
+    private val placeholder = "{ type: command, run: \"echo 'set the check command' >&2; exit 1\" }"
 
     private val merge = "merge: { method: merge, ci: actions }"
 
@@ -50,6 +54,7 @@ class WorkflowPartsTest {
         reviewer: ReviewerProblem? = null,
         workflows: ActionsWorkflows? = ActionsWorkflows(listOf("build.yml"), emptyList()),
         rules: BranchRules? = ruled,
+        edit: (WorkflowFile) -> WorkflowFile = { it },
     ): Map<String, String> {
         val block =
             buildString {
@@ -79,7 +84,7 @@ class WorkflowPartsTest {
         val host = Host(env, launcherProperty = null, userHome = fixture.homeDir.toString())
         val workflow = host.workflowLoader(deferSecrets = true).load(fixture.workflow).getOrThrow()
         val facts = PartsFacts(mac, counts, unread, remotes, reviewer, workflows, rules)
-        return WorkflowParts(workflow, facts).lines().associate { it.name to it.render() }
+        return WorkflowParts(edit(workflow), facts).lines().associate { it.name to it.render() }
     }
 
     private fun count(
@@ -164,7 +169,7 @@ class WorkflowPartsTest {
 
     @Test
     fun `the placeholder is no check, and auto merge points to it`() {
-        val lines = parts(checks = listOf("{ type: command, run: \"echo 'set the check command' >&2; exit 1\" }"))
+        val lines = parts(checks = listOf(placeholder))
 
         assertEquals(
             "off      Checks: the check is a placeholder that fails. Fix: set the check command in kinds.code.verify.checks.",
@@ -207,10 +212,19 @@ class WorkflowPartsTest {
 
     // Issue criteria.
 
-    /** A GitHub tracker next to the files one, that trusts [associations]. */
-    private fun gitHub(associations: String) =
-        "trackers:\n  - id: gh\n    kind: github\n    provider:\n      repo: acme/widgets\n      token: \$GH_TOKEN\n" +
-            "      trusted_associations: [$associations]\n"
+    /** GitHub trackers next to the files one, each by its id with the associations that it trusts. */
+    private fun gitHub(vararg trackers: Pair<String, String>) =
+        "trackers:\n" +
+            trackers.joinToString("") { (id, associations) ->
+                "  - id: $id\n    kind: github\n    provider:\n      repo: acme/$id\n      token: \$GH_TOKEN\n" +
+                    "      trusted_associations: [$associations]\n"
+            }
+
+    /** The line of the criteria without a merge, since the terminal states of the two tracker kinds differ. */
+    private fun criteriaLine(
+        trackers: String,
+        vararg checks: String,
+    ) = parts(checks.toList(), delivery = "policy: human", pullRequest = null, trackers = trackers).getValue("Issue criteria")
 
     @Test
     fun `without the check of the criteria the line has the check to add, and auto merge stays on`() {
@@ -226,21 +240,49 @@ class WorkflowPartsTest {
 
     @Test
     fun `a tracker with untrusted issue text turns the criteria off, and the fix comes before the check`() {
-        val found = "off      Issue criteria: tracker gh trusts CONTRIBUTOR, so Loop runs no command from its issues. "
-        val keep = "Fix: keep only OWNER, MEMBER and COLLABORATOR in the trusted_associations of tracker gh"
+        val head =
+            "off      Issue criteria: tracker gh trusts CONTRIBUTOR, so Loop runs no command from its issues. " +
+                "Fix: use only OWNER, MEMBER or COLLABORATOR in the trusted_associations of tracker gh, "
+        val contributors = gitHub("gh" to "OWNER, CONTRIBUTOR")
 
-        // Without a merge, since the terminal states of the two trackers differ.
-        fun line(
-            associations: String,
-            vararg checks: String,
-        ) = parts(checks.toList(), delivery = "policy: human", pullRequest = null, trackers = gitHub(associations))["Issue criteria"]!!
-
-        assertEquals("$found$keep.", line("OWNER, CONTRIBUTOR", criteria))
+        assertEquals("${head}then restart loop run.", criteriaLine(contributors, criteria))
         assertEquals(
-            "$found$keep, then add { type: acceptance_commands } to kinds.code.verify.checks.",
-            line("OWNER, CONTRIBUTOR", "{ type: command, run: make }"),
+            "${head}add { type: acceptance_commands } to kinds.code.verify.checks, then restart loop run.",
+            criteriaLine(contributors, "{ type: command, run: make }"),
         )
-        assertTrue(line("OWNER, MEMBER", criteria).startsWith("on "))
+        // The file with the fix applied.
+        assertEquals(
+            "on       Issue criteria: Loop runs the command of each criterion that has one, and lists the others for you",
+            criteriaLine(gitHub("gh" to "OWNER, MEMBER, COLLABORATOR"), criteria),
+        )
+    }
+
+    @Test
+    fun `each tracker with untrusted issue text is named, since one of them stops the check`() {
+        assertEquals(
+            "off      Issue criteria: tracker gh trusts CONTRIBUTOR and tracker gh2 trusts NONE, so Loop runs no command from " +
+                "their issues. Fix: use only OWNER, MEMBER or COLLABORATOR in the trusted_associations of tracker gh and " +
+                "tracker gh2, then restart loop run.",
+            criteriaLine(gitHub("gh" to "OWNER, CONTRIBUTOR", "ok" to "OWNER", "gh2" to "NONE"), criteria),
+        )
+    }
+
+    @Test
+    fun `a tracker of another kind that does not declare its trust has no fix`() {
+        val lines = parts(edit = { it.copy(trackerIssueTextTrust = IssueTextTrust.UNDECLARED) })
+
+        assertEquals(
+            "off      Issue criteria: tracker default does not declare its issue text trusted, so Loop runs no command from its issues",
+            lines["Issue criteria"],
+        )
+    }
+
+    @Test
+    fun `a placeholder check stops the criteria too, and their line points to it`() {
+        assertEquals(
+            "off      Issue criteria: Loop verifies no result. Fix: fix the Checks line first.",
+            parts(checks = listOf("{ type: diff_policy }", placeholder, criteria))["Issue criteria"],
+        )
     }
 
     // iOS.

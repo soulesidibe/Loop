@@ -18,7 +18,7 @@ import loop.core.workflow.JudgmentCallsMode
 import loop.core.workflow.KindConfig
 import loop.core.workflow.SandboxPreflight
 import loop.core.workflow.WorkflowFile
-import loop.core.workflow.untrustedTrackerOf
+import loop.core.workflow.untrustedTrackersOf
 import loop.tracker.github.BranchRules
 import loop.tracker.github.GitHubTrackerSettings
 
@@ -251,17 +251,21 @@ internal class WorkflowParts(
         val declared = kind.checks.any { it is CheckConfig.AcceptanceCommands }
         val add = "add { type: acceptance_commands } to kinds.code.verify.checks"
         // With such a tracker loop run refuses the check, so to add it alone would stop the workflow.
-        val untrusted = untrustedTrackerOf(kind, workflow.trackers)
+        val untrusted = untrustedTrackersOf(kind, workflow.trackers)
         return when {
-            untrusted != null -> {
-                val keep = "keep only OWNER, MEMBER and COLLABORATOR in the trusted_associations of tracker ${untrusted.id}"
-                val fix = if (declared) keep else "$keep, then $add"
+            untrusted.isNotEmpty() -> {
+                val names = untrusted.listed { "tracker ${it.id}" }
+                val trust = "use only OWNER, MEMBER or COLLABORATOR in the trusted_associations of $names"
+                // The adapters of a running loop run keep the associations they started with.
+                val fix = listOfNotNull(trust, add.takeIf { !declared }, "then restart loop run").joinToString(", ")
                 off(
                     CRITERIA,
-                    "tracker ${untrusted.id} ${untrusted.trust.reason}, so Loop runs no command from its issues",
-                    fix.takeIf { untrusted.kind == "github" },
+                    "${untrusted.listed { "tracker ${it.id} ${it.trust.reason}" }}, so Loop runs no command from " +
+                        if (untrusted.size == 1) "its issues" else "their issues",
+                    fix.takeIf { untrusted.all { it.kind == "github" } },
                 )
             }
+            declared && unverified -> dependent(CRITERIA, "Loop verifies no result", check)
             declared -> on(CRITERIA, "Loop runs the command of each criterion that has one, and lists the others for you")
             else -> off(CRITERIA, "Loop does not check the acceptance criteria of an issue", add)
         }

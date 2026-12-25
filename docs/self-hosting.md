@@ -172,7 +172,7 @@ When a part is `off` because of another part, its line names the first line to f
 | `Issues` | Never. It names the tracker and the required labels |
 | `Sandbox` | `sandbox.kind` is `none`. Agents and checks then run with the access of your user. Also when an iOS check uses a simulator outside the sandbox. The sandbox is for macOS only |
 | `Checks` | The check is the placeholder of `loop init`, or no check builds or tests the project |
-| `Issue criteria` | The kind has no `acceptance_commands` check. Also when the kind can take an issue from a tracker whose issue text is not trusted |
+| `Issue criteria` | The kind has no `acceptance_commands` check. Also when the check is the placeholder, or when the kind can take an issue from a tracker whose issue text is not trusted |
 | `Test guards` | `guards.deny` is not set, or Loop finds no test that it can read |
 | `Pull request` | `pull_request` is not set, its git remote does not exist, or its `base` is not a branch name. Also when the kind attaches its result to the issue |
 | `Merge risk` | Auto merge is off, or the program of the reviewer is missing or not signed in |
@@ -185,7 +185,7 @@ Some states need an explanation:
 - `Auto merge: on` does not mean that Loop merges each result. Loop merges only a low risk change that passes each [auto merge condition](../CONTEXT.md). The other results wait for `loop approve <issue>`.
 - `Issue criteria: on` does not mean that each criterion has proof. Loop runs only the [criteria with a command](agents/issue-tracker.md#runnable-criteria). It lists the others for you and never counts them as passed.
 - `Issue criteria: off` means that a result can be `verified` when the command of a criterion fails. Loop does not run that command.
-- With a GitHub tracker that trusts more than `OWNER`, `MEMBER` and `COLLABORATOR`, `loop run` refuses the `acceptance_commands` check. So the line tells you to change `trusted_associations` first. If you need the other associations, keep the check off.
+- With a GitHub tracker that trusts more than `OWNER`, `MEMBER` and `COLLABORATOR`, `loop run` refuses the `acceptance_commands` check. So the line tells you to change `trusted_associations` first, then to restart `loop run`. If you need the other associations, keep the check off.
 - An auto merge does not need the sandbox, the check of the criteria, a test that Loop can read, or the CI wait. So `Auto merge` can be `on` when one of these lines is `off`.
 - `CI wait` reads the workflow files in your folder, also a file that you did not push yet. When the base branch is not checked out, Loop cannot always tell, and the line can be `unknown`.
 - `Branch rules` sends one read request to GitHub with the pull request token, as `loop status` does. When GitHub does not answer, or when there is no token, the line is `unknown`.
