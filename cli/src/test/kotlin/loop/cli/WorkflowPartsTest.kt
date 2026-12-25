@@ -370,10 +370,33 @@ class WorkflowPartsTest {
     fun `an attached result under policy auto waits for nobody either`() {
         val attach = "policy: auto\n      attach: true\n      attach_auto: { enabled: true }"
 
+        val lines = parts(pullRequest = null, delivery = attach, deliverable = true)
         assertEquals(
-            "off      Auto merge: there is nothing to merge, Loop attaches each verified result to its issue with no approval",
-            parts(pullRequest = null, delivery = attach, deliverable = true)["Auto merge"],
+            "off      Auto merge: there is nothing to merge, Loop attaches each verified result to its issue with no approval, " +
+                "but for one with a file that the comment cannot hold",
+            lines["Auto merge"],
         )
+        val waits = parts(pullRequest = null, delivery = "policy: human\n      attach: true", deliverable = true)
+        assertEquals("off      Auto merge: each result waits for you", waits["Auto merge"])
+        // The loader refuses a pull request beside attach, so no line asks for one.
+        for (part in listOf(lines, waits)) {
+            assertEquals("off      Pull request: Loop attaches the result to its issue in place of a pull request", part["Pull request"])
+            assertFalse(part.values.any { "Pull request line" in it }, part.toString())
+        }
+    }
+
+    @Test
+    fun `policy auto with a pull request that cannot open points to it`() {
+        val lines = parts(pullRequest = "repo: acme/widgets, token: \$PR_TOKEN, base: my branch")
+
+        assertEquals("off      Auto merge: each result waits for you. Fix: fix the Pull request line first.", lines["Auto merge"])
+    }
+
+    @Test
+    fun `a line is redacted before its line endings go`() {
+        val line = PartLine(PartState.ON, "Checks", "run KEY\nBODY")
+
+        assertEquals("on       Checks: run [hidden]", line.render { it.replace("KEY\nBODY", "[hidden]") })
     }
 
     // Merge risk and auto merge.

@@ -270,7 +270,7 @@ class DoctorCommand(
                     // The checks below still print. By its class alone, since a message could hold a value.
                     listOf(WorkflowParts.notRead(e))
                 }
-            parts = listOf(WorkflowParts.TITLE) + found.map { redact(values.redact(it.render())) }
+            parts = listOf(WorkflowParts.TITLE) + found.map { line -> line.render { redact(values.redact(it)) } }
         }
         lines.forEach { echo(redact(values.redact(it.render()))) }
         val failed = lines.count { it.status == Status.FAIL }

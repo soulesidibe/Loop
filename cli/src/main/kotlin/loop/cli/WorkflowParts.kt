@@ -40,10 +40,11 @@ internal class PartLine(
     val found: String,
     val fix: String? = null,
 ) {
-    fun render(): String {
+    /** The line, through [redact] before anything else, since a secret with a line ending in it matches only as it is. */
+    fun render(redact: (String) -> String = { it }): String {
         val head = "$name: $found"
         // One line whatever the workflow file holds: a line ending or an escape in a value cannot make a line of its own.
-        return state.word.padEnd(STATE_WIDTH) + PrintableText.oneLine(if (fix == null) head else "$head. Fix: $fix.")
+        return state.word.padEnd(STATE_WIDTH) + PrintableText.oneLine(redact(if (fix == null) head else "$head. Fix: $fix."))
     }
 
     private companion object {
@@ -106,6 +107,9 @@ internal class WorkflowParts(
     private val merge = pullRequest?.merge
     private val base = pullRequest?.base ?: "main"
     private val auto = delivery?.policy == DeliveryPolicy.Auto
+
+    /** Whether the result goes on the issue. The loader refuses it with a pull request, so no fix may ask for one. */
+    private val attach = delivery?.attach == true
 
     /** As the gate of an auto merge reads them, holdout checks included. */
     private val checks = kind?.let { it.checks + it.holdout }.orEmpty()
@@ -273,6 +277,7 @@ internal class WorkflowParts(
         val remotes = facts.remotes
         val init = "run loop init --force, which replaces WORKFLOW.md"
         return when {
+            attach -> off(PULL_REQUEST, "Loop attaches the result to its issue in place of a pull request")
             pullRequest == null && remotes != null && remotes.values.none { StarterFound.gitHubRepoOf(it) != null } ->
                 off(
                     PULL_REQUEST,
@@ -346,14 +351,19 @@ internal class WorkflowParts(
             kind == null -> dependent(AUTO_MERGE, "Loop merges nothing", check)
             unverified -> dependent(AUTO_MERGE, waits, check)
             // The engine delivers these with no approval, so no line may say that they wait.
-            auto && delivery?.attach == true ->
-                off(AUTO_MERGE, "there is nothing to merge, Loop attaches each verified result to its issue with no approval")
+            auto && attach ->
+                off(
+                    AUTO_MERGE,
+                    "there is nothing to merge, Loop attaches each verified result to its issue with no approval, " +
+                        "but for one with a file that the comment cannot hold",
+                )
             auto && pullRequest == null ->
                 dependent(
                     AUTO_MERGE,
                     "policy is auto with nothing to merge, so Loop hands over each verified result with no approval",
                     pull,
                 )
+            auto && merge == null && pull.state == PartState.OFF -> dependent(AUTO_MERGE, waits, pull)
             auto && merge == null ->
                 off(
                     AUTO_MERGE,
@@ -427,7 +437,7 @@ internal class WorkflowParts(
     private fun rulesLine(): PartLine {
         if (pullRequest == null) {
             val first = if (kind == null) check else pull
-            return PartLine(PartState.UNKNOWN, RULES, "Loop opens no pull request", "fix the ${first.name} line first")
+            return PartLine(PartState.UNKNOWN, RULES, "Loop opens no pull request", firstFix(first))
         }
         return when (val rules = facts.rules) {
             null -> PartLine(PartState.UNKNOWN, RULES, "the rules of $base were not read")
@@ -466,7 +476,11 @@ internal class WorkflowParts(
         name: String,
         found: String,
         first: PartLine?,
-    ) = off(name, found, "fix the ${first?.name ?: AUTO_MERGE} line first")
+    ) = off(name, found, firstFix(first))
+
+    /** The fix that points to the line [first], null for the pull request that an attached result does not have. */
+    private fun firstFix(first: PartLine?): String? =
+        if (attach && first === pull) null else "fix the ${first?.name ?: AUTO_MERGE} line first"
 
     /** `a`, `a and b`, or `a, b and c`. */
     private fun <T> List<T>.listed(text: (T) -> String = { it.toString() }): String =
