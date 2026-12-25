@@ -172,6 +172,7 @@ The agent runs the same check during its turn with the `run_ui_tests` tool, or w
 
 - **A run with no test does not pass.** When the scheme or `only_testing` matches no test, the check could not run.
 - **Ignore `.build/`.** The build writes `.build/DerivedData` in the workspace. Add `.build/` to `.gitignore`, so that it stays out of the diff.
+- **Loop does not keep the result bundle.** `xcodebuild` writes its logs and its `.xcresult` in the folder of Loop, not in your DerivedData. Loop deletes the folder at the end of the run, also after a failure, a timeout or a cancel. If the delete fails, the output of the check names the folder, except after a cancel. To see the details of a failure, run the tests in Xcode.
 - **A simulator that stops ends the check.** `xcodebuild` can start a stopped simulator again, but without the simulator profile. Loop stops the tests and deletes the simulator. The check could not run, even if the tests passed.
 - **What the profile still permits.** A process of the simulator reads files outside your home folder, and writes the temporary and cache folders of your user. It reads no entry of Loop in these folders.
 - **App extensions.** Xcode gives an extension the search path `@executable_path/../../Frameworks`. The audit accepts a path with `..` only for the executable of an extension, and only if the path stays inside its `.app`. Loop audits each binary in that folder too.

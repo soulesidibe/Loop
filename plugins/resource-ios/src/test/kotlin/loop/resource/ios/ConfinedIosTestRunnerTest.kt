@@ -42,12 +42,13 @@ class ConfinedIosTestRunnerTest {
     }
 
     @Test
-    fun `testWithoutBuildingArgs uses only xctestrun, destination udid, and validated only-testing filters`() {
+    fun `testWithoutBuildingArgs uses only xctestrun, destination udid, Loop's output folder, and validated only-testing filters`() {
         val xctestrun = root.resolve("run.xctestrun")
         val args =
             ConfinedIosTestRunner.testWithoutBuildingArgs(
                 xctestrun,
                 "11111111-2222-3333-4444-555555555555",
+                root,
                 listOf("AppUITests/HomeTests/testTap", "AppTests"),
             )
 
@@ -59,6 +60,10 @@ class ConfinedIosTestRunnerTest {
                 xctestrun.toString(),
                 "-destination",
                 "id=11111111-2222-3333-4444-555555555555",
+                "-derivedDataPath",
+                root.resolve("DerivedData").toString(),
+                "-resultBundlePath",
+                root.resolve("result.xcresult").toString(),
                 "-parallel-testing-enabled",
                 "NO",
                 "-only-testing:AppUITests/HomeTests/testTap",
