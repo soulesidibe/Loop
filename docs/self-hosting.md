@@ -157,6 +157,36 @@ The runner lines (r1-10) come from the runner plugin, through its `RunnerProvide
 
 A runner plugin built before r1-10 has no checks: `loop doctor` then prints one `warn` line, `runner <kind>: the runner plugin has no checks`.
 
+#### The parts that are on and off
+
+After its checks, `loop doctor` prints one line for each part of Loop. `loop init` ends with the same lines. They say what the workflow does in this project, not if a check passed. So they never change the summary or the exit code.
+
+- `on`: the part works for the `code` kind of `WORKFLOW.md`.
+- `off`: the part does not work. The line gives the reason. It also gives the fix, when there is one.
+- `unknown`: Loop cannot tell, for example because the token is not stored yet.
+
+When a part is `off` because of another part, its line names the first line to fix.
+
+| Line | `off` when |
+|---|---|
+| `Issues` | Never. It names the tracker and the required labels |
+| `Sandbox` | `sandbox.kind` is `none`. Agents and checks then run with the access of your user. Also when an iOS check uses a simulator outside the sandbox. The sandbox is for macOS only |
+| `Checks` | The check is the placeholder of `loop init`, or no check builds or tests the project |
+| `Test guards` | `guards.deny` is not set, or Loop finds no test that it can read |
+| `Pull request` | `pull_request` is not set, or its git remote does not exist |
+| `Merge risk` | Auto merge is off, or the program of the reviewer is missing or not signed in |
+| `CI wait` | `ci` is `none`. Also when `ci_no_run` is `pass` and no workflow file runs for a pull request |
+| `Auto merge` | `policy` is `human`, or an auto merge condition can never pass |
+| `Branch rules` | No GitHub ruleset protects the base branch. Loop does not read classic branch protection |
+
+Some states need an explanation:
+
+- `Auto merge: on` does not mean that Loop merges each result. Loop merges only a low risk change that passes each [auto merge condition](../CONTEXT.md). The other results wait for `loop approve <issue>`.
+- An auto merge does not need the sandbox, a test that Loop can read, or the CI wait. So `Auto merge` can be `on` when one of these lines is `off`.
+- `CI wait` reads the workflow files in your folder. When the base branch is not checked out, Loop cannot always tell, and the line can be `unknown`.
+- `Branch rules` sends one read request to GitHub with the pull request token, as `loop status` does. When GitHub does not answer, or when there is no token, the line is `unknown`.
+- When the workflow does not load, there is only one line. It tells you to fix the `workflow` line first.
+
 ### The sandbox block
 
 Since m5-20 `loop run` refuses a workflow with no `sandbox:` block, so an agent never runs unsandboxed in silence. The refusal is `invalid_config` and names both ways out:

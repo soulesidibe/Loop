@@ -1,0 +1,483 @@
+package loop.cli
+
+import loop.cli.starter.ActionsWorkflows
+import loop.core.verify.TestCount
+import loop.core.workflow.NamedTestLanguages
+import loop.core.workflow.TestLanguage
+import loop.tracker.github.BranchRules
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** The line of each part of Loop, on or off, that ends `loop doctor` and `loop init`, for each state of a workflow file. */
+class WorkflowPartsTest {
+    @TempDir
+    lateinit var root: Path
+
+    private val fixture by lazy { LoopFixture(root) }
+
+    private val deny = "[deleted_tests, added_skips, weaker_assertions]"
+
+    private val merge = "merge: { method: merge, ci: actions }"
+
+    private val auto = "policy: auto\n      auto_merge: { enabled: true }\n      risk: { reviewer: claude-sonnet-5-5 }"
+
+    private val ruled = BranchRules.Read(setOf("pull_request", "non_fast_forward", "deletion"))
+
+    private fun ios(more: String = "") = "{ type: ios_ui_test, project: App.xcodeproj, scheme: App$more }"
+
+    /** The parts of a workflow with these pieces: every part is on by default, on a Mac. */
+    private fun parts(
+        checks: List<String> = listOf("{ type: command, run: \"./gradlew check\" }"),
+        guards: String? = deny,
+        delivery: String = auto,
+        pullRequest: String? = "repo: acme/widgets, token: \$PR_TOKEN, allow_classic_token: true, $merge",
+        sandbox: String = "seatbelt",
+        kinds: Boolean = true,
+        mac: Boolean = true,
+        counts: List<TestCount>? = listOf(count(TestLanguage.KOTLIN, 12)),
+        unread: Boolean = false,
+        remotes: Map<String, String>? = mapOf("origin" to "git@github.com:acme/widgets.git"),
+        reviewer: ReviewerProblem? = null,
+        workflows: ActionsWorkflows? = ActionsWorkflows(listOf("build.yml"), emptyList()),
+        rules: BranchRules? = ruled,
+    ): Map<String, String> {
+        val block =
+            buildString {
+                appendLine("kinds:")
+                appendLine("  code:")
+                appendLine("    delivery:")
+                appendLine("      $delivery")
+                pullRequest?.let {
+                    appendLine("      pull_request: { $it }")
+                    if ("merge:" in it) appendLine("      on_delivered: { move_to: done }")
+                }
+                appendLine("    verify:")
+                appendLine("      checks:${if (checks.isEmpty()) " []" else ""}")
+                checks.forEach { appendLine("        - $it") }
+                guards?.let {
+                    appendLine("      guards:")
+                    appendLine("        protect: [WORKFLOW.md]")
+                    if (it.isNotEmpty()) appendLine("        deny: $it")
+                }
+            }
+        // A check that holds a resource needs its entry.
+        val resources = if (checks.any { "ios-simulator" in it }) "resources:\n  - { kind: ios-simulator, id: sim }\n" else ""
+        fixture.writeWorkflow(extra = if (kinds) resources + block else "", sandbox = sandbox, git = null)
+        val env = mapOf("LOOP_HOME" to fixture.loopHome.toString(), "HOME" to fixture.homeDir.toString(), "PATH" to "/usr/bin:/bin")
+        val host = Host(env, launcherProperty = null, userHome = fixture.homeDir.toString())
+        val workflow = host.workflowLoader(deferSecrets = true).load(fixture.workflow).getOrThrow()
+        val facts = PartsFacts(mac, counts, unread, remotes, reviewer, workflows, rules)
+        return WorkflowParts(workflow, facts).lines().associate { it.name to it.render() }
+    }
+
+    private fun count(
+        language: TestLanguage,
+        tests: Int,
+        stopped: Boolean = false,
+    ) = TestCount(
+        language = language,
+        files = 3,
+        filesRead = 3,
+        tests = tests,
+        stoppedAfter = if (stopped) kotlin.time.Duration.parse("5s") else null,
+    )
+
+    private fun Map<String, String>.states(): Map<String, String> = mapValues { it.value.substringBefore(' ') }
+
+    @Test
+    fun `each part of a complete workflow is on, in the order of the work`() {
+        assertEquals(
+            listOf(
+                "on       Issues: the issue files under ${fixture.issuesDir}, with the label ready-for-agent",
+                "on       Sandbox: the agents and the checks run in the macOS sandbox",
+                "on       Checks: ./gradlew check",
+                "on       Test guards: a lost, skipped or weakened test is refused, 12 kotlin tests found",
+                "on       Pull request: Loop opens it on acme/widgets, into main",
+                "on       Merge risk: claude-sonnet-5-5 rates each change before an auto merge",
+                "on       CI wait: a merge waits for the GitHub Actions runs, build.yml here",
+                "on       Auto merge: Loop merges a low risk change into main by itself, any other result waits for loop approve <issue>",
+                "on       Branch rules: main needs a pull request, and refuses a force push and a deletion",
+            ),
+            parts().values.toList(),
+        )
+    }
+
+    // Sandbox.
+
+    @Test
+    fun `with no sandbox the line says what the agents can do, with the key on macOS and no fix elsewhere`() {
+        val open = "off      Sandbox: sandbox.kind is none, so the agents and the checks run with the access of your user"
+
+        assertEquals("$open. Fix: set sandbox.kind: seatbelt.", parts(sandbox = "none")["Sandbox"])
+        assertEquals("$open. The sandbox is macOS only for now", parts(sandbox = "none", mac = false)["Sandbox"])
+        // No condition of the engine needs the sandbox.
+        assertEquals("on", parts(sandbox = "none").states()["Auto merge"])
+    }
+
+    @Test
+    fun `an unconfined iOS test turns the sandbox off, and auto merge points to it`() {
+        val lines = parts(checks = listOf(ios(", sandbox_mode: unconfined")))
+
+        assertEquals(
+            "off      Sandbox: the iOS tests run on a simulator outside the sandbox. " +
+                "Fix: set sandbox_mode: sandboxed on the ios_ui_test check.",
+            lines["Sandbox"],
+        )
+        assertEquals("on", lines.states()["Checks"])
+        assertEquals("off      Auto merge: each result waits for you. Fix: fix the Sandbox line first.", lines["Auto merge"])
+    }
+
+    @Test
+    fun `a command on an iOS simulator turns the sandbox off with a fix of its own`() {
+        val lines = parts(checks = listOf("{ type: command, run: \"make ui\", resource: ios-simulator }"))
+
+        assertEquals(
+            "off      Sandbox: the check make ui uses an iOS simulator outside the sandbox. " +
+                "Fix: replace this check with an ios_ui_test check.",
+            lines["Sandbox"],
+        )
+        assertEquals("off", lines.states()["Auto merge"])
+    }
+
+    // Checks.
+
+    @Test
+    fun `the placeholder is no check, and auto merge points to it`() {
+        val lines = parts(checks = listOf("{ type: command, run: \"echo 'set the check command' >&2; exit 1\" }"))
+
+        assertEquals(
+            "off      Checks: the check is a placeholder that fails. Fix: set the check command in kinds.code.verify.checks.",
+            lines["Checks"],
+        )
+        assertEquals("off      Auto merge: each result waits for you. Fix: fix the Checks line first.", lines["Auto merge"])
+    }
+
+    @Test
+    fun `no check that runs something is off`() {
+        for (checks in listOf(emptyList(), listOf("{ type: diff_policy }"))) {
+            assertEquals(
+                "off      Checks: no check builds or tests the project. Fix: add the check command to kinds.code.verify.checks.",
+                parts(checks = checks)["Checks"],
+            )
+        }
+    }
+
+    @Test
+    fun `more checks are counted, and the commands of the criteria are named`() {
+        val checks = listOf("{ type: command, run: \"make\" }", "{ type: command, run: \"make test\" }", "{ type: acceptance_commands }")
+
+        assertEquals("on       Checks: make, and 1 more check", parts(checks = checks)["Checks"])
+        assertEquals(
+            "on       Checks: only the command of each acceptance criterion",
+            parts(checks = checks.takeLast(1))["Checks"],
+        )
+    }
+
+    // iOS.
+
+    @Test
+    fun `a sandboxed iOS test has each part on`() {
+        val lines = parts(checks = listOf(ios()))
+
+        assertEquals("on       Checks: the iOS tests of the scheme App", lines["Checks"])
+        assertEquals(setOf("on"), lines.states().values.toSet())
+    }
+
+    @Test
+    fun `an iOS check of some tests says that the others, such as UI tests, are not run`() {
+        val lines = parts(checks = listOf(ios(", only_testing: [AppTests]")))
+
+        assertEquals(
+            "on       Checks: the iOS tests AppTests of the scheme App. Other tests, such as UI tests, are not run",
+            lines["Checks"],
+        )
+        assertEquals("on", lines.states()["Auto merge"])
+    }
+
+    @Test
+    fun `an iOS check that only builds says so, with no auto merge`() {
+        val build = listOf("{ type: command, run: \"xcodebuild build-for-testing -project App.xcodeproj -scheme App\" }")
+        val lines = parts(checks = build, delivery = "policy: human", pullRequest = "repo: acme/widgets, token: \$PR_TOKEN")
+
+        assertEquals("on       Checks: builds the app, runs no test", lines["Checks"])
+        assertEquals(
+            "off      Auto merge: the check runs no test, so each verified result waits for loop approve <issue>. " +
+                "Fix: add a test target, then run loop init --force, which replaces WORKFLOW.md.",
+            lines["Auto merge"],
+        )
+    }
+
+    @Test
+    fun `a typed xcodebuild command gets no advice to turn auto merge on as it is`() {
+        val test = listOf("{ type: command, run: \"xcodebuild test -scheme App\" }")
+        val lines = parts(checks = test, delivery = "policy: human", pullRequest = "repo: acme/widgets, token: \$PR_TOKEN")
+
+        assertContains(lines.getValue("Auto merge"), "Fix: use an ios_ui_test check in place of the xcodebuild command")
+    }
+
+    // Test guards.
+
+    @Test
+    fun `guards with no deny list are off, and auto merge points to them`() {
+        for (guards in listOf("", null)) {
+            val lines = parts(guards = guards)
+            assertEquals(
+                "off      Test guards: guards.deny is not set, so Loop does not see a lost test. Fix: set kinds.code.verify.guards.deny, " +
+                    "and name the language of your tests in guards.languages.",
+                lines["Test guards"],
+            )
+            assertEquals("off      Auto merge: each result waits for you. Fix: fix the Test guards line first.", lines["Auto merge"])
+        }
+    }
+
+    @Test
+    fun `guards that find no test are off, which no condition of an auto merge reads`() {
+        val lines = parts(counts = listOf(count(TestLanguage.KOTLIN, 0), count(TestLanguage.SWIFT, 0)))
+
+        assertEquals(
+            "off      Test guards: Loop finds no test that it can read. Fix: name the language of your tests in " +
+                "kinds.code.verify.guards.languages.",
+            lines["Test guards"],
+        )
+        assertEquals("on", lines.states()["Auto merge"])
+    }
+
+    @Test
+    fun `guards whose tests were not counted, or not all, are never off`() {
+        assertEquals("unknown", parts(counts = null).states()["Test guards"])
+        assertEquals("unknown", parts(counts = listOf(count(TestLanguage.KOTLIN, 0, stopped = true))).states()["Test guards"])
+        assertContains(
+            parts(counts = listOf(count(TestLanguage.KOTLIN, 7, stopped = true)))["Test guards"]!!,
+            "at least 7 kotlin tests found",
+        )
+    }
+
+    @Test
+    fun `the languages are named, with those that the guards do not read`() {
+        val python = NamedTestLanguages.ALL.first { it.name == "python" }
+
+        assertEquals(
+            "on       Test guards: a lost, skipped or weakened test is refused, 1 kotlin test and 2 python tests found. " +
+                "Other tests are not read, see the guards line",
+            parts(counts = listOf(count(TestLanguage.KOTLIN, 1), count(python, 2)), unread = true)["Test guards"],
+        )
+    }
+
+    @Test
+    fun `a deny list with a missing guard is on, but stops an auto merge`() {
+        val lines = parts(guards = "[deleted_tests]")
+
+        assertEquals("on       Test guards: only deleted_tests is refused, 12 kotlin tests found", lines["Test guards"])
+        assertEquals(
+            "off      Auto merge: guards.deny leaves out added_skips and weaker_assertions, so each result waits for you. " +
+                "Fix: add them to kinds.code.verify.guards.deny.",
+            lines["Auto merge"],
+        )
+    }
+
+    // Pull request.
+
+    @Test
+    fun `with no pull request the parts after it point to it`() {
+        val lines = parts(pullRequest = null, delivery = "policy: human", remotes = emptyMap(), rules = null)
+
+        assertEquals(
+            "off      Pull request: this repository has no GitHub remote. " +
+                "Fix: add a GitHub remote, then run loop init --force, which replaces WORKFLOW.md.",
+            lines["Pull request"],
+        )
+        assertEquals("off      Merge risk: only an auto merge needs it. Fix: fix the Pull request line first.", lines["Merge risk"])
+        assertEquals("off      CI wait: Loop opens no pull request. Fix: fix the Pull request line first.", lines["CI wait"])
+        assertEquals("off      Auto merge: each result waits for you. Fix: fix the Pull request line first.", lines["Auto merge"])
+        assertEquals("unknown  Branch rules: Loop opens no pull request. Fix: fix the Pull request line first.", lines["Branch rules"])
+    }
+
+    @Test
+    fun `a GitHub remote with no pull request, or a git that cannot tell, asks for the key alone`() {
+        for (remotes in listOf(mapOf("origin" to "https://github.com/acme/widgets"), null)) {
+            val line = parts(pullRequest = null, delivery = "policy: human", remotes = remotes)["Pull request"]
+            assertEquals(
+                "off      Pull request: kinds.code.delivery.pull_request is not set. " +
+                    "Fix: run loop init --force, which replaces WORKFLOW.md, or set this key.",
+                line,
+            )
+        }
+        val linux = parts(pullRequest = null, delivery = "policy: human", mac = false)["Pull request"]
+        assertContains(linux!!, "Fix: set this key.")
+    }
+
+    @Test
+    fun `a pull request whose git remote is missing is off, and a git that cannot tell never says so`() {
+        assertEquals(
+            "off      Pull request: this repository has no git remote origin. Fix: add it, or name yours in " +
+                "kinds.code.delivery.pull_request.remote.",
+            parts(remotes = mapOf("upstream" to "https://github.com/acme/widgets"))["Pull request"],
+        )
+        assertEquals("on", parts(remotes = null).states()["Pull request"])
+    }
+
+    // Merge risk and auto merge.
+
+    @Test
+    fun `a reviewer that cannot run stops the auto merge`() {
+        val lines = parts(reviewer = ReviewerProblem("its command claude cannot be found", "install Claude Code"))
+
+        assertEquals("off      Merge risk: its command claude cannot be found. Fix: install Claude Code.", lines["Merge risk"])
+        assertEquals("off      Auto merge: each result waits for you. Fix: fix the Merge risk line first.", lines["Auto merge"])
+    }
+
+    @Test
+    fun `policy human turns off the parts of an auto merge, with the way to turn it on`() {
+        val pullRequest = "repo: acme/widgets, token: \$PR_TOKEN"
+        val lines = parts(delivery = "policy: human", pullRequest = pullRequest)
+
+        val held =
+            "off      Auto merge: policy is human, so each verified result waits for loop approve <issue>, and you merge it on GitHub"
+        val keys = "policy: auto, auto_merge.enabled, risk.reviewer and pull_request.merge under kinds.code.delivery"
+        assertEquals("$held. Fix: run loop init --force and answer yes, which replaces WORKFLOW.md, or set $keys.", lines["Auto merge"])
+        assertEquals("off", lines.states()["Merge risk"])
+        assertEquals("off      CI wait: Loop does not merge the pull request. Fix: fix the Auto merge line first.", lines["CI wait"])
+        assertEquals("on", lines.states()["Pull request"])
+        assertEquals("$held. Fix: set $keys.", parts(delivery = "policy: human", pullRequest = pullRequest, mac = false)["Auto merge"])
+    }
+
+    @Test
+    fun `policy human with a merge says that Loop merges after the approval, and its CI wait is on`() {
+        val lines = parts(delivery = "policy: human")
+
+        assertContains(lines.getValue("Auto merge"), "policy is human, so Loop merges only after loop approve <issue>")
+        assertEquals("on", lines.states()["CI wait"])
+    }
+
+    @Test
+    fun `policy auto with no merge opens the pull request alone`() {
+        val lines = parts(pullRequest = "repo: acme/widgets, token: \$PR_TOKEN")
+
+        assertEquals(
+            "off      Auto merge: Loop opens the pull request, and you merge it on GitHub. " +
+                "Fix: set merge under kinds.code.delivery.pull_request.",
+            lines["Auto merge"],
+        )
+    }
+
+    @Test
+    fun `with judgment calls that wait, the line says that a criterion with no command waits`() {
+        val waits = auto.replace("enabled: true", "enabled: true, judgment_calls: wait")
+        val checks = listOf("{ type: command, run: \"make\" }", "{ type: acceptance_commands }")
+
+        assertEquals(
+            "on       Auto merge: Loop merges a low risk change into main by itself, any other result waits for loop approve <issue>, " +
+                "also one with a criterion that has no command",
+            parts(delivery = waits, checks = checks)["Auto merge"],
+        )
+    }
+
+    // CI wait.
+
+    private fun mergeWith(ci: String) = "repo: acme/widgets, token: \$PR_TOKEN, merge: { method: merge, $ci }"
+
+    private val noWorkflow = ActionsWorkflows(emptyList(), emptyList())
+
+    @Test
+    fun `ci none waits for nothing, and does not stop an auto merge`() {
+        val lines = parts(pullRequest = mergeWith("ci: none"), workflows = noWorkflow)
+
+        assertEquals(
+            "off      CI wait: ci is none, so a merge waits for no run. " +
+                "Fix: add a GitHub Actions workflow for pull requests, then set ci: actions.",
+            lines["CI wait"],
+        )
+        assertEquals("on", lines.states()["Auto merge"])
+        assertEquals(
+            "off      CI wait: ci is none, so a merge waits for no run. Fix: set ci: actions.",
+            parts(pullRequest = mergeWith("ci: none"))["CI wait"],
+        )
+    }
+
+    @Test
+    fun `ci_no_run pass with no workflow is off, and with one it is on`() {
+        val pass = mergeWith("ci: actions, ci_no_run: pass")
+        val lines = parts(pullRequest = pass, workflows = noWorkflow)
+
+        assertEquals(
+            "off      CI wait: Loop finds no workflow file that runs for a pull request, so a merge goes on when no run starts. " +
+                "Fix: add a GitHub Actions workflow for pull requests, then remove ci_no_run.",
+            lines["CI wait"],
+        )
+        assertEquals("on", lines.states()["Auto merge"])
+        assertEquals("on", parts(pullRequest = pass).states()["CI wait"])
+    }
+
+    @Test
+    fun `with no workflow file and no ci_no_run, a merge waits for a run that Loop cannot promise`() {
+        val lines = parts(workflows = noWorkflow)
+
+        assertEquals(
+            "unknown  CI wait: Loop finds no workflow file that runs for a pull request, and a merge with no run waits for you. " +
+                "Fix: add a GitHub Actions workflow for pull requests, or set ci_no_run: pass.",
+            lines["CI wait"],
+        )
+        assertEquals("unknown  Auto merge: it depends on the CI wait line", lines["Auto merge"])
+    }
+
+    @Test
+    fun `workflow files that Loop could not read here give no false off`() {
+        val line = parts(pullRequest = mergeWith("ci: actions, ci_no_run: pass"), workflows = null)["CI wait"]
+
+        assertEquals("unknown  CI wait: main is not checked out here, so Loop cannot tell which workflow runs", line)
+        assertEquals("on", parts(workflows = null).states()["Auto merge"])
+    }
+
+    // Branch rules.
+
+    @Test
+    fun `a base with no rules is off, with what is missing and a fix that keeps auto merge`() {
+        assertEquals(
+            "off      Branch rules: no ruleset on GitHub makes main need a pull request, refuse a force push and refuse a deletion. " +
+                "Loop does not read classic branch protection. Fix: add a ruleset for main on GitHub that does, with 0 required " +
+                "approvals, since a required review stops an auto merge.",
+            parts(rules = BranchRules.Read(emptySet()))["Branch rules"],
+        )
+        val some = parts(rules = BranchRules.Read(setOf("pull_request", "deletion")))["Branch rules"]
+        assertContains(some!!, "no ruleset on GitHub makes main refuse a force push. ")
+    }
+
+    @Test
+    fun `rules that cannot be read are unknown, never off, and a plan without rulesets gets no fix`() {
+        assertEquals(
+            "unknown  Branch rules: GitHub cannot be reached",
+            parts(rules = BranchRules.Unreadable("GitHub cannot be reached"))["Branch rules"],
+        )
+        assertEquals(
+            "off      Branch rules: the GitHub plan of acme/widgets has no rulesets",
+            parts(rules = BranchRules.NotOnPlan)["Branch rules"],
+        )
+    }
+
+    // The whole.
+
+    @Test
+    fun `a workflow with no kinds verifies nothing, and each later part points to it`() {
+        val lines = parts(kinds = false)
+
+        assertEquals(
+            "off      Checks: the workflow has no kinds, so Loop verifies nothing. Fix: add kinds.code, as loop init writes it.",
+            lines["Checks"],
+        )
+        for (name in listOf("Test guards", "Pull request", "Merge risk", "CI wait", "Auto merge")) {
+            assertTrue(lines.getValue(name).startsWith("off "), lines[name])
+            assertTrue(lines.getValue(name).endsWith("Fix: fix the Checks line first."), lines[name])
+        }
+    }
+
+    @Test
+    fun `the files tracker keeps every other part, and each tracker is named`() {
+        assertEquals("on", parts().states()["Auto merge"])
+        assertFalse(parts().values.any { "GitHub issues" in it })
+    }
+}

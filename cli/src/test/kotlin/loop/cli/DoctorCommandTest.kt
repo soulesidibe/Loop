@@ -2,12 +2,18 @@ package loop.cli
 
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
+import com.sun.net.httpserver.HttpServer
 import loop.core.secrets.KeychainSecrets
 import loop.core.verify.CoreChecks
+import loop.core.workflow.WorkflowFile
+import loop.tracker.github.BranchRules
 import org.junit.jupiter.api.io.TempDir
 import java.io.RandomAccessFile
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Collections
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createFile
 import kotlin.io.path.setPosixFilePermissions
@@ -88,6 +94,17 @@ class DoctorCommandTest {
             freeBytes = { freeBytes },
         )
 
+    /** What GitHub says of the base branch, with no request sent unless [readsRules]. */
+    private var branchRules: BranchRules = BranchRules.Unreadable("no request in this test")
+    private var readsRules = false
+
+    /** Whether the doctor leaves the lines of the parts to its caller, as `loop init` asks, and the lines it gave. */
+    private var partsHeld = false
+    private var parts: List<String> = emptyList()
+
+    private fun CliktCommandTestResult.part(name: String): String =
+        stdout.lines().firstOrNull { it.drop(PART_WIDTH).startsWith("$name:") } ?: kotlin.test.fail("no part $name in\n$output")
+
     private fun doctor(
         vararg args: String,
         machine: DoctorMachine = machine(),
@@ -114,13 +131,19 @@ class DoctorCommandTest {
                 keychain = KeychainSecrets(security = security, env = processEnv, file = keychain),
                 osName = osName,
             )
-        return DoctorCommand(host, { machine }).test(args.toList())
+        val rules = { _: WorkflowFile, _: String, _: (Map<String, String>) -> Unit -> branchRules }
+        val command = if (readsRules) DoctorCommand(host, { machine }) else DoctorCommand(host, { machine }, branchRules = rules)
+        command.partsHeld = partsHeld
+        return command.test(args.toList()).also { parts = command.parts }
     }
 
     private fun CliktCommandTestResult.line(name: String): String =
         stdout.lines().firstOrNull { it.drop(STATUS_WIDTH).startsWith("$name:") } ?: kotlin.test.fail("no line $name in\n$output")
 
-    private fun withPullRequestToken(token: String) {
+    private fun withPullRequestToken(
+        token: String,
+        more: String = "allow_classic_token: true",
+    ) {
         fixture.writeWorkflow(
             extra =
                 """
@@ -130,7 +153,7 @@ class DoctorCommandTest {
                 |      pull_request:
                 |        repo: acme/widgets
                 |        token: $token
-                |        allow_classic_token: true
+                |        $more
                 |    verify:
                 |      checks:
                 |        - { type: command, run: "true" }
@@ -156,7 +179,167 @@ class DoctorCommandTest {
         assertTrue(result.line("disk").startsWith("ok    disk: 100.0 GB free under "), result.output)
         assertEquals("ok    caffeinate: /usr/bin/caffeinate keeps the Mac awake during a run", result.line("caffeinate"))
         assertFalse(result.stdout.lines().any { it.startsWith("warn") || it.startsWith("fail") }, result.output)
+        assertContains(result.stdout, "\nEvery check passed.\nWhat is on in this project:\non       Issues: ")
+    }
+
+    @Test
+    fun `the parts come last, after the summary, and change neither it nor the exit code`() {
+        withPullRequestToken("\$LOOP_DOCTOR_TOKEN")
+        TestRepo(fixture.projectDir, fixture.homeDir).also {
+            it.init(seed = false)
+            it.git("remote", "add", "origin", "git@github.com:acme/widgets.git")
+        }
+        branchRules = BranchRules.Read(emptySet())
+
+        val passed = doctor(env = mapOf("LOOP_DOCTOR_TOKEN" to value))
+        val failed = doctor()
+
+        assertEquals(0, passed.statusCode, passed.output)
+        assertEquals(1, failed.statusCode, failed.output)
+        assertContains(passed.stdout, "\nNo check failed, 1 warning.\nWhat is on in this project:\n")
+        assertContains(failed.stdout, "\n2 checks failed.\nWhat is on in this project:\n")
+        for (result in listOf(passed, failed)) {
+            val names =
+                result.stdout
+                    .substringAfter("this project:\n")
+                    .trimEnd()
+                    .lines()
+                    .map { it.drop(PART_WIDTH).substringBefore(':') }
+            assertEquals(
+                listOf("Issues", "Sandbox", "Checks", "Test guards", "Pull request", "Merge risk", "CI wait", "Auto merge", "Branch rules"),
+                names,
+                result.output,
+            )
+            assertTrue(result.part("Branch rules").startsWith("off "), result.output)
+        }
+    }
+
+    @Test
+    fun `a doctor that loop init runs hands the parts over and does not print them`() {
+        partsHeld = true
+
+        val result = doctor()
+
         assertTrue(result.stdout.trimEnd().endsWith("Every check passed."), result.output)
+        assertEquals("What is on in this project:", parts.first())
+        assertEquals(10, parts.size)
+    }
+
+    @Test
+    fun `a workflow that does not load has one line, and no workflow has none`() {
+        fixture.workflow.writeText("---\ntracker: [\n---\n")
+        val broken = doctor()
+        Files.delete(fixture.workflow)
+        val none = doctor()
+
+        assertEquals(1, broken.statusCode, broken.output)
+        assertEquals(
+            listOf("unknown  All parts: the workflow does not load. Fix: fix the workflow line first."),
+            broken.stdout
+                .substringAfter("What is on in this project:\n")
+                .trimEnd()
+                .lines(),
+        )
+        assertTrue(none.stdout.trimEnd().endsWith("Every check passed."), none.output)
+    }
+
+    /** Loop's guards and pull request on a git project whose base branch `main` is checked out, with an auto merge by [reviewer]. */
+    private fun autoMergeProject(
+        reviewer: String = "claude-sonnet-5-5",
+        more: String = "",
+    ) {
+        fixture.writeWorkflow(
+            extra =
+                """
+                |$more
+                |kinds:
+                |  code:
+                |    delivery:
+                |      policy: auto
+                |      auto_merge: { enabled: true }
+                |      risk: { reviewer: $reviewer }
+                |      on_delivered: { move_to: done }
+                |      pull_request:
+                |        repo: acme/widgets
+                |        token: ${'$'}LOOP_DOCTOR_TOKEN
+                |        allow_classic_token: true
+                |        merge: { method: merge, ci: actions, ci_no_run: pass }
+                |    verify:
+                |      guards: { protect: [WORKFLOW.md], deny: [deleted_tests, added_skips, weaker_assertions] }
+                |      checks:
+                |        - { type: command, run: "true" }
+                """.trimMargin().trimStart(),
+        )
+        val repo = TestRepo(fixture.projectDir, fixture.homeDir)
+        repo.init(seed = false)
+        fixture.projectDir.resolve("WidgetTest.kt").writeText("class WidgetTest {\n    @Test\n    fun works() {}\n}\n")
+        repo.git("add", "WidgetTest.kt")
+        repo.git("commit", "-m", "Add a test")
+        repo.git("branch", "-M", "main")
+    }
+
+    @Test
+    fun `the parts read the tests, the remotes, the reviewer and the workflow files of the project`() {
+        autoMergeProject()
+        val bin = root.resolve("reviewer-bin").createDirectories()
+        val env = mapOf("LOOP_DOCTOR_TOKEN" to value, "PATH" to "$bin:/usr/bin:/bin")
+
+        val before = doctor(env = env)
+
+        assertContains(before.part("Test guards"), "on       Test guards: a lost, skipped or weakened test is refused, 1 kotlin test found")
+        assertContains(before.part("Pull request"), "no git remote origin")
+        assertContains(before.part("Merge risk"), "off      Merge risk: its command claude cannot be found. Fix: install Claude Code")
+        assertContains(before.part("CI wait"), "off      CI wait: Loop finds no workflow file")
+        assertContains(before.part("Auto merge"), "Fix: fix the Pull request line first.")
+
+        TestRepo(fixture.projectDir, fixture.homeDir).git("remote", "add", "origin", "git@github.com:acme/widgets.git")
+        val workflows = fixture.projectDir.resolve(".github/workflows").createDirectories()
+        workflows.resolve("build.yml").writeText("on: pull_request\n")
+        bin.resolve("claude").also {
+            it.writeText("#!/bin/sh\n")
+            it.setPosixFilePermissions(permissions("rwx------"))
+        }
+        val after = doctor(env = env)
+
+        assertContains(after.part("Pull request"), "on       Pull request: Loop opens it on acme/widgets, into main")
+        assertContains(after.part("Merge risk"), "on       Merge risk: claude-sonnet-5-5")
+        assertContains(after.part("CI wait"), "on       CI wait: a merge waits for the GitHub Actions runs, build.yml here")
+        assertTrue(after.part("Auto merge").startsWith("on "), after.output)
+
+        TestRepo(fixture.projectDir, fixture.homeDir).git("checkout", "-q", "-b", "other")
+        assertContains(doctor(env = env).part("CI wait"), "unknown  CI wait: main is not checked out here")
+    }
+
+    @Test
+    fun `the branch rules are read with the token, which no line shows, and are unknown without it`() {
+        val authorizations = Collections.synchronizedList(mutableListOf<String?>())
+        val github = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        github.createContext("/") { exchange ->
+            authorizations += "${exchange.requestURI.path} ${exchange.requestHeaders.getFirst("Authorization")}"
+            val body = """[{"type":"pull_request"},{"type":"non_fast_forward"},{"type":"deletion"}]""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        github.start()
+        try {
+            readsRules = true
+            keychainFileExists()
+            withPullRequestToken("keychain:$service", "api_url: \"http://127.0.0.1:${github.address.port}\"")
+
+            val read = doctor()
+            val missing = doctor(security = security(itemExists = false))
+
+            assertEquals(
+                "on       Branch rules: main needs a pull request, and refuses a force push and a deletion",
+                read.part("Branch rules"),
+            )
+            assertEquals(listOf<String?>("/repos/acme/widgets/rules/branches/main Bearer $value"), authorizations.toList())
+            assertTrue(missing.part("Branch rules").startsWith("unknown  Branch rules: "), missing.output)
+            for (result in listOf(read, missing)) assertFalse(value in result.output, result.output)
+        } finally {
+            github.stop(0)
+        }
     }
 
     @Test
@@ -275,7 +458,7 @@ class DoctorCommandTest {
         assertEquals(0, low.statusCode, low.output)
         assertTrue(low.line("disk").startsWith("warn  disk: 3.0 GB free under "), low.output)
         assertContains(low.line("disk"), "Fix: free disk space under ")
-        assertTrue(low.stdout.trimEnd().endsWith("No check failed, 1 warning."), low.output)
+        assertTrue("No check failed, 1 warning." in low.stdout.lines(), low.output)
         assertEquals(1, full.statusCode, full.output)
         assertTrue(full.line("disk").startsWith("fail  disk: 0.5 GB free under "), full.output)
     }
@@ -1153,5 +1336,8 @@ class DoctorCommandTest {
 
         /** `fail  `, the status column and its padding. */
         const val STATUS_WIDTH = 6
+
+        /** `unknown  `, the state column of a part and its padding. */
+        const val PART_WIDTH = 9
     }
 }

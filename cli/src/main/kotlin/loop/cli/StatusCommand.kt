@@ -25,20 +25,15 @@ import loop.core.operator.RuntimeSnapshot
 import loop.core.operator.stillAsks
 import loop.core.sandbox.SandboxConfig
 import loop.core.trackers.IssueIdDisplay
-import loop.core.workflow.DeferredSecret
 import loop.core.workflow.SandboxPreflight
 import loop.store.SqliteEventStore
 import loop.store.StoreError
 import loop.tracker.github.BranchRules
-import loop.tracker.github.GitHubClients
-import loop.tracker.github.GitHubRulesets
-import loop.tracker.github.JdkGitHubTransport
 import java.io.IOException
 import java.math.BigDecimal
 import java.nio.file.Files
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
-import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
@@ -532,16 +527,7 @@ class StatusCommand(
      */
     private fun rulesetLines(project: OpenedProject): List<String> {
         val (repository, base) = pullRequestBase(project.workflow) ?: return emptyList()
-        val rules =
-            try {
-                rulesReader(project).fold(
-                    onSuccess = { reader -> runBlocking { reader.read(base) } },
-                    onFailure = { BranchRules.Unreadable(it.sentence()) },
-                )
-            } catch (e: Exception) {
-                // Loop-201: named by its class alone, since a message of the request could quote the token.
-                BranchRules.Unreadable("the read failed, ${e.javaClass.simpleName}")
-            }
+        val rules = baseBranchRules(project.workflow, base, host) { project.redactor.learn(it) }
         val state =
             when (rules) {
                 is BranchRules.Read ->
@@ -557,42 +543,6 @@ class StatusCommand(
             }
         return listOf("Ruleset ${repository ?: PULL_REQUEST_KEY} $base  $state")
     }
-
-    /**
-     * The reader of the base's rules with the worker token, or a failure saying why there is none. A read only load
-     * defers its secrets (bl-70), so when the token was not read the workflow is loaded again requiring them, which
-     * reads a `$NAME` from the environment and a `keychain:<service>` from the Keychain like `loop run` (m5-13). The
-     * redactor learns every value that load read, whether it passed or failed. Since Loop-201 the first load is used
-     * only when it deferred neither the pull request token nor a secret of the tracker: with either deferred, its
-     * settings would stand the tracker's token or GitHub's address in for what `loop run` reads. The read waits at most
-     * [RULES_TIMEOUT] for GitHub.
-     */
-    private fun rulesReader(project: OpenedProject): Result<GitHubRulesets> {
-        val workflow = project.workflow
-        val clients = GitHubClients(JdkGitHubTransport(RULES_TIMEOUT))
-        if (workflow.deferredSecrets.none { shapesDelivery(it) }) {
-            pullRequestRulesets(workflow, host.rawEnv, clients)?.let { return Result.success(it) }
-        }
-        if (workflow.deferredSecrets.isEmpty()) return Result.failure(IllegalStateException(NO_READER))
-        val loaded =
-            try {
-                // The line never fails the command, so a load that throws is a reason like one that fails.
-                runCatching { host.workflowLoader().load(workflow.path) }.getOrElse { Result.failure(it) }
-            } finally {
-                project.redactor.learn(keychainSecrets(host.keychain))
-            }
-        return loaded.mapCatching { full ->
-            project.redactor.learn(secretValues(full, host.rawEnv))
-            pullRequestRulesets(full, host.rawEnv, clients) ?: throw IllegalStateException(NO_READER)
-        }
-    }
-
-    /**
-     * Loop-201: whether [secret] is one the pull request delivery is built from, its own token or a setting of the
-     * tracker, whose token, repository and address the delivery defaults to.
-     */
-    private fun shapesDelivery(secret: DeferredSecret): Boolean =
-        secret.keyPath == "$PULL_REQUEST_KEY.token" || secret.keyPath.startsWith(TRACKER_PROVIDER)
 
     private fun refused(refused: Boolean): String = if (refused) "refused" else "allowed"
 
@@ -733,18 +683,6 @@ class StatusCommand(
         const val NO_OCCUPANCY =
             "the runner reports no context occupancy, so only the prompt limit and the turn cap (agent.max_turns) hold for this attempt"
         const val NO_WINDOW = "none"
-
-        /** m5-28: the line's name for a pull request repository it cannot name. */
-        const val PULL_REQUEST_KEY = "kinds.code.delivery.pull_request"
-
-        /** m5-28: the reason of a delivery whose repository, token or push address does not resolve. */
-        const val NO_READER = "no repository, token or push address resolves for $PULL_REQUEST_KEY"
-
-        /** Loop-201: the prefix of the primary tracker's settings, whose deferred secret drops them all. */
-        const val TRACKER_PROVIDER = "tracker.provider."
-
-        /** Loop-201: the longest the ruleset line waits for GitHub, shorter than the 30 seconds of `loop run`. */
-        val RULES_TIMEOUT = 10.seconds
 
         /** m4-02: the note of a running session whose [model] has no window, null for a runner that named none. */
         fun noWindow(model: String?): String =
