@@ -135,12 +135,29 @@ fun untrustedAcceptanceCommands(workflow: WorkflowFile): String? {
         .firstNotNullOfOrNull { (name, kind) ->
             val index =
                 kind.checks.indexOfFirst { it is CheckConfig.AcceptanceCommands }.takeIf { it >= 0 } ?: return@firstNotNullOfOrNull null
-            takenFrom(kind.match, trackers).firstNotNullOfOrNull { entry ->
-                val trust = entry.issueTextTrust as? IssueTextTrust.Untrusted ?: return@firstNotNullOfOrNull null
-                "kinds.$name.verify.checks[$index] ${untrustedSentence(entry.id, trust)}"
-            }
+            val untrusted = untrustedTrackerOf(kind, trackers) ?: return@firstNotNullOfOrNull null
+            "kinds.$name.verify.checks[$index] ${untrustedSentence(untrusted.id, untrusted.trust)}"
         }
 }
+
+/** A tracker, by its [id], whose issue text gives no command, with the reason in [trust]. */
+class UntrustedTracker(
+    val id: String,
+    val kind: String,
+    val trust: IssueTextTrust.Untrusted,
+)
+
+/**
+ * The first tracker [kind] can take an issue from whose issue text is untrusted, null when it has none. With one,
+ * preflight refuses `acceptance_commands` in the kind ([untrustedAcceptanceCommands]).
+ */
+fun untrustedTrackerOf(
+    kind: KindConfig,
+    trackers: TrackersConfig,
+): UntrustedTracker? =
+    takenFrom(kind.match, trackers).firstNotNullOfOrNull { entry ->
+        (entry.issueTextTrust as? IssueTextTrust.Untrusted)?.let { UntrustedTracker(entry.id, entry.kind, it) }
+    }
 
 /**
  * The trackers a kind of [match] can take issues from (m4-18): the one its `tracker` names, else every tracker. The

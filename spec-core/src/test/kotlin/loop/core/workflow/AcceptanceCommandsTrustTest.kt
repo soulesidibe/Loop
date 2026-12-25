@@ -61,6 +61,17 @@ class AcceptanceCommandsTrustTest {
     }
 
     @Test
+    fun `the untrusted tracker of a kind is known before the kind declares the check`() {
+        val workflow = parsed("github", listOf(CheckConfig.Command("./gradlew build")))
+        val code = workflow.config.kinds!!.code
+
+        assertEquals("default", untrustedTrackerOf(code, workflow.trackers)?.id)
+        assertNull(untrustedTrackerOf(code, workflow.copy(trackerIssueTextTrust = IssueTextTrust.Trusted).trackers))
+        // A kind that takes its issues from another tracker does not read this one.
+        assertNull(untrustedTrackerOf(code.copy(match = KindMatch(tracker = "other")), workflow.trackers))
+    }
+
+    @Test
     fun `preflight lets acceptance_commands through on the files tracker`() {
         val path =
             folder.resolve("WORKFLOW.md").also {
