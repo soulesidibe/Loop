@@ -325,7 +325,7 @@ class CheckProfileSeatbeltTest {
             "exit if fork; POSIX::setsid(); exit if fork; " +
                 "open(STDIN, \"<\", \"/dev/null\"); open(STDOUT, \">\", \"/dev/null\"); open(STDERR, \">\", \"/dev/null\"); " +
                 flipper
-        // A test JVM told to end, by Ctrl-C or a cancelled build, runs its shutdown hooks but not the finally block.
+        // A test JVM told to end, by Ctrl-C or a cancelled build, runs its shutdown hooks but may not reach the finally block.
         val stopOnExit = Thread { stopSwapping(marker) }
         Runtime.getRuntime().addShutdownHook(stopOnExit)
         try {
@@ -367,7 +367,7 @@ class CheckProfileSeatbeltTest {
             if (System.nanoTime() > deadline) fail("the process the check left does not swap $folder $at, link: $link, folder: $dir")
             if (Files.isSymbolicLink(folder)) link = true
             if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) dir = true
-            // Shorter than the time the link stays, so the wait leaves the core to others and still sees it.
+            // Leaves the core to others. A pause that lasts longer only looks less often, at a link that comes back each swap.
             LockSupport.parkNanos(SWAP_POLL_NANOS)
         }
     }
@@ -508,6 +508,8 @@ class CheckProfileSeatbeltTest {
 
         /** How long the test looks for a swap of the folder, which a running process makes many times a second. */
         const val SWAP_SEEN_SECONDS = 60L
+
+        /** The pause between two looks for a swap, shorter than the time the link or the folder stays. */
         const val SWAP_POLL_NANOS = 50_000L
 
         /** How many more times a check whose expected denial is missing runs again, see `Run.assertDenied`. */
