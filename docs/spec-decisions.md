@@ -4927,8 +4927,9 @@ A `command` check with `resource: ios-simulator` can leave the sandbox through C
 - **Auto merge.** `sandbox_mode: sandboxed`, the default, permits auto merge. `sandbox_mode: unconfined` fails the condition `unconfined_simulator`.
 - **`run_ui_tests` runs the check inside the turn.** An attempt has one run at a time. A call waits 120 seconds, then answers `running`. The next call with the same filters gets the result. A result of other filters is never the answer.
 - **The run stops with the turn.** Loop stops it when the turn or the attempt ends, and waits for at most 10 seconds. A call that arrives after this starts nothing.
+- **The run ends with its simulator.** Only the boot by Loop loads the simulator profile. If the simulator stops, `xcodebuild` can boot it again without the profile. So Loop finds the `launchd_sim` of its own boot, and starts no test unless there is exactly one. It then reads five times per second if this process is alive. When the process ends, Loop deletes the simulator and stops `xcodebuild` at the same time, and tries the delete for about 10 seconds. The result has no exit code, so it never passes, even when the tests did. `sandbox_mode: unconfined` has no profile to lose, so Loop does not watch it.
 
-The tests are in `plugins/resource-ios/src/test/kotlin/loop/resource/ios/` (`MachOTest.kt`, `XctestrunSanitizerTest.kt`, `ConfinedIosTestRunnerTest.kt` and `SimboxBuilderMacTest.kt`) and in `spec-core/src/test/kotlin/loop/core/verify/IosUiTestConfigAndBrokerTest.kt`. No automated test boots a simulator with the profiles.
+The tests are in `plugins/resource-ios/src/test/kotlin/loop/resource/ios/` (`MachOTest.kt`, `XctestrunSanitizerTest.kt`, `ConfinedIosTestRunnerTest.kt`, `SimulatorWatchTest.kt` and `SimboxBuilderMacTest.kt`) and in `spec-core/src/test/kotlin/loop/core/verify/IosUiTestConfigAndBrokerTest.kt`. No automated test boots a simulator with the profiles.
 
 ## Spec changes log
 
