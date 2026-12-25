@@ -304,7 +304,7 @@ public class ConfinedIosTestRunner(
         allowLocalhost: Boolean,
     ): Path {
         copyAppBundles(productsSrc, stagedProducts, stripPreviewDylib = true)
-        MachO.auditBundleSymlinks(stagedProducts).getOrThrow()
+        auditLinks(stagedProducts)
         MachO.auditNameUnused(stagedProducts, SIMBOX_FILE).getOrThrow()
         thinUniversalMachOs(stagedProducts)
 
@@ -332,11 +332,7 @@ public class ConfinedIosTestRunner(
                 Files.copy(artifacts.appDylib, fw.resolve(SIMBOX_FILE), StandardCopyOption.REPLACE_EXISTING)
             }
 
-        // Audit and inject LC_LOAD_DYLIB @rpath/s.dylib into every Mach-O but Loop's own copies, the only ones of that name.
-        val machOs = findMachOs(stagedProducts).filter { it.name != SIMBOX_FILE }
-        for (binary in machOs) {
-            MachO.injectLoadDylib(binary, MachO.SIMBOX_INSTALL_NAME).getOrThrow()
-        }
+        auditAndInject(stagedProducts)
 
         // Ad-hoc re-sign inside-out.
         resignInsideOut(stagedProducts)
@@ -344,6 +340,18 @@ public class ConfinedIosTestRunner(
         // Write sanitized xctestrun.
         XctestrunSanitizer.sanitizeFile(xctestrunSrc, stagedXctestrun, stripUntrustedEnv = true).getOrThrow()
         return artifacts.launchdDylib
+    }
+
+    /** Audits the links of each bundle of [stagedProducts] on its own: installed on the simulator, it has no neighbour. */
+    internal fun auditLinks(stagedProducts: Path) {
+        stagedProducts.listDirectoryEntries().forEach { MachO.auditBundleSymlinks(it).getOrThrow() }
+    }
+
+    /** Audits every Mach-O of [stagedProducts] and makes it load `s.dylib`, except Loop's own copies, the only ones of that name. */
+    internal fun auditAndInject(stagedProducts: Path) {
+        for (binary in findMachOs(stagedProducts).filter { it.name != SIMBOX_FILE }) {
+            MachO.injectLoadDylib(binary, MachO.SIMBOX_INSTALL_NAME, stagedProducts.relativize(binary)).getOrThrow()
+        }
     }
 
     private fun stageUnconfined(

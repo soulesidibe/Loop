@@ -20,7 +20,8 @@ import java.util.concurrent.TimeUnit
  * - Strips agent-supplied `EnvironmentVariables` and `CommandLineArguments` so build settings cannot inject
  *   `DYLD_INSERT_LIBRARIES`, host proxy vars, or untrusted flags into the runner or app.
  * - Filters `TestingEnvironmentVariables` to a strict allowlist of Xcode placeholders (`__TESTROOT__`,
- *   `__PLATFORMS__`) and standard Apple runtime keys, rejecting any `DYLD_INSERT_LIBRARIES` or external paths.
+ *   `__PLATFORMS__`) and standard Apple runtime keys, rejecting external paths. Of `DYLD_INSERT_LIBRARIES` it keeps only
+ *   the two libraries Xcode inserts to run tests hosted in an app, without which `xcodebuild` refuses the target.
  * - Validates every `TestHostPath`, `TestBundlePath`, `UITargetAppPath`, and `DependentProductPaths` entry stays
  *   inside `__TESTROOT__` (the staged products folder) or `__PLATFORMS__`, with no `..` traversal.
  * - Turns `ParallelizationEnabled` off: a parallel target runs on simulator clones `xcodebuild` boots itself, which never
@@ -46,6 +47,12 @@ public object XctestrunSanitizer {
             "NSUnbufferedIO",
             "LLVM_PROFILE_FILE",
         )
+
+    /**
+     * What Xcode inserts for a target hosted in an app. The first is Apple's, which `xcodebuild` adds to the app. A file of that
+     * name in the staged app is agent code, so the audit reads it and makes it load Loop's dylib, as every binary there.
+     */
+    private val ALLOWED_INSERTED_LIBRARIES = setOf("__TESTHOST__/Frameworks/libXCTestBundleInject.dylib", "/usr/lib/libRPAC.dylib")
 
     private val PATH_KEYS = setOf("TestHostPath", "TestBundlePath", "UITargetAppPath")
 
@@ -154,8 +161,13 @@ public object XctestrunSanitizer {
     private fun sanitizeTestingEnv(env: JsonObject): JsonObject {
         val filtered = linkedMapOf<String, JsonElement>()
         for ((key, value) in env) {
-            if (key !in ALLOWED_TESTING_ENV_KEYS) continue
             val str = (value as? JsonPrimitive)?.contentOrNull ?: continue
+            if (key == "DYLD_INSERT_LIBRARIES") {
+                val kept = str.split(':').filter { it in ALLOWED_INSERTED_LIBRARIES }
+                if (kept.isNotEmpty()) filtered[key] = JsonPrimitive(kept.joinToString(":"))
+                continue
+            }
+            if (key !in ALLOWED_TESTING_ENV_KEYS) continue
             if (key.contains("DYLD_")) {
                 // Only allow colon-separated entries anchored at __TESTROOT__ or __PLATFORMS__ (never host paths).
                 val parts = str.split(':').filter { it.isNotEmpty() }

@@ -2,13 +2,16 @@ package loop.resource.ios
 
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
+import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -92,6 +95,44 @@ class ConfinedIosTestRunnerTest {
             assertEquals(65, outcome.exitCode)
             assertTrue("cannot find 'foo' in scope" in outcome.output, outcome.output)
         }
+
+    @Test
+    fun `auditAndInject reads each binary in its place, so only an extension may search the frameworks of its app`() {
+        val runner = ConfinedIosTestRunner(hostHome = root)
+        val climbing = syntheticMachO(rpaths = listOf(EXTENSION_RPATH))
+
+        fun stage(vararg binaries: String): Path {
+            val products = Files.createTempDirectory(root, "products")
+            for (binary in binaries) products.resolve(binary).also { it.parent.createDirectories() }.writeBytes(climbing)
+            return products
+        }
+
+        val good = stage("App.app/PlugIns/W.appex/W")
+        runner.auditAndInject(good)
+        val widget = Path.of("App.app/PlugIns/W.appex/W")
+        assertTrue(MachO.SIMBOX_INSTALL_NAME in MachO.audit(good.resolve(widget), widget).getOrThrow().strongDylibs)
+
+        for (binary in listOf("App.app/App", "App.app/W.appex/W")) {
+            val failure = assertFailsWith<IOException> { runner.auditAndInject(stage("App.app/PlugIns/W.appex/W", binary)) }
+            assertTrue("$binary: disallowed LC_RPATH" in failure.message.orEmpty(), failure.message)
+        }
+    }
+
+    @Test
+    fun `auditLinks refuses a link from one bundle to its neighbour`() {
+        val runner = ConfinedIosTestRunner(hostHome = root)
+        val products = root.resolve("products")
+        // No .app holds the link, so only the audit of each bundle on its own sees that it leaves one.
+        val tests = products.resolve("Tests.xctest/Real").createDirectories().parent
+        products.resolve("Kit.framework").createDirectories()
+        Files.createSymbolicLink(tests.resolve("Inside"), Path.of("Real"))
+        runner.auditLinks(products)
+
+        Files.createSymbolicLink(tests.resolve("Frameworks"), Path.of("../Kit.framework"))
+        assertTrue(MachO.auditBundleSymlinks(products).isSuccess)
+        val failure = assertFailsWith<IOException> { runner.auditLinks(products) }
+        assertTrue("escapes" in failure.message.orEmpty(), failure.message)
+    }
 
     @Test
     fun `an xctestrun of an earlier build never stands for this one's`() =

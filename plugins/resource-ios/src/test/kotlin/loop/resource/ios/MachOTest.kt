@@ -1,10 +1,12 @@
 package loop.resource.ios
 
+import org.junit.jupiter.api.assertTimeoutPreemptively
 import org.junit.jupiter.api.io.TempDir
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
@@ -17,97 +19,6 @@ import kotlin.test.assertTrue
 class MachOTest {
     @TempDir
     lateinit var root: Path
-
-    /** Builds a minimal valid 64-bit little-endian Mach-O with one `__TEXT` segment, optional sections, dylibs, and rpaths. */
-    private fun syntheticMachO(
-        sections: List<Pair<String, String>> = listOf("__TEXT" to "__text"),
-        dylibs: List<String> = listOf("/usr/lib/libSystem.B.dylib"),
-        rpaths: List<String> = listOf("@executable_path/Frameworks"),
-        sectionFileOffset: Int = 4096,
-        totalSize: Int = 8192,
-        dylibCmd: Int = 0x0C,
-        extraCommand: Pair<Int, String>? = null,
-        slack: Int = 0,
-    ): ByteArray {
-        val bytes = ByteArray(totalSize)
-        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-
-        // Build load commands starting at offset 32.
-        var off = 32
-        var ncmds = 0
-
-        // LC_SEGMENT_64 (0x19)
-        val segCmdSize = 72 + sections.size * 80
-        buf.putInt(off, 0x19)
-        buf.putInt(off + 4, segCmdSize)
-        writeFixed(bytes, off + 8, "__TEXT", 16)
-        buf.putInt(off + 64, sections.size)
-        sections.forEachIndexed { idx, (seg, sect) ->
-            val secOff = off + 72 + idx * 80
-            writeFixed(bytes, secOff, sect, 16)
-            writeFixed(bytes, secOff + 16, seg, 16)
-            buf.putInt(secOff + 48, sectionFileOffset + idx * 16)
-        }
-        off += segCmdSize
-        ncmds++
-
-        // LC_LOAD_DYLIB (0x0C)
-        for (dylib in dylibs) {
-            val nameBytes = dylib.toByteArray(Charsets.US_ASCII)
-            val cmdSize = (24 + nameBytes.size + 1 + 7) and 7.inv()
-            buf.putInt(off, if (dylib == MachO.SIMBOX_INSTALL_NAME) dylibCmd else 0x0C)
-            buf.putInt(off + 4, cmdSize)
-            buf.putInt(off + 8, 24)
-            buf.putInt(off + 12, 2)
-            buf.putInt(off + 16, 0x00010000)
-            buf.putInt(off + 20, 0x00010000)
-            System.arraycopy(nameBytes, 0, bytes, off + 24, nameBytes.size)
-            off += cmdSize
-            ncmds++
-        }
-
-        // LC_RPATH (0x8000001C)
-        for (rpath in rpaths) {
-            val pathBytes = rpath.toByteArray(Charsets.US_ASCII)
-            val cmdSize = (12 + pathBytes.size + 1 + 7) and 7.inv()
-            buf.putInt(off, 0x8000001C.toInt())
-            buf.putInt(off + 4, cmdSize)
-            buf.putInt(off + 8, 12)
-            System.arraycopy(pathBytes, 0, bytes, off + 12, pathBytes.size)
-            off += cmdSize
-            ncmds++
-        }
-
-        // A command holding one string at offset 12, such as LC_LOAD_DYLINKER or LC_DYLD_ENVIRONMENT.
-        extraCommand?.let { (cmd, text) ->
-            val textBytes = text.toByteArray(Charsets.US_ASCII)
-            val cmdSize = (12 + textBytes.size + 1 + 7) and 7.inv()
-            buf.putInt(off, cmd)
-            buf.putInt(off + 4, cmdSize)
-            buf.putInt(off + 8, 12)
-            System.arraycopy(textBytes, 0, bytes, off + 12, textBytes.size)
-            off += cmdSize
-            ncmds++
-        }
-        off += slack
-
-        // Write mach_header_64
-        buf.putInt(0, 0xFEEDFACF.toInt()) // MH_MAGIC_64
-        buf.putInt(4, 0x0100000C) // CPU_TYPE_ARM64
-        buf.putInt(16, ncmds)
-        buf.putInt(20, off - 32)
-        return bytes
-    }
-
-    private fun writeFixed(
-        bytes: ByteArray,
-        offset: Int,
-        text: String,
-        maxLen: Int,
-    ) {
-        val raw = text.toByteArray(Charsets.US_ASCII)
-        System.arraycopy(raw, 0, bytes, offset, minOf(raw.size, maxLen))
-    }
 
     @Test
     fun `audits a clean 64-bit Mach-O and appends LC_LOAD_DYLIB preserving existing dylib order`() {
@@ -162,6 +73,24 @@ class MachOTest {
     }
 
     @Test
+    fun `rejects an interposing section under another name`() {
+        for (flags in listOf(0x0D, 0x1000000D)) {
+            val result = MachO.auditBytes(syntheticMachO(sections = listOf("__DATA" to "__foo"), sectionFlags = flags), "EvilApp")
+            assertTrue("interpose" in result.exceptionOrNull()?.message.orEmpty(), result.toString())
+        }
+        assertTrue(MachO.auditBytes(syntheticMachO(sectionFlags = 0x80000400.toInt())).isSuccess)
+    }
+
+    @Test
+    fun `rejects a library that takes the name of the confinement dylib`() {
+        for (name in listOf("@rpath/s.dylib", "@rpath/S.dylib", "/usr/lib/s.dylib", "s.dylib")) {
+            val result = MachO.auditBytes(syntheticMachO(installName = name, fileType = MH_DYLIB), "Impostor")
+            assertTrue("disallowed library name" in result.exceptionOrNull()?.message.orEmpty(), "$name: $result")
+        }
+        assertTrue(MachO.auditBytes(syntheticMachO(installName = "@rpath/Kit.framework/Kit", fileType = MH_DYLIB)).isSuccess)
+    }
+
+    @Test
     fun `rejects disallowed dylib paths and traversal`() {
         for (bad in listOf("/Users/attacker/evil.dylib", "/tmp/evil.dylib", "@rpath/../../evil.dylib", "/opt/homebrew/lib/x.dylib") +
             DATA_VOLUME) {
@@ -179,6 +108,126 @@ class MachOTest {
             val result = MachO.auditBytes(bytes, "BadRpath")
             assertTrue(result.isFailure, "expected rejection for $bad")
             assertTrue("LC_RPATH" in result.exceptionOrNull()?.message.orEmpty(), bad)
+        }
+    }
+
+    @Test
+    fun `accepts the runpath of an extension's executable that climbs to the frameworks of its app`() {
+        val extension = syntheticMachO(rpaths = listOf("@executable_path/Frameworks", EXTENSION_RPATH))
+        for (location in listOf("App.app/PlugIns/W.appex/W", "App.app/Extensions/W.appex/W", "App.app/AppClips/C.app/PlugIns/W.appex/W")) {
+            val info = MachO.auditBytes(extension, "Widget", Path.of(location)).getOrThrow()
+            assertEquals(listOf("@executable_path/Frameworks", EXTENSION_RPATH), info.rpaths, location)
+        }
+    }
+
+    @Test
+    fun `rejects a climbing runpath that leaves the app or is not of an extension's executable`() {
+        val inWidget = "App.app/PlugIns/W.appex/W"
+        val refused =
+            listOf(
+                // Out of the app, where the bundle is installed next to files the audit never read.
+                Triple("App.app/W.appex/W", EXTENSION_RPATH, MH_EXECUTE),
+                Triple("W.appex/W", EXTENSION_RPATH, MH_EXECUTE),
+                Triple(inWidget, "@executable_path/../../../Frameworks", MH_EXECUTE),
+                Triple(inWidget, "@executable_path/../../../App.app/Frameworks", MH_EXECUTE),
+                // Up again after a folder, which a link could be.
+                Triple(inWidget, "@executable_path/../../Frameworks/../../..", MH_EXECUTE),
+                Triple(inWidget, "@executable_path/x/../../../Frameworks", MH_EXECUTE),
+                Triple(inWidget, "@executable_path/../../Frameworks/./x", MH_EXECUTE),
+                Triple(inWidget, "@executable_path/../..//Frameworks", MH_EXECUTE),
+                Triple(inWidget, "@executable_path/../..", MH_EXECUTE),
+                Triple(inWidget, "@loader_path/../../Frameworks", MH_EXECUTE),
+                Triple(inWidget, "/usr/lib/../../private/tmp", MH_EXECUTE),
+                Triple(inWidget, "../../Frameworks", MH_EXECUTE),
+                // A library runs under the executable of its host, so its own place says nothing.
+                Triple(inWidget, EXTENSION_RPATH, MH_DYLIB),
+                Triple("App.app/PlugIns/W.appex/Frameworks/K.framework/K", EXTENSION_RPATH, MH_DYLIB),
+                Triple("App.app/PlugIns/T.xctest/T", EXTENSION_RPATH, MH_BUNDLE),
+                // Not an extension.
+                Triple("App.app/App", EXTENSION_RPATH, MH_EXECUTE),
+                Triple("App.app/PlugIns/T.xctest/T", EXTENSION_RPATH, MH_EXECUTE),
+                Triple("App.app/PlugIns/W.appex/sub/W", EXTENSION_RPATH, MH_EXECUTE),
+                // An app clip is installed without the app around it.
+                Triple("App.app/AppClips/C.app/PlugIns/W.appex/W", "@executable_path/../../../Frameworks", MH_EXECUTE),
+                Triple("App.app/AppClips/C.app/PlugIns/W.appex/W", "@executable_path/../../../../../Frameworks", MH_EXECUTE),
+                Triple("K.framework/PlugIns/W.appex/W", EXTENSION_RPATH, MH_EXECUTE),
+                Triple("App.app/../PlugIns/W.appex/W", EXTENSION_RPATH, MH_EXECUTE),
+                Triple("/App.app/PlugIns/W.appex/W", EXTENSION_RPATH, MH_EXECUTE),
+            )
+        for ((location, rpath, fileType) in refused) {
+            val bytes = syntheticMachO(rpaths = listOf(rpath), fileType = fileType)
+            val result = MachO.auditBytes(bytes, "Escape", Path.of(location))
+            assertTrue("LC_RPATH" in result.exceptionOrNull()?.message.orEmpty(), "$rpath of $location: $result")
+        }
+        // With no place in a bundle, no climb is accepted.
+        assertTrue(MachO.auditBytes(syntheticMachO(rpaths = listOf(EXTENSION_RPATH))).isFailure)
+    }
+
+    @Test
+    fun `injecting removes the PackageFrameworks runpath Xcode adds and keeps every other command`() {
+        val xcode = "/private/tmp/ws/.build/DerivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks"
+        val dylibs = listOf("/usr/lib/libSystem.B.dylib", "@rpath/Kit.framework/Kit")
+        val rpaths = listOf(xcode, "@executable_path/Frameworks", "$xcode/", "@loader_path/Frameworks")
+        val raw = syntheticMachO(dylibs = dylibs, rpaths = rpaths)
+        assertTrue(MachO.auditBytes(raw).isFailure)
+
+        val file = root.resolve("App").also { it.writeBytes(raw) }
+        MachO.injectLoadDylib(file).getOrThrow()
+
+        val after = MachO.audit(file).getOrThrow()
+        assertEquals(listOf("@executable_path/Frameworks", "@loader_path/Frameworks"), after.rpaths)
+        assertEquals(dylibs + MachO.SIMBOX_INSTALL_NAME, after.dylibs)
+        assertEquals(6, after.ncmds)
+        assertFalse(xcode in String(Files.readAllBytes(file), Charsets.ISO_8859_1))
+    }
+
+    @Test
+    fun `injecting removes the runpath of a watch extension that leaves its watch app`() {
+        val watch = "@executable_path/../../../../Frameworks"
+        val location = Path.of("App.app/Watch/W.app/PlugIns/X.appex/X")
+        val raw = syntheticMachO(rpaths = listOf("@executable_path/Frameworks", EXTENSION_RPATH, watch))
+        assertTrue(MachO.auditBytes(raw, "Watch", location).isFailure)
+
+        val injected = MachO.injectLoadDylibBytes(raw, label = "Watch", location = location).getOrThrow()
+        val after = MachO.auditBytes(injected, "Watch", location).getOrThrow()
+        assertEquals(listOf("@executable_path/Frameworks", EXTENSION_RPATH), after.rpaths)
+    }
+
+    @Test
+    fun `injecting removes many runpaths in one pass and keeps the others in order`() {
+        val removed = List(120_000) { "/b/PackageFrameworks" }
+        val rpaths = listOf("@executable_path/A") + removed + "@executable_path/B" + removed + "@executable_path/C"
+        val raw = syntheticMachO(rpaths = rpaths, sectionFileOffset = 10_000_000, totalSize = 10_004_096)
+
+        // One move of the rest for each removed command takes much longer than this limit, and nothing can interrupt it.
+        val injected = assertTimeoutPreemptively<ByteArray>(Duration.ofSeconds(10)) { MachO.injectLoadDylibBytes(raw).getOrThrow() }
+        val after = MachO.auditBytes(injected).getOrThrow()
+        assertEquals(listOf("@executable_path/A", "@executable_path/B", "@executable_path/C"), after.rpaths)
+        assertEquals(listOf("/usr/lib/libSystem.B.dylib", MachO.SIMBOX_INSTALL_NAME), after.dylibs)
+    }
+
+    @Test
+    fun `injecting removes no other absolute runpath`() {
+        val refused = listOf("/tmp/PackageFrameworks/x", "/tmp/NotPackageFrameworks", "@executable_path/../PackageFrameworks")
+        for (bad in refused) {
+            val result = MachO.injectLoadDylibBytes(syntheticMachO(rpaths = listOf(bad)))
+            assertTrue("LC_RPATH" in result.exceptionOrNull()?.message.orEmpty(), "$bad: $result")
+        }
+    }
+
+    @Test
+    fun `a file whose commands do not parse is refused, with a PackageFrameworks runpath too`() {
+        val raw = syntheticMachO(rpaths = listOf("/x/PackageFrameworks", "@executable_path/Frameworks"))
+        val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        val commandsSize = buf.getInt(20)
+        for (size in listOf(commandsSize - 8, commandsSize + 8, Int.MAX_VALUE, -1)) {
+            buf.putInt(20, size)
+            assertTrue(MachO.injectLoadDylibBytes(raw).isFailure, "sizeofcmds $size")
+        }
+        buf.putInt(20, commandsSize)
+        for (count in listOf(1, 100, -1)) {
+            buf.putInt(16, count)
+            assertTrue(MachO.injectLoadDylibBytes(raw).isFailure, "ncmds $count")
         }
     }
 
@@ -248,6 +297,59 @@ class MachOTest {
         val failed = MachO.auditBundleSymlinks(bundle)
         assertTrue(failed.isFailure)
         assertTrue("escapes" in failed.exceptionOrNull()?.message.orEmpty())
+    }
+
+    private fun linkRefusal(bundle: Path): String {
+        val failure = MachO.auditBundleSymlinks(bundle).exceptionOrNull()
+        return failure?.message.orEmpty()
+    }
+
+    @Test
+    fun `auditBundleSymlinks resolves a link as the system does`() {
+        val app = root.resolve("App.app").createDirectories()
+        root.resolve("outside").createDirectories()
+        // As text, `d/hop/../outside` is `d/outside`. The system follows `hop` to the app first, then goes up out of it.
+        app.resolve("d").createDirectories()
+        Files.createSymbolicLink(app.resolve("d/hop"), Path.of(".."))
+        Files.createSymbolicLink(app.resolve("Frameworks"), Path.of("d/hop/../outside"))
+        assertTrue(
+            "escapes" in
+                MachO
+                    .auditBundleSymlinks(app)
+                    .exceptionOrNull()
+                    ?.message
+                    .orEmpty(),
+        )
+        Files.delete(app.resolve("Frameworks"))
+        assertTrue(MachO.auditBundleSymlinks(app).isSuccess)
+
+        Files.createSymbolicLink(app.resolve("Frameworks"), Path.of("missing"))
+        assertTrue(
+            "cannot be resolved" in
+                MachO
+                    .auditBundleSymlinks(app)
+                    .exceptionOrNull()
+                    ?.message
+                    .orEmpty(),
+        )
+    }
+
+    @Test
+    fun `auditBundleSymlinks keeps the links of a nested app inside it`() {
+        val clip = root.resolve("App.app/AppClips/C.app").createDirectories()
+        clip.resolve("K").createDirectories()
+        Files.createSymbolicLink(clip.resolve("inside"), Path.of("K"))
+        assertTrue(MachO.auditBundleSymlinks(root.resolve("App.app")).isSuccess)
+
+        Files.createSymbolicLink(clip.resolve("Frameworks"), Path.of("../.."))
+        assertTrue(
+            "escapes" in
+                MachO
+                    .auditBundleSymlinks(root.resolve("App.app"))
+                    .exceptionOrNull()
+                    ?.message
+                    .orEmpty(),
+        )
     }
 
     private companion object {
