@@ -185,8 +185,9 @@ Keep the lines that `loop init` wrote. When your check command runs a script of 
    ```
 
 3. Compare this number with the number of tests that your tool runs. If Loop finds no test, `loop doctor` warns and names the key to check.
-4. Put the label `ready-for-agent` on a small issue, and run `loop run --once`.
-5. Run `loop trace <issue>`. It shows the result of the check, the refused hosts and the denied paths.
+4. Read the last lines of `loop doctor`. They show [each part of Loop, `on` or `off`](self-hosting.md#the-parts-that-are-on-and-off).
+5. Put the label `ready-for-agent` on a small issue, and run `loop run --once`.
+6. Run `loop trace <issue>`. It shows the result of the check, the refused hosts and the denied paths.
 
 ## Examples
 

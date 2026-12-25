@@ -134,6 +134,10 @@ _Avoid_: Epic, sprint
 A long lived branch, `release/<name>`, where the issues of one milestone land. So the default branch only takes finished milestones and backlog fixes. The issues of the milestone have this branch as their base branch. The release branch reaches the default branch in one pull request, after the exit review of the milestone. Agents never push to a release branch (decided 2026-12-01).
 _Avoid_: Feature branch, milestone branch
 
+**Part**:
+One thing that Loop does in a project: the issues, the sandbox, the checks, the test guards, the pull request, the merge risk, the CI wait, the auto merge or the branch rules. `loop doctor` and `loop init` end with one line for each part, `on`, `off` or `unknown`. A line is not a check of the doctor, and it does not change the exit code.
+_Avoid_: Feature, module
+
 **Auto merge condition**:
 One hard veto of conditional auto merge (m2-28, story 100). Loop reads the conditions right before the merge of a pull request that the `auto` policy approved. The conditions are `verified`, `merge_check`, `ci`, `no_lost_tests`, `protected_paths`, `diff_size`, `diff_base_pinned`, `judgment_calls`, `unconfined_simulator` and `no_change_request`. If any one condition fails, Loop falls back to the `human` policy, and the comment names the condition.
 

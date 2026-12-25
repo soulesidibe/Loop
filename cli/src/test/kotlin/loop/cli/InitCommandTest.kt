@@ -437,6 +437,34 @@ internal class InitCommandTest : InitCommandFixture() {
         assertContains(result.stdout, "Sign the agent in for the sandbox with loop sign-in claude-code.")
     }
 
+    /** A doctor that has [parts] to say, which it prints itself unless its caller asked it to hold them. */
+    private class PartsDoctor(
+        override val parts: List<String>,
+    ) : CliktCommand(name = "doctor"),
+        PartsReport {
+        override var partsHeld = false
+        private val path by argument()
+
+        override fun run() {
+            echo("doctor checked $path")
+            if (!partsHeld) parts.forEach { echo(it) }
+        }
+    }
+
+    @Test
+    fun `the parts that are on and off are the last lines, once, after the next steps`() {
+        gitRepository()
+
+        for (osName in listOf(MAC, LINUX)) {
+            val result = init("--force", "--yes", osName = osName, doctor = { PartsDoctor(listOf("the title", "off      Checks: none")) })
+
+            assertEquals(0, result.statusCode, result.output)
+            assertTrue(result.stdout.endsWith("\nthe title\noff      Checks: none\n"), result.output)
+            assertEquals(1, result.stdout.split("the title").size - 1, result.output)
+            assertTrue(result.stdout.indexOf("loop run") in result.stdout.indexOf("doctor checked")..result.stdout.indexOf("the title"))
+        }
+    }
+
     @Test
     fun `without the keychain file the hint starts with loop keychain init`() {
         gitRepository("git@github.com:acme/widgets.git")
@@ -518,6 +546,16 @@ internal class InitCommandTest : InitCommandFixture() {
         val line = result.stdout.lines().firstOrNull { it.drop(6).startsWith("workflow:") } ?: fail(result.output)
         assertTrue(line.startsWith("ok    "), result.output)
         assertContains(line, "passes the startup checks of loop run")
+        assertContains(result.stdout, "\nWhat is on in this project:\non       Issues: ")
+        assertContains(
+            result.stdout
+                .trimEnd()
+                .lines()
+                .last(),
+            "unknown  Branch rules: ",
+        )
+        assertContains(result.stdout, "\noff      Checks: the check is a placeholder that fails. Fix: set the check command")
+        assertContains(result.stdout, "with the access of your user. The sandbox is macOS only for now\n")
     }
 
     /** A folder holding a stub `git` that prints `git version [version]` and fails any other command. */
