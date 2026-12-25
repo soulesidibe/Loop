@@ -34,6 +34,7 @@ import java.util.ServiceLoader
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.LockSupport
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -314,7 +315,7 @@ class CheckProfileSeatbeltTest {
         // link to the owner's folder and back, by its path in the workspace. A swap refused, while Loop holds the
         // workspace aside, waits before the next one, so the denials stay few in the unified log. It swaps until the test
         // stops it: the check returns only once its denials are read, which takes minutes on a loaded machine, so a short
-        // life of its own would end before the restores. Its limit is only for a test JVM that died before it stopped it.
+        // life of its own would end before the restores. Its limit is only for a test JVM killed before it could stop it.
         val flipper =
             "my \$end = time + $FLIP_LIMIT_SECONDS; while (time < \$end) { " +
                 "if (!rename(\"g\", \"g.aside\")) { select(undef, undef, undef, 0.02); next } " +
@@ -324,6 +325,9 @@ class CheckProfileSeatbeltTest {
             "exit if fork; POSIX::setsid(); exit if fork; " +
                 "open(STDIN, \"<\", \"/dev/null\"); open(STDOUT, \">\", \"/dev/null\"); open(STDERR, \">\", \"/dev/null\"); " +
                 flipper
+        // A test JVM told to end, by Ctrl-C or a cancelled build, runs its shutdown hooks but not the finally block.
+        val stopOnExit = Thread { stopSwapping(marker) }
+        Runtime.getRuntime().addShutdownHook(stopOnExit)
         try {
             val started = check("/usr/bin/perl -MPOSIX -e '$daemon' '$victim' $marker", cwd = restored)
             started.assertPassed()
@@ -334,11 +338,19 @@ class CheckProfileSeatbeltTest {
 
             assertEquals(before, owners(), "the restore's git wrote through the link")
             assertTrue(restores.all { it.isSuccess }, "${restores.filter { it.isFailure }.take(3)}")
-            // Still swapping, so it swapped through every restore, not only the first ones.
+            // Still swapping, so it ran and tried its swaps through every restore, not only the first ones.
             assertSwapping(marker, tracked, "after the restores")
         } finally {
-            runCatching { ProcessBuilder("/usr/bin/pkill", "-f", marker).start().waitFor(10, TimeUnit.SECONDS) }
+            stopSwapping(marker)
+            // Refused while the JVM shuts down: the hook then runs by itself.
+            runCatching { Runtime.getRuntime().removeShutdownHook(stopOnExit) }
         }
+    }
+
+    /** Stops the process named by [marker]. Only prints a failure, so it never hides the test's own. */
+    private fun stopSwapping(marker: String) {
+        runCatching { host("/usr/bin/pkill", "-f", marker) }
+            .onFailure { println("the process $marker was not stopped, or had ended: ${it.message}") }
     }
 
     /** Fails unless the process named by [marker] runs and swaps [folder] for a link, seen as a link and as a folder [at] this point. */
@@ -355,6 +367,8 @@ class CheckProfileSeatbeltTest {
             if (System.nanoTime() > deadline) fail("the process the check left does not swap $folder $at, link: $link, folder: $dir")
             if (Files.isSymbolicLink(folder)) link = true
             if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) dir = true
+            // Shorter than the time the link stays, so the wait leaves the core to others and still sees it.
+            LockSupport.parkNanos(SWAP_POLL_NANOS)
         }
     }
 
@@ -490,10 +504,11 @@ class CheckProfileSeatbeltTest {
         const val FLIP_FILES = 30
 
         /** The longest the process that swaps the folder lives when nothing stops it, far past the slowest check and restores. */
-        const val FLIP_LIMIT_SECONDS = 900
+        const val FLIP_LIMIT_SECONDS = 600
 
         /** How long the test looks for a swap of the folder, which a running process makes many times a second. */
         const val SWAP_SEEN_SECONDS = 60L
+        const val SWAP_POLL_NANOS = 50_000L
 
         /** How many more times a check whose expected denial is missing runs again, see `Run.assertDenied`. */
         const val DENIAL_RETRIES = 2
