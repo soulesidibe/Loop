@@ -699,7 +699,7 @@ public class ConfinedIosTestRunner(
             .lines()
             .filterNot { line ->
                 val text = line.trim()
-                text == RESULT_BUNDLE_HEADING || (text.startsWith("/") && text.endsWith(bundle))
+                text in RESULT_BUNDLE_HEADINGS || (text.startsWith("/") && text.endsWith(bundle))
             }.joinToString("\n")
     }
 
@@ -766,7 +766,7 @@ public class ConfinedIosTestRunner(
         private const val EPHEMERAL_PREFIX = "loop-ios-test-"
         private const val SIMBOX_FILE = "s.dylib"
         private const val RESULT_BUNDLE = "result.xcresult"
-        private const val RESULT_BUNDLE_HEADING = "Test session results, code coverage, and logs:"
+        private val RESULT_BUNDLE_HEADINGS = setOf("Writing result bundle at path:", "Test session results, code coverage, and logs:")
         private val WATCH_INTERVAL = 200.milliseconds
         private val JSON = Json { ignoreUnknownKeys = true }
 

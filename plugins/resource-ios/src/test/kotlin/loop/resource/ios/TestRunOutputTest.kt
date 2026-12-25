@@ -6,6 +6,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
@@ -132,13 +133,15 @@ class TestRunOutputTest {
 
     @Test
     fun `the output of a run does not name its deleted result bundle`() {
+        val start = """printf 'Writing result bundle at path:\n\t%s\n\n' "${'$'}result""""
         val banner = """printf 'Testing failed:\n\tNo bundle ID.\nTest session results, code coverage, and logs:\n\t%s\n' "${'$'}result""""
-        val outcome = runBlocking { run("$banner\nexit 65") }
+        val outcome = runBlocking { run("$start\n$banner\nexit 65") }
         assertEquals("Testing failed:\n\tNo bundle ID.", outcome.output)
     }
 
     @Test
     fun `a run names the staging folder it could not delete`() {
+        assumeTrue(System.getProperty("user.name") != "root", "root deletes from a read only folder")
         val outcome = runBlocking { run("""chmod 500 "${'$'}result/Data"; exit 0""") }
         val stage = stages.listDirectoryEntries().single()
         stage.resolve("result.xcresult/Data").setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
