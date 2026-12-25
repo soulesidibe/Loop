@@ -1,11 +1,13 @@
 // Layer 2 launchd_sim confinement constructor loaded via SIMCTL_CHILD_DYLD_INSERT_LIBRARIES.
-// Applies sim_device.sb to launchd_sim and its simulator helper daemons (including WebKit.Networking),
-// then clears DYLD_INSERT_LIBRARIES. A child launchd_sim still starts with it inherits the profile, and the kernel refuses
-// the second one, so the canary below, not the result of the apply, tells whether the process is confined. Ends the process when the profile is not in
-// force, so a simulator never boots unconfined.
+// Applies sim_device.sb to launchd_sim, whose profile every process of the simulator inherits (WebKit.Networking included),
+// then keeps DYLD_INSERT_LIBRARIES from those processes. The canary below, not the result of the apply, tells whether the
+// process is confined. Ends the process when the profile is not in force, so a simulator never boots unconfined.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 __asm__(
@@ -59,8 +61,33 @@ static inline long raw_mac_syscall(const char *policy, int call, void *arg) {
 #error "Unsupported architecture for simbox_launchd.c"
 #endif
 
+// CoreSimulator also lists DYLD_INSERT_LIBRARIES in the boot file launchd_sim reads next, the first argument, and launchd_sim
+// then gives it to each process in place of the process's own: xcodebuild could not load the tests hosted in an app. Renames
+// the key there. The children need no library of Loop's: they inherit the profile.
+static void drop_from_boot_file(int argc, char **argv) {
+  static const char key[] = "DYLD_INSERT_LIBRARIES";
+  static const char unused[] = "LOOP_INSERT_LIBRARIES";
+  const size_t length = sizeof(key) - 1;
+  if (argc < 2) return;
+  const char *name = strrchr(argv[1], '/');
+  if (name == NULL || strcmp(name, "/launchd_bootstrap.plist") != 0) return;
+  int fd = open(argv[1], O_RDWR | O_NOFOLLOW);
+  if (fd < 0) return;
+  struct stat st;
+  if (fstat(fd, &st) == 0 && st.st_size > (off_t)length) {
+    char *text = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (text != MAP_FAILED) {
+      for (size_t i = 0; i + length <= (size_t)st.st_size; i++) {
+        if (memcmp(text + i, key, length) == 0) memcpy(text + i, unused, length);
+      }
+      munmap(text, (size_t)st.st_size);
+    }
+  }
+  close(fd);
+}
+
 __attribute__((constructor(101)))
-static void loop_init_launchd_simbox(void) {
+static void loop_init_launchd_simbox(int argc, char **argv) {
   struct sb_apply_arg a = {
     loop_sb_bytes,
     (unsigned long long)(loop_sb_end - loop_sb_bytes),
@@ -70,5 +97,6 @@ static void loop_init_launchd_simbox(void) {
   (void)raw_mac_syscall("Sandbox", 0, &a);
   // The canary the profile denies, as in simbox_raw.c.
   if (open("/private/etc/shells", O_RDONLY) >= 0 || errno != EPERM) _exit(78);
+  drop_from_boot_file(argc, argv);
   unsetenv("DYLD_INSERT_LIBRARIES");
 }

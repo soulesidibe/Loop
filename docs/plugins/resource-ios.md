@@ -173,7 +173,11 @@ The agent runs the same check during its turn with the `run_ui_tests` tool, or w
 - **A run with no test does not pass.** When the scheme or `only_testing` matches no test, the check could not run.
 - **Ignore `.build/`.** The build writes `.build/DerivedData` in the workspace. Add `.build/` to `.gitignore`, so that it stays out of the diff.
 - **What the profile still permits.** A process of the simulator reads files outside your home folder, and writes the temporary and cache folders of your user. It reads no entry of Loop in these folders.
-- **App extensions are refused.** Xcode gives an extension the search path `@executable_path/../../Frameworks`. The audit refuses each path with `..`, so the check cannot run. Use `sandbox_mode: unconfined` for such an app.
+- **App extensions.** Xcode gives an extension the search path `@executable_path/../../Frameworks`. The audit accepts a path with `..` only for the executable of an extension, and only if the path stays inside its `.app`. Loop audits each binary in that folder too.
+- **Symbolic links.** A link in a bundle must lead to a file in the same bundle. Loop refuses the build products if a link leads out of its `.app` or to a missing file.
+- **Swift packages.** Xcode adds the search path of its `PackageFrameworks` folder, which the agent can write. Loop removes this path from its copy of each binary. A package framework that is not inside the app or the test bundle is not found.
+- **Tests hosted in the app.** Xcode writes two libraries in `DYLD_INSERT_LIBRARIES` to run them. Loop keeps these two paths and removes every other path.
+- **No entitlements.** The build has no code signing. An app that stops at launch without an entitlement, such as an App Group, cannot run its tests.
 
 ## Limits
 
