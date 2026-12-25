@@ -201,14 +201,21 @@ class SessionBriefTest {
         }
 
     @Test
-    fun `a check that exited 0 with a reason could not run`() =
+    fun `a check that exited 0 with a reason, or could not be executed, could not run`() =
         runTest {
             val check = mapOf("check" to "0", "command" to "ios_ui_test", "exit_code" to "0", "reason" to "no test ran")
-            val events = listOf(event("check_finished", check), event("verdict", mapOf("verdict" to "unverified", "checks" to "1")))
+            val gone = mapOf("check" to "1", "command" to "./gone.sh", "exit_code" to "126")
+            val verdict = event("verdict", mapOf("verdict" to "unverified", "checks" to "2"))
+            val events = listOf(event("check_finished", check), event("check_finished", gone), verdict)
 
             val text = brief(events = mapOf(attempt to events)).build(project, issue, workspace, gitWorkspace(), findings = null)
 
-            assertInOrder(text, "Last verdict: unverified, attempt 1", "- check 0, ios_ui_test: could not run: no test ran")
+            assertInOrder(
+                text,
+                "Last verdict: unverified, attempt 1",
+                "- check 0, ios_ui_test: could not run: no test ran",
+                "- check 1, ./gone.sh: could not run: command cannot be executed, exit code 126",
+            )
         }
 
     @Test

@@ -24,6 +24,7 @@ import loop.core.kinds.IssueKind
 import loop.core.log.KeyValueLog
 import loop.core.log.LogContext
 import loop.core.verify.AcceptanceCriterion
+import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
 import loop.core.verify.EvidenceWriter
 import loop.core.verify.Fingerprinter
@@ -74,10 +75,11 @@ data class ReplayedCheck(
         val name = (if (holdout) "hidden check $index" else "check $index") + if (rerun) " rerun" else ""
         if (holdout) return "$name ${if (result == CheckEvent.COULD_NOT_RUN) "could not run" else result ?: "failed"}"
         val took = durationMs?.let { " in $it ms" }.orEmpty()
+        val notRun = reason ?: CheckResult.notRun(exitCode)
         val outcome =
             when {
                 passed -> "passed$took"
-                reason != null -> "could not run: $reason"
+                notRun != null -> "could not run: $notRun"
                 timedOut -> "timed out$took"
                 exitCode == null -> "ended without an exit code$took"
                 else -> "failed with exit code $exitCode$took"

@@ -27,7 +27,14 @@ class NoTestRunTest {
                 it.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
             }
             val workspace = root.resolve("workspace").createDirectories()
-            val spec = IosTestSpec(project = "App.xcodeproj", scheme = "App", sandboxed = false, deviceType = "iPhone 17")
+            val spec =
+                IosTestSpec(
+                    project = "App.xcodeproj",
+                    scheme = "App",
+                    sandboxed = false,
+                    deviceType = "iPhone 17",
+                    timeoutMs = 60_000L,
+                )
             val runner = ConfinedIosTestRunner(hostHome = root, hostEnv = xcrun.environment(), stageRoot = root.resolve("stage"))
 
             val outcome =
@@ -40,6 +47,7 @@ class NoTestRunTest {
                     IosBuildOutcome(0, "")
                 }
 
+            assertEquals(0, outcome.exitCode, outcome.toString())
             assertEquals("no test ran: the scheme or only_testing matches none", outcome.startError, outcome.toString())
             assertEquals(emptyList(), xcrun.simulators())
         }

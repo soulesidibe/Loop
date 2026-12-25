@@ -170,7 +170,7 @@ Loop does these steps:
 
 The agent runs the same check during its turn with the `run_ui_tests` tool, or with `loop tool run-ui-tests --only-testing <id>`.
 
-- **A run with no test does not pass.** When the scheme or `only_testing` matches no test, the check could not run.
+- **A run with no test does not pass.** When the scheme or `only_testing` matches no test, the check could not run. The same applies when `xcodebuild` reports no test.
 - **Ignore `.build/`.** The build writes `.build/DerivedData` in the workspace. Add `.build/` to `.gitignore`, so that it stays out of the diff.
 - **A simulator that stops ends the check.** `xcodebuild` can start a stopped simulator again, but without the simulator profile. Loop stops the tests and deletes the simulator. The check could not run, even if the tests passed.
 - **What the profile still permits.** A process of the simulator reads files outside your home folder, and writes the temporary and cache folders of your user. It reads no entry of Loop in these folders.

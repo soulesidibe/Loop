@@ -95,6 +95,7 @@ class HumanLogTest {
         log.recorded(
             event("check_finished", mapOf("check" to "5", "command" to "ios_ui_test", "exit_code" to "0", "reason" to "no test ran")),
         )
+        log.recorded(event("check_finished", mapOf("check" to "6", "command" to "./gone.sh", "exit_code" to "127", "duration_ms" to "5")))
         log.recorded(event("issue_moved", mapOf("from" to "todo", "to" to "review", "by" to "host", "verified" to "true")))
 
         assertEquals(
@@ -107,6 +108,7 @@ class HumanLogTest {
                 "17:02:11  m1-13  check ./x.sh could not run: requires perl on PATH: no perl",
                 "17:02:11  m1-13  check ./y.sh was stopped",
                 "17:02:11  m1-13  check ios_ui_test could not run: no test ran",
+                "17:02:11  m1-13  check ./gone.sh could not run: command not found, exit code 127",
                 "17:02:11  m1-13  moved to review after its checks passed",
             ),
             lines,

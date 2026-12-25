@@ -2,6 +2,7 @@ package loop.core.events
 
 import loop.api.RecordedEvent
 import loop.core.events.HumanText.commands
+import loop.core.verify.CheckResult
 
 /** The fields of a check run of a submitted result (m2-03). */
 abstract class CheckEvent(
@@ -65,14 +66,15 @@ object CheckFinished : CheckEvent("check_finished") {
         val check = (if (data[HOLDOUT] == "true") "hidden check " else "check ") + data[COMMAND]
         val name = if (data[RERUN] == "true") "rerun of $check" else check
         val took = data[DURATION_MS]?.toLongOrNull()
+        // Before the exit code: an `ios_ui_test` that ran no test exits 0 with a reason.
+        val notRun = data[REASON] ?: CheckResult.notRun(data[EXIT_CODE]?.toIntOrNull())
         return when {
             data[CANCELED] == "true" -> "$name was stopped"
             // A holdout records only its outcome, never an exit code or duration.
             data[RESULT] == COULD_NOT_RUN -> "$name could not run"
             data[RESULT] != null -> "$name ${data[RESULT]}"
             data[TIMED_OUT] == "true" -> "$name timed out" + took?.let { " after ${HumanText.duration(it)}" }.orEmpty()
-            // Before the exit code: an `ios_ui_test` that ran no test exits 0 with a reason.
-            data[REASON] != null -> "$name could not run: ${data[REASON]}"
+            notRun != null -> "$name could not run: $notRun"
             data[EXIT_CODE] == "0" -> "$name passed" + took?.let { " in ${HumanText.duration(it)}" }.orEmpty()
             data[EXIT_CODE] != null ->
                 "$name failed with exit code ${data[EXIT_CODE]}" + took?.let { " in ${HumanText.duration(it)}" }.orEmpty()

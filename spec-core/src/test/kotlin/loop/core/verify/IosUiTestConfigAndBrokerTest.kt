@@ -234,6 +234,20 @@ class IosUiTestConfigAndBrokerTest {
     )
 
     @Test
+    fun `run_ui_tests answers an error with no exit code when no test ran`() =
+        runTest {
+            val runner = CheckRunner { _, _, _ -> CheckResult(0, timedOut = false, durationMs = 1, startError = "no test ran") }
+            val grant = grant("a1", Path.of("."), runner)
+            val uiTests = BrokerUiTests(scope = backgroundScope)
+            val broker = ToolBroker({ if (it == "tok") grant else null }, noopSink, Redactor.NONE, FixedClock(), uiTests = uiTests)
+
+            val reply = broker.handle(BrokerRequest(token = "tok", tool = BrokerTools.RUN_UI_TESTS, requestId = "req-1"))
+
+            assertEquals("""{"status":"error","duration_ms":1,"summary":"no test ran"}""", reply.answer)
+            assertTrue(reply.answerError == true)
+        }
+
+    @Test
     fun `an uncollected result never answers a call with other filters`() =
         runTest {
             val runner =
