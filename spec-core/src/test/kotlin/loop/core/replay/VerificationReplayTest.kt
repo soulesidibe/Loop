@@ -275,4 +275,11 @@ class VerificationReplayTest {
                 event.data,
             )
         }
+
+    @Test
+    fun `a check whose command was not found could not run`() {
+        val check = ReplayedCheck(0, "./gone.sh", holdout = false, rerun = false, 127, 5, timedOut = false, result = null, reason = null)
+
+        assertEquals("check 0 could not run: command not found, exit code 127: ./gone.sh", check.line())
+    }
 }

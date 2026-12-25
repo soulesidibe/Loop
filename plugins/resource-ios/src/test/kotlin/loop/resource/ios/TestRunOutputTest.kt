@@ -98,6 +98,9 @@ class TestRunOutputTest {
         }
     }
 
+    /** The end of an `xcodebuild` whose test passed: with no test in its output, the run would not pass. */
+    private val passes = "echo 'Executed 1 test, with 0 failures (0 unexpected) in 0.100 (0.101) seconds'\nexit 0"
+
     /** `xcodebuild` wrote both outputs in one staging folder, and nothing of it is left. */
     private fun assertOutputGone() {
         val (derived, result) = written.readLines().map(Path::of)
@@ -108,8 +111,9 @@ class TestRunOutputTest {
 
     @Test
     fun `a run that passes leaves no output`() {
-        val outcome = runBlocking { run("exit 0") }
+        val outcome = runBlocking { run(passes) }
         assertEquals(0, outcome.exitCode, outcome.toString())
+        assertEquals(null, outcome.startError)
         assertOutputGone()
     }
 
@@ -142,10 +146,11 @@ class TestRunOutputTest {
     @Test
     fun `a run names the staging folder it could not delete`() {
         assumeTrue(System.getProperty("user.name") != "root", "root deletes from a read only folder")
-        val outcome = runBlocking { run("""chmod 500 "${'$'}result/Data"; exit 0""") }
+        val outcome = runBlocking { run("chmod 500 \"${'$'}result/Data\"\n$passes") }
         val stage = stages.listDirectoryEntries().single()
         stage.resolve("result.xcresult/Data").setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
         assertEquals(0, outcome.exitCode, outcome.toString())
+        assertEquals(null, outcome.startError)
         assertTrue(outcome.output.endsWith("Loop could not delete its folder $stage"), outcome.output)
     }
 

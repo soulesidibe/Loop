@@ -189,7 +189,8 @@ class BrokerUiTests(
         val fields =
             buildMap {
                 put("status", JsonPrimitive(status))
-                result.exitCode?.let { put("exit_code", JsonPrimitive(it)) }
+                // An exit code 0 beside an error would read as a pass.
+                result.exitCode?.takeIf { result.couldNotRun == null }?.let { put("exit_code", JsonPrimitive(it)) }
                 put("duration_ms", JsonPrimitive(result.durationMs))
                 put("summary", JsonPrimitive(summary))
             }

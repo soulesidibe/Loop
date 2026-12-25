@@ -192,7 +192,16 @@ class ConfinedIosTestRunnerTest {
         assertFalse(IosTestOutput.ranNoTest("$none\nTest run with 3 tests in 1 suite passed after 0.1 seconds."))
         assertFalse(IosTestOutput.ranNoTest("$none\nTest case 'Cart/total()' passed on 'iPhone 17' (0.001 seconds)"))
         assertFalse(IosTestOutput.ranNoTest("Executed 10 tests, with 0 failures (0 unexpected) in 1.0 (1.1) seconds"))
-        assertFalse(IosTestOutput.ranNoTest("** TEST EXECUTE SUCCEEDED **"))
+    }
+
+    @Test
+    fun `a run that reports no test at all ran no test`() {
+        assertTrue(IosTestOutput.ranNoTest("** TEST EXECUTE SUCCEEDED **"))
+        assertTrue(IosTestOutput.ranNoTest(""))
+        assertFalse(IosTestOutput.ranNoTest("Test case 'Cart/total()' passed on 'iPhone 17' (0.001 seconds)"))
+        assertEquals("no test ran: xcodebuild reported no test", IosTestOutput.noTestReason("** TEST EXECUTE SUCCEEDED **"))
+        assertEquals(null, IosTestOutput.noTestReason("Executed 1 test, with 0 failures (0 unexpected) in 1.0 (1.1) seconds"))
+        assertFalse("passed" in IosTestOutput.summarize("", exitCode = 0))
     }
 
     @Test

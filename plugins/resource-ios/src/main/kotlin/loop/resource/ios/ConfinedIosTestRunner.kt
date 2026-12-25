@@ -285,8 +285,7 @@ public class ConfinedIosTestRunner(
                 timedOut = testResult.timedOut,
                 startError =
                     testResult.startError
-                        ?: "no test ran: the scheme or only_testing matches none"
-                            .takeIf { testResult.exitCode == 0 && IosTestOutput.ranNoTest(testResult.output) },
+                        ?: if (testResult.exitCode == 0) IosTestOutput.noTestReason(testResult.output) else null,
             )
         } catch (e: CancellationException) {
             throw e
@@ -884,11 +883,22 @@ public object IosTestOutput {
     private val COUNT = Regex("""(?:Executed|Test run with) (\d+) tests?\b""")
     private val PASSED_CASE = Regex("""Test [Cc]ase '.+' passed""")
 
-    /** True when [raw] counts its tests and every count is 0: `xcodebuild` exits 0 when its filters match nothing. */
+    /**
+     * True when [raw] names no test that ran, neither in a count above 0 nor in a passed case: `xcodebuild` exits 0 when
+     * its filters match nothing. Output with no count proves no test either.
+     */
     public fun ranNoTest(raw: String): Boolean {
-        val counts = COUNT.findAll(raw).map { it.groupValues[1].trimStart('0') }.toList()
-        return counts.isNotEmpty() && counts.all { it.isEmpty() } && !PASSED_CASE.containsMatchIn(raw)
+        val counts = COUNT.findAll(raw).map { it.groupValues[1].trimStart('0') }
+        return counts.all { it.isEmpty() } && !PASSED_CASE.containsMatchIn(raw)
     }
+
+    /** Why the run of [raw] proves nothing, null when a test ran. Only a count of 0 says that the filters match nothing. */
+    internal fun noTestReason(raw: String): String? =
+        when {
+            !ranNoTest(raw) -> null
+            COUNT.containsMatchIn(raw) -> "no test ran: the scheme or only_testing matches none"
+            else -> "no test ran: xcodebuild reported no test"
+        }
 
     public fun summarize(
         raw: String,
@@ -896,7 +906,7 @@ public object IosTestOutput {
         maxLines: Int = 25,
     ): String {
         val lines = raw.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
-        if (lines.isEmpty()) return if (exitCode == 0) "Tests passed." else "Tests failed (exit $exitCode)."
+        if (lines.isEmpty()) return if (exitCode == 0) "xcodebuild printed nothing." else "Tests failed (exit $exitCode)."
         val interesting = lines.filter { IMPORTANT.containsMatchIn(it) }
         // A run that failed before any test ran prints only its closing banner among these: its reason is in the tail.
         val explains = if (exitCode == 0) interesting.isNotEmpty() else interesting.any { !it.startsWith("** ") }
