@@ -4956,7 +4956,7 @@ A `command` check with `resource: ios-simulator` can leave the sandbox through C
 - **The run ends with its simulator.** Only the boot by Loop loads the simulator profile. If the simulator stops, `xcodebuild` can boot it again without the profile. So Loop finds the `launchd_sim` of its own boot, and starts no test unless there is exactly one. Loop then checks five times per second that this process is alive. When the process ends, Loop stops `xcodebuild` and deletes the simulator at the same time. Loop tries the delete again for about 10 seconds.
 - **A run whose simulator stopped never passes.** Its result has no exit code, even when the tests passed. `sandbox_mode: unconfined` has no profile to lose, so Loop does not watch that simulator.
 
-The tests are in `plugins/resource-ios/src/test/kotlin/loop/resource/ios/` (`MachOTest.kt`, `XctestrunSanitizerTest.kt`, `ConfinedIosTestRunnerTest.kt`, `SimulatorWatchTest.kt` and `SimboxBuilderMacTest.kt`) and in `spec-core/src/test/kotlin/loop/core/verify/IosUiTestConfigAndBrokerTest.kt`. No automated test boots a simulator with the profiles.
+The tests are in `plugins/resource-ios/src/test/kotlin/loop/resource/ios/` (`MachOTest.kt`, `XctestrunSanitizerTest.kt`, `ConfinedIosTestRunnerTest.kt`, `SimulatorWatchTest.kt`, `NoTestRunTest.kt` and `SimboxBuilderMacTest.kt`) and in `spec-core/src/test/kotlin/loop/core/verify/IosUiTestConfigAndBrokerTest.kt`. No automated test boots a simulator with the profiles.
 
 ## Spec changes log
 
