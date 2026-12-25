@@ -556,6 +556,7 @@ internal class InitCommandTest : InitCommandFixture() {
         )
         assertContains(result.stdout, "\noff      Checks: the check is a placeholder that fails. Fix: set the check command")
         assertContains(result.stdout, "with the access of your user. The sandbox is macOS only for now\n")
+        assertContains(result.stdout, "\noff      Issue criteria: Loop does not check the acceptance criteria of an issue. Fix: add ")
     }
 
     /** A folder holding a stub `git` that prints `git version [version]` and fails any other command. */

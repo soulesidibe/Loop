@@ -254,8 +254,7 @@ internal class WorkflowParts(
         val untrusted = untrustedTrackersOf(kind, workflow.trackers)
         return when {
             untrusted.isNotEmpty() -> {
-                val names = untrusted.listed { "tracker ${it.id}" }
-                val trust = "use only OWNER, MEMBER or COLLABORATOR in the trusted_associations of $names"
+                val trust = "use only OWNER, MEMBER or COLLABORATOR in ${untrusted.listed { associationsKey(it.id) }}"
                 // The adapters of a running loop run keep the associations they started with.
                 val fix = listOfNotNull(trust, add.takeIf { !declared }, "then restart loop run").joinToString(", ")
                 off(
@@ -269,6 +268,13 @@ internal class WorkflowParts(
             declared -> on(CRITERIA, "Loop runs the command of each criterion that has one, and lists the others for you")
             else -> off(CRITERIA, "Loop does not check the acceptance criteria of an issue", add)
         }
+    }
+
+    /** The key of the tracker [id] as the file has it, since a tracker with no id in the file is `default`. */
+    private fun associationsKey(id: String): String {
+        val index = workflow.trackers.ids.indexOf(id)
+        val section = if (index == 0) "tracker" else "trackers[${index - 1}]"
+        return "$section.provider.trusted_associations"
     }
 
     private fun guardsLine(): PartLine {

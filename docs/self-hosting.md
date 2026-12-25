@@ -184,8 +184,8 @@ Some states need an explanation:
 
 - `Auto merge: on` does not mean that Loop merges each result. Loop merges only a low risk change that passes each [auto merge condition](../CONTEXT.md). The other results wait for `loop approve <issue>`.
 - `Issue criteria: on` does not mean that each criterion has proof. Loop runs only the [criteria with a command](agents/issue-tracker.md#runnable-criteria). It lists the others for you and never counts them as passed.
-- `Issue criteria: off` means that a result can be `verified` when the command of a criterion fails. Loop does not run that command.
-- With a GitHub tracker that trusts more than `OWNER`, `MEMBER` and `COLLABORATOR`, `loop run` refuses the `acceptance_commands` check. So the line tells you to change `trusted_associations` first, then to restart `loop run`. If you need the other associations, keep the check off.
+- Without the `acceptance_commands` check, a result can be `verified` when the command of a criterion fails. Loop does not run that command.
+- With a GitHub tracker that trusts more than `OWNER`, `MEMBER` and `COLLABORATOR`, `loop run` refuses the `acceptance_commands` check. So the line tells you to change `trusted_associations` first, then to restart `loop run`. The line reads the file, so it can be `on` before the restart. If you need the other associations, keep the check off.
 - An auto merge does not need the sandbox, the check of the criteria, a test that Loop can read, or the CI wait. So `Auto merge` can be `on` when one of these lines is `off`.
 - `CI wait` reads the workflow files in your folder, also a file that you did not push yet. When the base branch is not checked out, Loop cannot always tell, and the line can be `unknown`.
 - `Branch rules` sends one read request to GitHub with the pull request token, as `loop status` does. When GitHub does not answer, or when there is no token, the line is `unknown`.

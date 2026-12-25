@@ -242,7 +242,7 @@ class WorkflowPartsTest {
     fun `a tracker with untrusted issue text turns the criteria off, and the fix comes before the check`() {
         val head =
             "off      Issue criteria: tracker gh trusts CONTRIBUTOR, so Loop runs no command from its issues. " +
-                "Fix: use only OWNER, MEMBER or COLLABORATOR in the trusted_associations of tracker gh, "
+                "Fix: use only OWNER, MEMBER or COLLABORATOR in trackers[0].provider.trusted_associations, "
         val contributors = gitHub("gh" to "OWNER, CONTRIBUTOR")
 
         assertEquals("${head}then restart loop run.", criteriaLine(contributors, criteria))
@@ -261,20 +261,34 @@ class WorkflowPartsTest {
     fun `each tracker with untrusted issue text is named, since one of them stops the check`() {
         assertEquals(
             "off      Issue criteria: tracker gh trusts CONTRIBUTOR and tracker gh2 trusts NONE, so Loop runs no command from " +
-                "their issues. Fix: use only OWNER, MEMBER or COLLABORATOR in the trusted_associations of tracker gh and " +
-                "tracker gh2, then restart loop run.",
+                "their issues. Fix: use only OWNER, MEMBER or COLLABORATOR in trackers[0].provider.trusted_associations and " +
+                "trackers[2].provider.trusted_associations, then restart loop run.",
             criteriaLine(gitHub("gh" to "OWNER, CONTRIBUTOR", "ok" to "OWNER", "gh2" to "NONE"), criteria),
         )
     }
 
     @Test
-    fun `a tracker of another kind that does not declare its trust has no fix`() {
-        val lines = parts(edit = { it.copy(trackerIssueTextTrust = IssueTextTrust.UNDECLARED) })
+    fun `the fix names the key of the primary tracker, whose id is not in the file`() {
+        val untrusted = IssueTextTrust.Untrusted("trusts CONTRIBUTOR")
+
+        assertContains(
+            parts(edit = { it.copy(trackerKind = "github", trackerIssueTextTrust = untrusted) }).getValue("Issue criteria"),
+            "Fix: use only OWNER, MEMBER or COLLABORATOR in tracker.provider.trusted_associations, then restart loop run.",
+        )
+    }
+
+    @Test
+    fun `a tracker of another kind that does not declare its trust has no fix, also next to a GitHub one`() {
+        val undeclared = { file: WorkflowFile -> file.copy(trackerIssueTextTrust = IssueTextTrust.UNDECLARED) }
+        val lines = parts(edit = undeclared)
+        val both =
+            parts(delivery = "policy: human", pullRequest = null, trackers = gitHub("gh" to "CONTRIBUTOR"), edit = undeclared)
 
         assertEquals(
             "off      Issue criteria: tracker default does not declare its issue text trusted, so Loop runs no command from its issues",
             lines["Issue criteria"],
         )
+        assertTrue(both.getValue("Issue criteria").endsWith("and tracker gh trusts CONTRIBUTOR, so Loop runs no command from their issues"))
     }
 
     @Test
