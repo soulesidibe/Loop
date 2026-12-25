@@ -194,6 +194,8 @@ class ConfinedIosTestRunnerTest {
         assertTrue(IosTestOutput.ranNoTest("** TEST EXECUTE SUCCEEDED **"))
         assertTrue(IosTestOutput.ranNoTest(""))
         assertFalse(IosTestOutput.ranNoTest("Test case 'Cart/total()' passed on 'iPhone 17' (0.001 seconds)"))
+        assertEquals("no test ran: xcodebuild reported no test", IosTestOutput.noTestReason("** TEST EXECUTE SUCCEEDED **"))
+        assertEquals(null, IosTestOutput.noTestReason("Executed 1 test, with 0 failures (0 unexpected) in 1.0 (1.1) seconds"))
         assertFalse("passed" in IosTestOutput.summarize("", exitCode = 0))
     }
 

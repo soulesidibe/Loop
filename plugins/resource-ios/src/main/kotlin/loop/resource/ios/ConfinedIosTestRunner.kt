@@ -271,8 +271,7 @@ public class ConfinedIosTestRunner(
                 timedOut = testResult.timedOut,
                 startError =
                     testResult.startError
-                        ?: "no test ran: the scheme or only_testing matches none"
-                            .takeIf { testResult.exitCode == 0 && IosTestOutput.ranNoTest(testResult.output) },
+                        ?: if (testResult.exitCode == 0) IosTestOutput.noTestReason(testResult.output) else null,
             )
         } catch (e: CancellationException) {
             throw e
@@ -852,6 +851,14 @@ public object IosTestOutput {
         val counts = COUNT.findAll(raw).map { it.groupValues[1].trimStart('0') }
         return counts.all { it.isEmpty() } && !PASSED_CASE.containsMatchIn(raw)
     }
+
+    /** Why the run of [raw] proves nothing, null when a test ran. Only a count of 0 says that the filters match nothing. */
+    internal fun noTestReason(raw: String): String? =
+        when {
+            !ranNoTest(raw) -> null
+            COUNT.containsMatchIn(raw) -> "no test ran: the scheme or only_testing matches none"
+            else -> "no test ran: xcodebuild reported no test"
+        }
 
     public fun summarize(
         raw: String,
