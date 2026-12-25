@@ -121,9 +121,29 @@ class TestRunOutputTest {
 
     @Test
     fun `a run past its timeout leaves no output`() {
-        val outcome = runBlocking { run("exec sleep 90", timeoutMs = 10_000L) }
-        assertTrue(outcome.timedOut, outcome.toString())
+        // The timeout covers the staging too: on a loaded machine it may end before `xcodebuild` wrote anything.
+        for (timeoutMs in listOf(5_000L, 20_000L, 60_000L)) {
+            val outcome = runBlocking { run("exec sleep 90", timeoutMs) }
+            assertTrue(outcome.timedOut, outcome.toString())
+            if (written.exists()) break
+        }
         assertOutputGone()
+    }
+
+    @Test
+    fun `the output of a run does not name its deleted result bundle`() {
+        val banner = """printf 'Testing failed:\n\tNo bundle ID.\nTest session results, code coverage, and logs:\n\t%s\n' "${'$'}result""""
+        val outcome = runBlocking { run("$banner\nexit 65") }
+        assertEquals("Testing failed:\n\tNo bundle ID.", outcome.output)
+    }
+
+    @Test
+    fun `a run names the staging folder it could not delete`() {
+        val outcome = runBlocking { run("""chmod 500 "${'$'}result/Data"; exit 0""") }
+        val stage = stages.listDirectoryEntries().single()
+        stage.resolve("result.xcresult/Data").setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+        assertEquals(0, outcome.exitCode, outcome.toString())
+        assertTrue(outcome.output.endsWith("Loop could not delete its folder $stage"), outcome.output)
     }
 
     @Test
