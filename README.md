@@ -389,6 +389,7 @@ What is on in this project:
 on       Issues: the GitHub issues of acme/widgets, with the label ready-for-agent
 on       Sandbox: the agents and the checks run in the macOS sandbox
 on       Checks: ./gradlew build
+on       Issue criteria: Loop runs the command of each criterion that has one, and lists the others for you
 off      Test guards: Loop finds no test that it can read. Fix: name the language of your tests in kinds.code.verify.guards.languages.
 on       Pull request: Loop opens it on acme/widgets, into main
 ```

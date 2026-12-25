@@ -18,6 +18,7 @@ import loop.core.workflow.JudgmentCallsMode
 import loop.core.workflow.KindConfig
 import loop.core.workflow.SandboxPreflight
 import loop.core.workflow.WorkflowFile
+import loop.core.workflow.untrustedTrackersOf
 import loop.tracker.github.BranchRules
 import loop.tracker.github.GitHubTrackerSettings
 
@@ -140,7 +141,7 @@ internal class WorkflowParts(
     fun lines(): List<PartLine> {
         val risk = riskLine()
         val ci = ciLine()
-        return listOf(issuesLine(), sandbox, check, guards, pull, risk, ci, autoMergeLine(risk, ci), rulesLine())
+        return listOf(issuesLine(), sandbox, check, criteriaLine(), guards, pull, risk, ci, autoMergeLine(risk, ci), rulesLine())
     }
 
     private fun issuesLine(): PartLine =
@@ -240,6 +241,41 @@ internal class WorkflowParts(
     private fun onlyBuilds(run: List<CheckConfig>): Boolean =
         run.isNotEmpty() &&
             run.all { it is CheckConfig.Command && XCODEBUILD in it.run && BUILD_ONLY in it.run && "test-without-building" !in it.run }
+
+    /**
+     * Whether Loop reads the acceptance criteria of an issue. No other line depends on it, since the engine verifies and
+     * merges without it.
+     */
+    private fun criteriaLine(): PartLine {
+        if (kind == null) return dependent(CRITERIA, "Loop verifies nothing", check)
+        val declared = kind.checks.any { it is CheckConfig.AcceptanceCommands }
+        val add = "add { type: acceptance_commands } to kinds.code.verify.checks"
+        // With such a tracker loop run refuses the check, so to add it alone would stop the workflow.
+        val untrusted = untrustedTrackersOf(kind, workflow.trackers)
+        return when {
+            untrusted.isNotEmpty() -> {
+                val trust = "use only OWNER, MEMBER or COLLABORATOR in ${untrusted.listed { associationsKey(it.id) }}"
+                // The adapters of a running loop run keep the associations they started with.
+                val fix = listOfNotNull(trust, add.takeIf { !declared }, "then restart loop run").joinToString(", ")
+                off(
+                    CRITERIA,
+                    "${untrusted.listed { "tracker ${it.id} ${it.trust.reason}" }}, so Loop runs no command from " +
+                        if (untrusted.size == 1) "its issues" else "their issues",
+                    fix.takeIf { untrusted.all { it.kind == "github" } },
+                )
+            }
+            declared && unverified -> dependent(CRITERIA, "Loop verifies no result", check)
+            declared -> on(CRITERIA, "Loop runs the command of each criterion that has one, and lists the others for you")
+            else -> off(CRITERIA, "Loop does not check the acceptance criteria of an issue", add)
+        }
+    }
+
+    /** The key of the tracker [id] as the file has it, since a tracker with no id in the file is `default`. */
+    private fun associationsKey(id: String): String {
+        val index = workflow.trackers.ids.indexOf(id)
+        val section = if (index == 0) "tracker" else "trackers[${index - 1}]"
+        return "$section.provider.trusted_associations"
+    }
 
     private fun guardsLine(): PartLine {
         val key = "kinds.code.verify.guards"
@@ -505,6 +541,7 @@ internal class WorkflowParts(
 
         private const val SANDBOX = "Sandbox"
         private const val CHECKS = "Checks"
+        private const val CRITERIA = "Issue criteria"
         private const val GUARDS_PART = "Test guards"
         private const val PULL_REQUEST = "Pull request"
         private const val RISK = "Merge risk"

@@ -1,9 +1,11 @@
 package loop.cli
 
+import loop.api.IssueTextTrust
 import loop.cli.starter.ActionsWorkflows
 import loop.core.verify.TestCount
 import loop.core.workflow.NamedTestLanguages
 import loop.core.workflow.TestLanguage
+import loop.core.workflow.WorkflowFile
 import loop.tracker.github.BranchRules
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -22,6 +24,10 @@ class WorkflowPartsTest {
 
     private val deny = "[deleted_tests, added_skips, weaker_assertions]"
 
+    private val criteria = "{ type: acceptance_commands }"
+
+    private val placeholder = "{ type: command, run: \"echo 'set the check command' >&2; exit 1\" }"
+
     private val merge = "merge: { method: merge, ci: actions }"
 
     private val auto = "policy: auto\n      auto_merge: { enabled: true }\n      risk: { reviewer: claude-sonnet-5-5 }"
@@ -32,7 +38,7 @@ class WorkflowPartsTest {
 
     /** The parts of a workflow with these pieces: every part is on by default, on a Mac. */
     private fun parts(
-        checks: List<String> = listOf("{ type: command, run: \"./gradlew check\" }"),
+        checks: List<String> = listOf("{ type: command, run: \"./gradlew check\" }", criteria),
         holdout: String? = null,
         guards: String? = deny,
         delivery: String = auto,
@@ -40,6 +46,7 @@ class WorkflowPartsTest {
         sandbox: String = "seatbelt",
         deliverable: Boolean = false,
         kinds: Boolean = true,
+        trackers: String = "",
         mac: Boolean = true,
         counts: List<TestCount>? = listOf(count(TestLanguage.KOTLIN, 12)),
         unread: Boolean = false,
@@ -47,6 +54,7 @@ class WorkflowPartsTest {
         reviewer: ReviewerProblem? = null,
         workflows: ActionsWorkflows? = ActionsWorkflows(listOf("build.yml"), emptyList()),
         rules: BranchRules? = ruled,
+        edit: (WorkflowFile) -> WorkflowFile = { it },
     ): Map<String, String> {
         val block =
             buildString {
@@ -71,12 +79,12 @@ class WorkflowPartsTest {
             }
         // A check that holds a resource needs its entry.
         val resources = if (checks.any { "ios-simulator" in it }) "resources:\n  - { kind: ios-simulator, id: sim }\n" else ""
-        fixture.writeWorkflow(extra = if (kinds) resources + block else "", sandbox = sandbox, git = null)
+        fixture.writeWorkflow(extra = if (kinds) trackers + resources + block else "", sandbox = sandbox, git = null)
         val env = mapOf("LOOP_HOME" to fixture.loopHome.toString(), "HOME" to fixture.homeDir.toString(), "PATH" to "/usr/bin:/bin")
         val host = Host(env, launcherProperty = null, userHome = fixture.homeDir.toString())
         val workflow = host.workflowLoader(deferSecrets = true).load(fixture.workflow).getOrThrow()
         val facts = PartsFacts(mac, counts, unread, remotes, reviewer, workflows, rules)
-        return WorkflowParts(workflow, facts).lines().associate { it.name to it.render() }
+        return WorkflowParts(edit(workflow), facts).lines().associate { it.name to it.render() }
     }
 
     private fun count(
@@ -100,6 +108,7 @@ class WorkflowPartsTest {
                 "on       Issues: the issue files under ${fixture.issuesDir}, with the label ready-for-agent",
                 "on       Sandbox: the agents and the checks run in the macOS sandbox",
                 "on       Checks: ./gradlew check",
+                "on       Issue criteria: Loop runs the command of each criterion that has one, and lists the others for you",
                 "on       Test guards: a lost, skipped or weakened test is refused, 12 kotlin tests found",
                 "on       Pull request: Loop opens it on acme/widgets, into main",
                 "on       Merge risk: claude-sonnet-5-5 rates each change before an auto merge",
@@ -160,7 +169,7 @@ class WorkflowPartsTest {
 
     @Test
     fun `the placeholder is no check, and auto merge points to it`() {
-        val lines = parts(checks = listOf("{ type: command, run: \"echo 'set the check command' >&2; exit 1\" }"))
+        val lines = parts(checks = listOf(placeholder))
 
         assertEquals(
             "off      Checks: the check is a placeholder that fails. Fix: set the check command in kinds.code.verify.checks.",
@@ -201,11 +210,100 @@ class WorkflowPartsTest {
         )
     }
 
+    // Issue criteria.
+
+    /** GitHub trackers next to the files one, each by its id with the associations that it trusts. */
+    private fun gitHub(vararg trackers: Pair<String, String>) =
+        "trackers:\n" +
+            trackers.joinToString("") { (id, associations) ->
+                "  - id: $id\n    kind: github\n    provider:\n      repo: acme/$id\n      token: \$GH_TOKEN\n" +
+                    "      trusted_associations: [$associations]\n"
+            }
+
+    /** The line of the criteria without a merge, since the terminal states of the two tracker kinds differ. */
+    private fun criteriaLine(
+        trackers: String,
+        vararg checks: String,
+    ) = parts(checks.toList(), delivery = "policy: human", pullRequest = null, trackers = trackers).getValue("Issue criteria")
+
+    @Test
+    fun `without the check of the criteria the line has the check to add, and auto merge stays on`() {
+        val lines = parts(checks = listOf("{ type: command, run: make }"))
+
+        assertEquals(
+            "off      Issue criteria: Loop does not check the acceptance criteria of an issue. " +
+                "Fix: add { type: acceptance_commands } to kinds.code.verify.checks.",
+            lines["Issue criteria"],
+        )
+        assertEquals("on", lines.states()["Auto merge"])
+    }
+
+    @Test
+    fun `a tracker with untrusted issue text turns the criteria off, and the fix comes before the check`() {
+        val head =
+            "off      Issue criteria: tracker gh trusts CONTRIBUTOR, so Loop runs no command from its issues. " +
+                "Fix: use only OWNER, MEMBER or COLLABORATOR in trackers[0].provider.trusted_associations, "
+        val contributors = gitHub("gh" to "OWNER, CONTRIBUTOR")
+
+        assertEquals("${head}then restart loop run.", criteriaLine(contributors, criteria))
+        assertEquals(
+            "${head}add { type: acceptance_commands } to kinds.code.verify.checks, then restart loop run.",
+            criteriaLine(contributors, "{ type: command, run: make }"),
+        )
+        // The file with the fix applied.
+        assertEquals(
+            "on       Issue criteria: Loop runs the command of each criterion that has one, and lists the others for you",
+            criteriaLine(gitHub("gh" to "OWNER, MEMBER, COLLABORATOR"), criteria),
+        )
+    }
+
+    @Test
+    fun `each tracker with untrusted issue text is named, since one of them stops the check`() {
+        assertEquals(
+            "off      Issue criteria: tracker gh trusts CONTRIBUTOR and tracker gh2 trusts NONE, so Loop runs no command from " +
+                "their issues. Fix: use only OWNER, MEMBER or COLLABORATOR in trackers[0].provider.trusted_associations and " +
+                "trackers[2].provider.trusted_associations, then restart loop run.",
+            criteriaLine(gitHub("gh" to "OWNER, CONTRIBUTOR", "ok" to "OWNER", "gh2" to "NONE"), criteria),
+        )
+    }
+
+    @Test
+    fun `the fix names the key of the primary tracker, whose id is not in the file`() {
+        val untrusted = IssueTextTrust.Untrusted("trusts CONTRIBUTOR")
+
+        assertContains(
+            parts(edit = { it.copy(trackerKind = "github", trackerIssueTextTrust = untrusted) }).getValue("Issue criteria"),
+            "Fix: use only OWNER, MEMBER or COLLABORATOR in tracker.provider.trusted_associations, then restart loop run.",
+        )
+    }
+
+    @Test
+    fun `a tracker of another kind that does not declare its trust has no fix, also next to a GitHub one`() {
+        val undeclared = { file: WorkflowFile -> file.copy(trackerIssueTextTrust = IssueTextTrust.UNDECLARED) }
+        val lines = parts(edit = undeclared)
+        val both =
+            parts(delivery = "policy: human", pullRequest = null, trackers = gitHub("gh" to "CONTRIBUTOR"), edit = undeclared)
+
+        assertEquals(
+            "off      Issue criteria: tracker default does not declare its issue text trusted, so Loop runs no command from its issues",
+            lines["Issue criteria"],
+        )
+        assertTrue(both.getValue("Issue criteria").endsWith("and tracker gh trusts CONTRIBUTOR, so Loop runs no command from their issues"))
+    }
+
+    @Test
+    fun `a placeholder check stops the criteria too, and their line points to it`() {
+        assertEquals(
+            "off      Issue criteria: Loop verifies no result. Fix: fix the Checks line first.",
+            parts(checks = listOf("{ type: diff_policy }", placeholder, criteria))["Issue criteria"],
+        )
+    }
+
     // iOS.
 
     @Test
     fun `a sandboxed iOS test has each part on`() {
-        val lines = parts(checks = listOf(ios()))
+        val lines = parts(checks = listOf(ios(), criteria))
 
         assertEquals("on       Checks: the iOS tests of the scheme App", lines["Checks"])
         assertEquals(setOf("on"), lines.states().values.toSet())
@@ -562,7 +660,7 @@ class WorkflowPartsTest {
             "off      Checks: the workflow has no kinds, so Loop verifies nothing. Fix: add kinds.code, as loop init writes it.",
             lines["Checks"],
         )
-        for (name in listOf("Test guards", "Pull request", "Merge risk", "CI wait", "Auto merge")) {
+        for (name in listOf("Issue criteria", "Test guards", "Pull request", "Merge risk", "CI wait", "Auto merge")) {
             assertTrue(lines.getValue(name).startsWith("off "), lines[name])
             assertTrue(lines.getValue(name).endsWith("Fix: fix the Checks line first."), lines[name])
         }

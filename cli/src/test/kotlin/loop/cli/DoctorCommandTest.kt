@@ -207,7 +207,8 @@ class DoctorCommandTest {
                     .lines()
                     .map { it.drop(PART_WIDTH).substringBefore(':') }
             assertEquals(
-                listOf("Issues", "Sandbox", "Checks", "Test guards", "Pull request", "Merge risk", "CI wait", "Auto merge", "Branch rules"),
+                listOf("Issues", "Sandbox", "Checks", "Issue criteria", "Test guards", "Pull request", "Merge risk", "CI wait") +
+                    listOf("Auto merge", "Branch rules"),
                 names,
                 result.output,
             )
@@ -235,7 +236,7 @@ class DoctorCommandTest {
 
         assertTrue(result.stdout.trimEnd().endsWith("Every check passed."), result.output)
         assertEquals("What is on in this project:", parts.first())
-        assertEquals(10, parts.size)
+        assertEquals(11, parts.size)
     }
 
     @Test
