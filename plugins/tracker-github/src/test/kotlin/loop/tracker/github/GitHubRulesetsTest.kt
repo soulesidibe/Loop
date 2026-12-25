@@ -40,6 +40,19 @@ class GitHubRulesetsTest {
         }
 
     @Test
+    fun `the approvals are the most that a pull request rule requires, 0 with none`() =
+        runTest {
+            val rule = { count: String -> """{"type":"pull_request","parameters":{"required_approving_review_count":$count}}""" }
+            github.on("$rulesUrl/main", FakeGitHub.recorded("rules-branch-main"))
+            github.on("$rulesUrl/reviewed", GitHubResponse(200, emptyMap(), "[${rule("1")},${rule("2")},{\"type\":\"deletion\"}]"))
+            github.on("$rulesUrl/odd", GitHubResponse(200, emptyMap(), "[${rule("\"many\"")}]"))
+
+            assertEquals(0, assertIs<BranchRules.Read>(rulesets().read("main")).approvals)
+            assertEquals(2, assertIs<BranchRules.Read>(rulesets().read("reviewed")).approvals)
+            assertEquals(0, assertIs<BranchRules.Read>(rulesets().read("odd")).approvals)
+        }
+
+    @Test
     fun `a base with no ruleset is read and not protected`() =
         runTest {
             github.on("$rulesUrl/main", FakeGitHub.recorded("rules-branch-none"))
