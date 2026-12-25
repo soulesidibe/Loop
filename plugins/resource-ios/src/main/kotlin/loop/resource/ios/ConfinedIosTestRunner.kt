@@ -360,22 +360,33 @@ public class ConfinedIosTestRunner(
 
     /**
      * Deletes the simulator [udid], whose confined `launchd_sim` ended, and ends the `launchd_sim` of any later boot.
-     * Tries again for [DELETE_TIMEOUT], for a boot may be on its way; false when something of the simulator may be left.
+     * Tries again until [DELETE_TIMEOUT] passed, for a boot may be on its way; false when something of the simulator may
+     * be left.
      */
     private fun deleteStopped(udid: String): Boolean {
         val xcrun = Xcrun(hostEnv, launcher, Path.of("/private/tmp"))
         val started = TimeSource.Monotonic.markNow()
-        do {
-            runCatching { launchdSims(udid).forEach { it.destroyForcibly() } }
+        val left = { DELETE_TIMEOUT - started.elapsedNow() }
+        while (left().isPositive()) {
+            attempt { launchdSims(udid).forEach { it.destroyForcibly() } }
             // The simulator is shut down by now, unless it boots again: only then does the delete need a shutdown first.
-            runCatching { xcrun.run(listOf("simctl", "delete", udid), DELETE_TIMEOUT) }
-                .onFailure { runCatching { xcrun.run(listOf("simctl", "shutdown", udid), DELETE_TIMEOUT) } }
-            val gone = runCatching { launchdSims(udid).isEmpty() && xcrun.devices(DELETE_TIMEOUT).none { it.udid == udid } }
-            if (gone.getOrDefault(false)) return true
+            attempt { xcrun.run(listOf("simctl", "delete", udid), left()) }
+                ?: attempt { xcrun.run(listOf("simctl", "shutdown", udid), left()) }
+            if (attempt { launchdSims(udid).isEmpty() && xcrun.devices(left()).none { it.udid == udid } } == true) return true
             Thread.sleep(WATCH_INTERVAL.inWholeMilliseconds)
-        } while (started.elapsedNow() < DELETE_TIMEOUT)
+        }
         return false
     }
+
+    /** The result of [block], null when it failed. An interrupt goes through: the run was cancelled. */
+    private fun <T : Any> attempt(block: () -> T): T? =
+        try {
+            block()
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
 
     private fun stageAndConfine(
         udid: String,

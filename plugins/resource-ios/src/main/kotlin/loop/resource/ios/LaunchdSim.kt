@@ -1,6 +1,7 @@
 package loop.resource.ios
 
 import java.io.IOException
+import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
 /** Finds `launchd_sim`, the first process of a booted simulator, whose profile every process of the simulator inherits. */
@@ -11,15 +12,20 @@ internal object LaunchdSim {
     fun running(udid: String): List<ProcessHandle> {
         // `-x` with no `-a` lists only this user's processes. ProcessHandle.allProcesses takes many seconds to read them.
         val command = listOf("/bin/ps", "-xww", "-o", "pid=,command=")
-        val ps = ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        // To a file, for a read of its pipe would wait for a hanging ps with no limit.
+        val listed = Files.createTempFile("loop-ps-", ".txt")
         try {
-            ps.outputStream.close()
-            val listed = ps.inputStream.bufferedReader().use { it.readText() }
-            val ended = ps.waitFor(PS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            if (!ended || ps.exitValue() != 0) throw IOException("ps could not list the processes")
-            return pids(listed, udid).mapNotNull { ProcessHandle.of(it).orElse(null) }
+            val ps = ProcessBuilder(command).redirectOutput(listed.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            try {
+                val ended = ps.waitFor(PS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                if (!ended || ps.exitValue() != 0) throw IOException("ps could not list the processes")
+            } finally {
+                ps.destroyForcibly()
+            }
+            // Leniently decoded: another process may have arguments that are not UTF-8.
+            return pids(String(Files.readAllBytes(listed)), udid).mapNotNull { ProcessHandle.of(it).orElse(null) }
         } finally {
-            ps.destroyForcibly()
+            Files.deleteIfExists(listed)
         }
     }
 

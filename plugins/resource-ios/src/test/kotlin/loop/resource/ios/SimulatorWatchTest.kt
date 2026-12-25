@@ -1,8 +1,13 @@
 package loop.resource.ios
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.Path
@@ -15,7 +20,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 
 /** The run of the tests ends with the `launchd_sim` Loop confined: a simulator booted again has no profile. */
 class SimulatorWatchTest {
@@ -41,7 +47,7 @@ class SimulatorWatchTest {
         val runner = ConfinedIosTestRunner(hostHome = root, hostEnv = env, launchdSims = launchdSims)
         val argv = listOf("sh", "-c", script)
         return runBlocking {
-            withTimeout(30.seconds) { runner.bootAndTest(fake.seed("loop-ios-test-1"), Xcrun(env), confined, argv, root) { 20_000L } }
+            withTimeout(2.minutes) { runner.bootAndTest(fake.seed("loop-ios-test-1"), Xcrun(env), confined, argv, root) { 60_000L } }
         }
     }
 
@@ -61,7 +67,7 @@ class SimulatorWatchTest {
 
     @Test
     fun `the end of launchd_sim stops the tests and deletes the simulator`() {
-        val outcome = test("echo ran; kill -9 ${launchd.pid()}; sleep 25; touch $root/late")
+        val outcome = test("echo ran; kill -9 ${launchd.pid()}; sleep 90; touch $root/late")
         assertStopped(outcome)
         assertTrue("ran" in outcome.output, outcome.toString())
         assertFalse(root.resolve("late").exists())
@@ -88,20 +94,22 @@ class SimulatorWatchTest {
 
     @Test
     fun `a launchd_sim that ends while the simulator boots starts no test`() {
+        val found = ArrayDeque(listOf(launchd.toHandle()))
         val outcome =
             test("touch $root/ran") {
                 launchd.destroyForcibly().waitFor(5, TimeUnit.SECONDS)
-                listOf(launchd.toHandle())
+                listOfNotNull(found.removeFirstOrNull())
             }
         assertStopped(outcome)
         assertFalse(root.resolve("ran").exists())
+        assertEquals(emptyList(), fake.simulators())
     }
 
     @Test
     fun `a simulator that boots again before it is deleted loses its new launchd_sim`() {
         val again = ProcessBuilder("sleep", "60").start().also { started += it }
         val outcome =
-            test("kill -9 ${launchd.pid()}; sleep 25") {
+            test("kill -9 ${launchd.pid()}; sleep 90") {
                 (if (launchd.isAlive) listOf(launchd.toHandle()) else listOf(again.toHandle())).filter { it.isAlive }
             }
         assertStopped(outcome)
@@ -109,10 +117,34 @@ class SimulatorWatchTest {
     }
 
     @Test
-    fun `a stopped simulator Loop cannot delete is named`() {
-        val outcome = test("kill -9 ${launchd.pid()}; sleep 25", extra = mapOf("FAKE_XCRUN_FAIL" to "delete"))
+    fun `a stopped simulator Loop cannot delete in time is named`() {
+        val outcome = test("kill -9 ${launchd.pid()}; sleep 90", extra = mapOf("FAKE_XCRUN_HANG" to "delete"))
         assertStopped(outcome)
         assertTrue("xcrun simctl delete ${fake.simulators().single().udid}" in outcome.startError.orEmpty(), outcome.toString())
+        // The hanging delete took all the time there is, so no other call follows it.
+        assertEquals("delete", fake.calls().last()[1])
+    }
+
+    @Test
+    fun `a cancelled run does not go on with the delete`() {
+        val env = fake.environment(mapOf("FAKE_XCRUN_HANG" to "delete"))
+        val udid = fake.seed("loop-ios-test-1")
+        val runner = ConfinedIosTestRunner(root, env, launchdSims = { listOf(launchd.toHandle()).filter { it.isAlive } })
+        val argv = listOf("sh", "-c", "kill -9 ${launchd.pid()}; sleep 90")
+        val deleting = { fake.calls().any { it.take(2) == listOf("simctl", "delete") } }
+        runBlocking {
+            val run = launch(Dispatchers.Default) { runner.bootAndTest(udid, Xcrun(env), true, argv, root) { 60_000L } }
+            withTimeout(1.minutes) { while (!deleting()) delay(50.milliseconds) }
+            run.cancelAndJoin()
+        }
+        // The cleanup of the whole run, which a cancel does not stop, deletes the simulator.
+        assertEquals("delete", fake.calls().last()[1])
+    }
+
+    @Test
+    fun `no simulator runs a launchd_sim for an unknown UDID`() {
+        assumeTrue(System.getProperty("os.name").startsWith("Mac"))
+        assertEquals(emptyList(), LaunchdSim.running("00000000-0000-0000-0000-000000000000"))
     }
 
     @Test
