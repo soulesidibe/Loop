@@ -6,7 +6,7 @@ import java.util.concurrent.TimeUnit
 
 /** Finds `launchd_sim`, the first process of a booted simulator, whose profile every process of the simulator inherits. */
 internal object LaunchdSim {
-    private const val PS_TIMEOUT_SECONDS = 10L
+    private const val PS_TIMEOUT_SECONDS = 5L
 
     /** The `launchd_sim` processes of the simulator [udid] this user runs: one when it is booted, none when it is not. */
     fun running(udid: String): List<ProcessHandle> {

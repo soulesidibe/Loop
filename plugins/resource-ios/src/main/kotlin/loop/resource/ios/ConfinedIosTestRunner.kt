@@ -33,6 +33,7 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -99,6 +100,8 @@ public class ConfinedIosTestRunner(
     private val launcher: ProcessGroupLauncher = ProcessGroupLauncher(),
     /** The running `launchd_sim` processes of a simulator, by its UDID; a seam for tests. */
     private val launchdSims: (String) -> List<ProcessHandle> = LaunchdSim::running,
+    /** The longest try to delete a simulator that stopped during the tests; a seam for tests. */
+    private val deleteTimeout: Duration = 10.seconds,
 ) {
     /** Runs the full pipeline for [spec] in [workspace], using [closedBuild] for Step 1. */
     @OptIn(ExperimentalPathApi::class)
@@ -360,19 +363,19 @@ public class ConfinedIosTestRunner(
 
     /**
      * Deletes the simulator [udid], whose confined `launchd_sim` ended, and ends the `launchd_sim` of any later boot.
-     * Tries again until [DELETE_TIMEOUT] passed, for a boot may be on its way; false when something of the simulator may
+     * Tries again until [deleteTimeout] passed, for a boot may be on its way; false when something of the simulator may
      * be left.
      */
     private fun deleteStopped(udid: String): Boolean {
-        val xcrun = Xcrun(hostEnv, launcher, Path.of("/private/tmp"))
+        val xcrun = Xcrun(hostEnv, launcher, stageRoot)
         val started = TimeSource.Monotonic.markNow()
-        val left = { DELETE_TIMEOUT - started.elapsedNow() }
+        val left = { deleteTimeout - started.elapsedNow() }
         while (left().isPositive()) {
             attempt { launchdSims(udid).forEach { it.destroyForcibly() } }
             // The simulator is shut down by now, unless it boots again: only then does the delete need a shutdown first.
             attempt { xcrun.run(listOf("simctl", "delete", udid), left()) }
                 ?: attempt { xcrun.run(listOf("simctl", "shutdown", udid), left()) }
-            if (attempt { launchdSims(udid).isEmpty() && xcrun.devices(left()).none { it.udid == udid } } == true) return true
+            if (attempt { xcrun.devices(left()).none { it.udid == udid } && launchdSims(udid).isEmpty() } == true) return true
             Thread.sleep(WATCH_INTERVAL.inWholeMilliseconds)
         }
         return false
@@ -383,6 +386,8 @@ public class ConfinedIosTestRunner(
         try {
             block()
         } catch (e: InterruptedException) {
+            throw e
+        } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
@@ -724,7 +729,6 @@ public class ConfinedIosTestRunner(
         private const val EPHEMERAL_PREFIX = "loop-ios-test-"
         private const val SIMBOX_FILE = "s.dylib"
         private val WATCH_INTERVAL = 200.milliseconds
-        private val DELETE_TIMEOUT = 10.seconds
         private val JSON = Json { ignoreUnknownKeys = true }
 
         /**

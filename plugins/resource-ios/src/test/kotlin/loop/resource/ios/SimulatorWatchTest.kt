@@ -20,8 +20,10 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /** The run of the tests ends with the `launchd_sim` Loop confined: a simulator booted again has no profile. */
 class SimulatorWatchTest {
@@ -41,15 +43,23 @@ class SimulatorWatchTest {
         script: String,
         confined: Boolean = true,
         extra: Map<String, String> = emptyMap(),
+        deleteTimeout: Duration = 1.minutes,
         launchdSims: (String) -> List<ProcessHandle> = { listOf(launchd.toHandle()).filter { it.isAlive } },
     ): IosBuildOutcome {
         val env = fake.environment(extra)
-        val runner = ConfinedIosTestRunner(hostHome = root, hostEnv = env, launchdSims = launchdSims)
+        val runner = runner(env, deleteTimeout, launchdSims)
         val argv = listOf("sh", "-c", script)
         return runBlocking {
             withTimeout(2.minutes) { runner.bootAndTest(fake.seed("loop-ios-test-1"), Xcrun(env), confined, argv, root) { 60_000L } }
         }
     }
+
+    /** A runner whose folders exist on every host, as those of a Mac do not. */
+    private fun runner(
+        env: Map<String, String>,
+        deleteTimeout: Duration,
+        launchdSims: (String) -> List<ProcessHandle>,
+    ) = ConfinedIosTestRunner(hostHome = root, hostEnv = env, stageRoot = root, launchdSims = launchdSims, deleteTimeout = deleteTimeout)
 
     private fun assertStopped(outcome: IosBuildOutcome) {
         assertTrue("the simulator stopped" in outcome.startError.orEmpty(), outcome.toString())
@@ -118,7 +128,7 @@ class SimulatorWatchTest {
 
     @Test
     fun `a stopped simulator Loop cannot delete in time is named`() {
-        val outcome = test("kill -9 ${launchd.pid()}; sleep 90", extra = mapOf("FAKE_XCRUN_HANG" to "delete"))
+        val outcome = test("kill -9 ${launchd.pid()}; sleep 90", extra = mapOf("FAKE_XCRUN_HANG" to "delete"), deleteTimeout = 5.seconds)
         assertStopped(outcome)
         assertTrue("xcrun simctl delete ${fake.simulators().single().udid}" in outcome.startError.orEmpty(), outcome.toString())
         // The hanging delete took all the time there is, so no other call follows it.
@@ -129,7 +139,7 @@ class SimulatorWatchTest {
     fun `a cancelled run does not go on with the delete`() {
         val env = fake.environment(mapOf("FAKE_XCRUN_HANG" to "delete"))
         val udid = fake.seed("loop-ios-test-1")
-        val runner = ConfinedIosTestRunner(root, env, launchdSims = { listOf(launchd.toHandle()).filter { it.isAlive } })
+        val runner = runner(env, 1.minutes) { listOf(launchd.toHandle()).filter { it.isAlive } }
         val argv = listOf("sh", "-c", "kill -9 ${launchd.pid()}; sleep 90")
         val deleting = { fake.calls().any { it.take(2) == listOf("simctl", "delete") } }
         runBlocking {
@@ -137,7 +147,7 @@ class SimulatorWatchTest {
             withTimeout(1.minutes) { while (!deleting()) delay(50.milliseconds) }
             run.cancelAndJoin()
         }
-        // The cleanup of the whole run, which a cancel does not stop, deletes the simulator.
+        // No call follows the hanging delete: the cleanup of the whole run, which this test does not start, does the rest.
         assertEquals("delete", fake.calls().last()[1])
     }
 
