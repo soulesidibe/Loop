@@ -105,7 +105,7 @@ When the agent hands off, Loop runs the checks of the issue's kind itself. You s
 - **Command checks,** such as your build and tests, run in the workspace and pass on exit 0.
 - **Acceptance commands** come from the acceptance criteria of the issue. Loop reads them and freezes them at the first dispatch of the issue. A criterion with no command is a judgment call. Loop lists it for you and never counts it as passed. By default, a judgment call does not stop an auto merge. With `delivery.auto_merge.judgment_calls: wait`, the result waits for your approval.
 - **The diff policy** refutes a change to a protected path.
-- **The test guards** of the diff policy refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For other tests, name the language in `guards.languages`. Loop knows `java`, `javascript` (TypeScript included), `python`, `go`, `rust`, `php`, `ruby`, `dart`, `csharp`, `c` and `cpp`. The names `kotest` and `quick` add the specs of Kotest and Quick to the Kotlin and Swift tests. For any other language, you write the patterns, see [Set up a language that Loop does not know](docs/custom-language.md). `loop doctor` then shows how many tests your patterns find. The guards read text, so they can miss some changes.
+- **The test guards** of the diff policy refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For other tests, name the language in `guards.languages`. Loop knows `java`, `javascript` (TypeScript included), `python`, `go`, `rust`, `php`, `ruby`, `dart`, `csharp`, `c` and `cpp`. The names `kotest` and `quick` add the specs of Kotest and Quick to the Kotlin and Swift tests. For any other language, you write the patterns, see [Set up a language that Loop does not know](docs/custom-language.md). `loop doctor` then shows how many tests your patterns find. `loop doctor` and `loop run` warn when the project has tests that the guards do not read. The guards read text, so they can miss some changes.
 - **Holdout checks** are outside every workspace, in `~/.loop/holdout/`. The agent never sees them. A failure tells the agent only that a hidden check failed.
 
 Every attempt ends with a verdict:
@@ -381,6 +381,19 @@ At the end, `loop init` runs `loop doctor` on the new file. Then it prints what 
 - When `loop init` does not know the tool: the parts that are not set up yet.
 - With auto merge, when the check does not build an Xcode project: the iOS code whose changes wait for you.
 - On macOS: the first issue to write, and who merges its result.
+
+The last lines show each part of Loop, `on` or `off` in this project. An `off` line gives the reason and the fix:
+
+```text
+What is on in this project:
+on       Issues: the GitHub issues of acme/widgets, with the label ready-for-agent
+on       Sandbox: the agents and the checks run in the macOS sandbox
+on       Checks: ./gradlew build
+off      Test guards: Loop finds no test that it can read. Fix: name the language of your tests in kinds.code.verify.guards.languages.
+on       Pull request: Loop opens it on acme/widgets, into main
+```
+
+The other lines are `Merge risk`, `CI wait`, `Auto merge` and `Branch rules`. `loop doctor` ends with the same lines, so run it again after a change. Loop reads them from `WORKFLOW.md`, thus they are also right after you edit the file. [The parts that are on and off](docs/self-hosting.md#the-parts-that-are-on-and-off) explains each line.
 
 With the `github` tracker or a pull request, Loop needs a GitHub token. Make a fine grained token at <https://github.com/settings/personal-access-tokens/new>. Limit it to the repository, with Issues read and write. For a pull request, with or without auto merge, also give it Contents read and write, Pull requests read and write, and Actions read. Then store it on macOS:
 
@@ -679,7 +692,7 @@ For more:
 | `loop keychain list` | Print the service of each item in Loop's keychain file, one per line, sorted, never a value. |
 | `loop keychain remove <service>` | Delete every item of a service from Loop's keychain file. |
 | `loop init [--yes] [--no-auto-merge] [--force]` | Write a commented starter `WORKFLOW.md` in the current folder, then run `loop doctor` on it. It asks for the tracker, the runner and the check command, with defaults read from the folder. Then it asks about auto merge on macOS, or for the delivery on Linux. For a tool that it does not know, it also asks for the package hosts and the cache. `--yes` takes all the defaults, and on macOS this turns on auto merge. `--no-auto-merge` keeps it off. Refuses to replace an existing `WORKFLOW.md` without `--force`. |
-| `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow, the free disk and `caffeinate`. For the workflow, it runs the startup checks of `loop run` and one read only request per tracker. For a `github` tracker, it also checks that each label of its `required_labels` exists on the repository. With `guards.deny`, it shows how many tests the test guards find for each language. It warns when `guards.base` is not a commit of the repository. It prints `ok`, `warn` or `fail` per check, with the fix. Changes nothing; exits 1 when a check fails. |
+| `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow, the free disk and `caffeinate`. For the workflow, it runs the startup checks of `loop run` and one read only request per tracker. For a `github` tracker, it also checks that each label of its `required_labels` exists on the repository. With `guards.deny`, it shows how many tests the test guards find for each language. It warns when the project has tests in a language that the guards do not read. It also warns when `guards.base` is not a commit of the repository. It prints `ok`, `warn` or `fail` per check, with the fix. Then it prints [the parts of Loop that are on and off](docs/self-hosting.md#the-parts-that-are-on-and-off). Changes nothing; exits 1 when a check fails. |
 | `loop install --repo=<dir> <dest>` | Install this build outside the source repository (hidden from `loop --help`, driven by `./gradlew installLoop`). |
 
 ### Human actions

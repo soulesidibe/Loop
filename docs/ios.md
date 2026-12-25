@@ -29,12 +29,24 @@ When `loop init` finds an enabled UI test target, it prints the tradeoffs and as
 | Mode | `WORKFLOW.md` setting | What runs locally | Auto merge | Tradeoffs |
 |---|---|---|---|---|
 | `sandboxed` (default) | `type: ios_ui_test`, `sandbox_mode: sandboxed` | Closed build, then unit and UI tests on a confined ephemeral simulator | Allowed | The app and the test runner cannot read your home folder or reach the internet. They can write the simulator data, and the temporary and cache folders of your user. This mode uses an undocumented macOS system call. If a macOS update breaks the call, the check fails and runs no test. |
-| `unconfined` | `type: ios_ui_test`, `sandbox_mode: unconfined` | Closed build, then tests on a normal ephemeral simulator without app confinement | Forced off | Works for apps that need unconfined simulator services or app extensions. Agent code in the app or UI tests can read your home folder and reach the network before you review the PR. |
+| `unconfined` | `type: ios_ui_test`, `sandbox_mode: unconfined` | Closed build, then tests on a normal ephemeral simulator without app confinement | Forced off | Works for apps that need unconfined simulator services. Agent code in the app or UI tests can read your home folder and reach the network before you review the PR. |
 | `none` | Unit tests only (`only_testing`), or closed build-only command | Unit tests in `sandboxed` mode if present, else a closed `xcodebuild build-for-testing` check | Allowed with unit tests; off for build-only | The check runs no UI test. Run the UI tests in CI instead. |
 
 `only_testing` takes a target name of letters, digits and the signs `_`, `.`, `/` and `-`. If a unit test target has another name, for example a name with a space, `none` writes the build-only check.
 
 When `sandbox_mode` is `unconfined`, Loop's merge gate refuses auto merge even if `policy: auto` is set in `WORKFLOW.md`. The same rule blocks auto merge for any `command` check that holds `resource: ios-simulator`.
+
+The last lines of `loop init` and `loop doctor` show the effect of the mode:
+
+| Mode | `Sandbox` | `Checks` | `Auto merge` |
+|---|---|---|---|
+| `sandboxed` | `on` | `on` | Can be `on` |
+| `unconfined` | `off` | `on` | `off` |
+| `none`, with unit tests | `on` | `on`, and the line says that UI tests are not run | Can be `on` |
+| `none`, build only | `on` | `on`, and the line says that the check runs no test | `off` |
+| Placeholder check | `on` | `off` | `off` |
+
+[The parts that are on and off](self-hosting.md#the-parts-that-are-on-and-off) explains the other lines.
 
 ## How `ios_ui_test` and `run_ui_tests` work
 
@@ -44,7 +56,7 @@ Each `ios_ui_test` run follows five steps:
 2. Loop copies the built bundles into a folder of its own. In `sandboxed` mode, Loop also audits the symlinks and the Mach-O binaries of the copies. Loop then injects a Seatbelt dylib that has no imports (`@rpath/s.dylib`).
 3. Loop creates a fresh ephemeral simulator and boots it. In `sandboxed` mode, Loop also confines `launchd_sim` so simulator helper daemons cannot read your home folder or reach the network.
 4. Loop writes a sanitized `.xctestrun` file and runs only `xcodebuild test-without-building`.
-5. Loop shuts down and deletes the ephemeral simulator and the staging folder.
+5. Loop shuts down and deletes the ephemeral simulator and the staging folder. The staging folder also holds the logs and the result bundle of `xcodebuild`, so a run leaves nothing in your DerivedData.
 
 During a turn, the agent can run the same check with the `run_ui_tests` MCP tool, or with `loop tool run-ui-tests --only-testing <Target/Class/testMethod>`. Loop runs the tests on the host, outside the sandbox of the agent. Loop runs one test job at a time for each attempt. When the turn ends, Loop stops a job that still runs.
 
@@ -77,6 +89,7 @@ In some repositories, another build tool owns the main check. Examples are Kotli
 
 - **macOS and Xcode required.** `ios_ui_test` runs only on macOS with Xcode and an installed iOS simulator runtime. On Linux, `loop init` writes a placeholder check.
 - **Tests outside the scheme.** With no shared scheme, `loop init` takes each test target of the project as a test of the scheme. The automatic scheme of Xcode runs only the test targets that depend on its app. If the check says that no test ran, share the scheme in Xcode and add the test targets to its Test action. Then run `loop init --force`.
-- **App extensions.** Xcode gives app extensions the runpath `@executable_path/../../Frameworks`. The Mach-O audit rejects `..` in runpaths, so use `sandbox_mode: unconfined` for apps with extensions.
+- **App extensions.** Apps with extensions run in `sandboxed` mode. Loop finds an extension in the `PlugIns` or `Extensions` folder of its app. In another place, the audit can refuse the extension.
+- **Entitlements.** Loop builds with no code signing, so the app has no entitlements. An app that stops at launch without one, such as an App Group, cannot run its tests in this check.
 - **Tuist and uncommitted Pods.** `loop init` writes a placeholder check when Tuist generates the project or when `Podfile` is present without committed `Pods/` and `.xcworkspace`.
 - **A Swift package alone.** For a `Package.swift` with no Xcode project, the check is `swift test --disable-sandbox` in the closed check profile. This check needs no simulator. `loop init` does not turn on the package copies for it.

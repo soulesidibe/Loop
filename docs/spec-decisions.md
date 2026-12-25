@@ -1026,7 +1026,7 @@ kinds:
 |---|---|---|
 | `result_submitted` | `to` | A queued move was taken as the agent's result. |
 | `check_started` | `check` (index), `command` | A check starts. |
-| `check_finished` | `check`, `command`, `exit_code` (absent when the check did not exit), `duration_ms`, `timed_out`, `reason` (could not start), or `canceled` = `true` | A check ended. |
+| `check_finished` | `check`, `command`, `exit_code` (absent when the check did not exit), `duration_ms`, `timed_out`, `reason` (could not start, or ran no test, then also with `exit_code` 0), or `canceled` = `true` | A check ended. |
 
 The command is redacted, then cut to 200 characters. `loop trace` prints `result_submitted to=review` and `check_finished check=0 command="..." exit=1 duration=2.1s`, with `timed_out` or `canceled` when set, and `issue_moved ... by host after checks` for a verified move. The human log reads `submitted its result, a move to review`, `check ./gradlew test failed with exit code 1 in 42s` and `moved to review after its checks passed`.
 
@@ -1189,7 +1189,7 @@ PLAN 6.4, stories 72 and 74. In Loop mode a failing check runs once more before 
 
 **Rerun.** A check that ran and failed, an exit code other than 0, 126 and 127, runs once more at once, in the same workspace, with the same fingerprint. Its rerun records `check_started` and `check_finished` again with `rerun` = `true` and saves its own evidence file, so both runs are evidence. When the rerun passes, the check passed and the next one runs; when it fails too, the verdict is `refuted` and the findings are those of the rerun. A check that could not run is never rerun: it proves nothing, and a timeout would double a long wait. The `verdict` event's `checks` stays the number of checks that ran, and its `evidence` names every run, reruns included.
 
-**Could not run.** A check could not run when it could not start, timed out at its `timeout_ms`, ended without an exit code, its check runner threw (a crash, never a crash of the Attempt), or `sh` exited 127 (command not found) or 126 (found but not executable). A core check of another type ([m2-12](#core-check-types-extension-m2-12)) could not run when it reports a start error, for example a `diff_policy` in a workspace that is not the top of a git work tree. A check that could not run, on its first run or on its rerun, ends the verification `unverified`, like a kind with an empty check list, which runs nothing, waits for nothing and records the verdict at once with `checks` = `0`.
+**Could not run.** A check could not run when it could not start, timed out at its `timeout_ms`, ended without an exit code, its check runner threw (a crash, never a crash of the Attempt), or `sh` exited 127 (command not found) or 126 (found but not executable). A core check of another type ([m2-12](#core-check-types-extension-m2-12)) could not run when it reports a start error, for example a `diff_policy` in a workspace that is not the top of a git work tree. A start error wins over exit code 0. For example, `xcodebuild` exits 0 when an `ios_ui_test` runs no test, and this check does not pass. An `ios_ui_test` passes only when the output of `xcodebuild` shows a test: a count above 0, or a test case that passed. The human log, the session brief and `loop replay` say `could not run` for these checks, also for the exit codes 126 and 127. A check that could not run, on its first run or on its rerun, ends the verification `unverified`, like a kind with an empty check list, which runs nothing, waits for nothing and records the verdict at once with `checks` = `0`.
 
 **The park.** An `unverified` verdict carries a `reason`: `the kind has no check`, or `check <n> could not run: <why>` (`command not found, exit code 127`, `timed out after 0.3 s`, a start error), redacted and cut like any reason. The Attempt runs no further turn: right after the drain that gave the verdict it ends as a failure with the reason `unverified`, and the Issue is Parked with the reason `unverified`, like a budget park: it takes no `retries.max_attempts` slot, drops the retry entry and zeroes the counters. `issue_parked` carries `error` = the verdict's reason. A restored wait ([Waiting](#waiting-claim-state-extension-m2-04)) whose checks give `unverified` parks the Issue the same way, with the wait's Attempt id, before the wait ends. `loop resume` and a tracker change unpark it like any other park.
 
@@ -4856,6 +4856,41 @@ warn  guards: zig, no test found in 7 files, the test pattern finds nothing. Fix
 
 The tests are in `spec-core/src/test/kotlin/loop/core/verify/TestCountsTest.kt` and `cli/src/test/kotlin/loop/cli/DoctorCommandTest.kt`.
 
+### The warning for tests that the guards do not read (extension)
+
+A project can have tests in a language that `guards.languages` does not name. The guards then see no deleted test in this language, and nothing said so. For example, a user adds Python tests to a Kotlin project after `loop init`. `loop doctor` and the start of `loop run` now warn:
+
+```text
+warn  guards: this project has Python tests, but the guards do not read them. Fix: add python to kinds.code.verify.guards.languages.
+loop run: warning: this project has Python tests, but the guards do not read them. Add python to kinds.code.verify.guards.languages.
+```
+
+- **It is only a warning.** It does not stop `loop run`. It does not change a verdict, an exit code or `WORKFLOW.md`, and it turns no language on. The user decides what the guards read.
+- **When Loop looks.** A kind must have `guards.deny`. Loop looks for the tests of every language that it knows by name. Kinds with the same gap share one warning, which names the list of each kind.
+- **A test, not a file.** The `test` pattern of the language must find at least one test. Thus a `.rs` file with no `#[test]` gives no warning.
+- **The files.** Loop reads only the files that git tracks, and it leaves out the [vendored folders](#the-guards-and-the-acceptance-commands-of-loop-init-extension), as `loop init` does. It also leaves out each file that the globs of a language of the kind match, a map of the user included. Loop does not check that this language finds the tests: the [count of `loop doctor`](#the-tests-that-loop-doctor-counts-extension) shows it. A map also covers the language that has the same name.
+- **`kotest` and `quick`.** The guards always read Kotlin and Swift test files, but their patterns miss the specs of Kotest and Quick. So Loop counts the tests twice, with the built in language and with the one that replaces it. When the replacement finds more tests, the warning tells the user to name it. A test file must also import `io.kotest.core.spec` or `Quick`. Without this rule, a sample in a string of a JUnit test looked like a Kotest spec.
+- **No setting turns it off.** The user names the language, or describes it in a map. Then the warning stops.
+- **The limit.** The search ends after 5 seconds, git included. The count of one language ends after 2 seconds. When Loop finds no test before the limit, or when git fails, there is no warning. For `kotest` and `quick`, the count of the built in language must also end. `loop run` then starts as before.
+
+The tests are in `cli/src/test/kotlin/loop/cli/UnreadTestsTest.kt`.
+
+### The parts that are on and off (extension)
+
+After `loop init`, a user did not know which parts of Loop work in the project. The parts are the sandbox, the checks, the test guards, the pull request, the merge risk, the CI wait, the auto merge and the branch rules. Now `loop doctor` and `loop init` end with one line for each part, `on`, `off` or `unknown`. An `off` line has the reason and the fix. [The parts that are on and off](self-hosting.md#the-parts-that-are-on-and-off) lists the states.
+
+- **The file decides, not the answers.** `WorkflowParts` reads the loaded workflow. So the lines are also right for a file that the user wrote or changed. They are about the `code` kind only.
+- **They are not checks.** They do not change the summary, the number of warnings or the exit code. A part can be `off` by choice.
+- **The first cause.** With a placeholder check, `Auto merge` tells the user to fix the `Checks` line. The user then fixes one thing, and not each line that depends on it.
+- **The same conditions as the engine.** `Auto merge` is `off` only when the engine can never merge by itself, or when `loop init` has a reason to write `policy: human`. The engine does not need the sandbox, a counted test or a CI run. It also accepts `diff_policy` as the only check. So an `off` in these lines does not turn `Auto merge` off.
+- **`policy: auto` with nothing to merge.** Loop then delivers each verified result with no approval. `Auto merge` is `off`, and the line says that no result waits.
+- **An unconfined iOS simulator turns `Sandbox` off.** The agent still runs in the sandbox, but the app that it built does not.
+- **`unknown` is never `off`.** With no token, or when GitHub does not answer, Loop does not know the branch rules. It does not tell the user to add a ruleset that can exist already. On a plan with no rulesets, the line has no fix, since the user has none in Loop.
+- **One read of the rules.** `loop status` and `loop doctor` use the same function, `baseBranchRules`. It waits at most 10 seconds. It also reads how many approvals the rules need, because GitHub blocks an auto merge without them. The redactor learns each secret value that it reads before a line prints.
+- **`loop init` prints them last.** The doctor that `loop init` runs gives the lines to `loop init`, which prints them after the next steps.
+
+The tests are in `cli/src/test/kotlin/loop/cli/WorkflowPartsTest.kt` and `cli/src/test/kotlin/loop/cli/DoctorCommandTest.kt`.
+
 ### A tool that `loop init` does not know (extension)
 
 `WORKFLOW.md` could already hold the setup of any language. But the user had to find each key and write it by hand. Now `loop init` helps with it, and [`custom-language.md`](custom-language.md) explains each part. A new language needs no new version of Loop.
@@ -4876,7 +4911,7 @@ On macOS, `loop init` now writes the readiness section, `diff_policy`, `acceptan
 
 - **The languages come from the tests, not from the type of the project.** A Go service can have JavaScript tests. So `TestLanguageFinder` counts the tests of every language that Loop knows, in the files that git tracks. It uses `TestCounts`, as `loop doctor` does, so both count the same way. `loop init` writes the languages that have at least one test.
 - **`kotest` and `quick`.** Each one replaces a built in language, and one file has one reader. So `loop init` counts them apart. It writes `kotest` in place of `kotlin`, or `quick` in place of `swift`, when the replacement finds more tests. It also does so when both counts stop before the first test. The replacement reads all that the built in language reads, so no test is lost.
-- **Vendored tests do not count.** The tests of a library in `node_modules`, `bower_components`, `vendor`, `third_party`, `Pods` or `Carthage` are not the tests of the project. They do not turn the test guards on. A folder such as `packages` or `external` counts, because a project can use this name for its own code. The guards and `loop doctor` still read vendored tests that git tracks. So the doctor can show more tests than `loop init` counted.
+- **Vendored tests do not count.** The tests of a library in `node_modules`, `bower_components`, `vendor`, `third_party`, `Pods`, `Carthage` or `.build` are not the tests of the project. They do not turn the test guards on. A folder such as `packages` or `external` counts, because a project can use this name for its own code. The guards and `loop doctor` still read vendored tests that git tracks. So the doctor can show more tests than `loop init` counted.
 - **`kotlin` and `swift` are in the list when they have tests.** The guards always read them. The name shows the user what the guards read.
 - **The count has a limit.** It stops after 5 seconds, or after 2 seconds for one language. It tries no glob on a file whose extension is of no known language. When a count stops before the first test, `loop init` still writes the language if it has test files.
 - **No test gives no `deny`.** The deny guards pass when they read no test. An active `deny` would then look like a proof that no test was lost. So `deny` and `languages` are a comment that tells the user how to turn them on. After a yes to auto merge, the comment says that auto merge is held.
@@ -4920,15 +4955,27 @@ A `command` check with `resource: ios-simulator` can leave the sandbox through C
 
 - **The build is closed.** `xcodebuild build-for-testing` runs in the check profile with no resource, so agent build scripts never reach CoreSimulator. Loop runs `xcodebuild test-without-building` on the host.
 - **The simulator profile is the boundary.** Loop loads a library into `launchd_sim` that applies `sim_device.sb`. Every process of the simulator inherits this profile. macOS applies one profile to a process, so the kernel refuses the app profile there.
-- **The app profile is the second line.** Loop adds a library to each binary of the staged products. It applies `app_confined.sb` to a process that the simulator profile did not reach. A process that no profile confines ends with exit code 78.
+- **The app profile is the second line.** Loop adds a library to each binary of the staged products. It applies `app_confined.sb` to a process that the simulator profile did not reach. A process that loads this library and that no profile confines ends with exit code 78. `launchd_sim` does the same check, in the library of the simulator profile. A process that loads neither library, such as an Apple process, has no check of its own.
 - **The audit fails closed.** Loop refuses a binary that can run code before this library, or that can load another library in its place.
+- **An extension can search the frameworks of its app.** The audit accepts a search path with `..` only for the executable of an extension, and only inside its own `.app`. The audit reads each binary there. A library or a test bundle gets no such path, because its host decides where the path leads.
+- **Loop removes two search paths that Xcode adds.** `PackageFrameworks` is an absolute path for Swift packages, and the agent can write this folder. The extension of a watch app has a path out of the watch app. Loop deletes both from the staged copy, and does not accept them in the audit.
+- **The audit covers the staged files only.** Code that runs in the simulator can load a library, or start a program, that Loop did not audit. Only the simulator profile confines it then, because the process comes from the confined `launchd_sim`.
+- **`DYLD_INSERT_LIBRARIES` keeps the two paths that Xcode writes.** `xcodebuild` refuses tests hosted in an app without them. Loop drops every other entry. If the app holds a file at one of these paths, Loop audits it as each other binary.
+- **Only `launchd_sim` loads the library of the simulator profile.** CoreSimulator lists `DYLD_INSERT_LIBRARIES` in the boot file of the simulator. `launchd_sim` would then give Loop's value to each process, in place of the value that `xcodebuild` sets. The library disables this entry in the file. The processes still inherit the profile.
+- **No library takes the name of Loop's library.** macOS gives a loaded library to each binary that asks for its name. Loop refuses a library with this name, because it could stand in for the confinement.
+- **Links stay in their bundle.** Loop resolves each symbolic link as macOS does. A nested `.app` can be installed alone, so its links must stay inside it.
 - **No parallel testing.** `xcodebuild` boots its own clones of the simulator for parallel tests. These clones do not get the simulator profile, so Loop turns parallel testing off.
 - **The network is closed, DNS included.** A process of the simulator connects only to the Unix sockets of the simulator. It does not reach the DNS resolver or the SSH agent of the host. `allow_localhost: true` opens the ports of `localhost`.
 - **Auto merge.** `sandbox_mode: sandboxed`, the default, permits auto merge. `sandbox_mode: unconfined` fails the condition `unconfined_simulator`.
-- **`run_ui_tests` runs the check inside the turn.** An attempt has one run at a time. A call waits 120 seconds, then answers `running`. The next call with the same filters gets the result. A result of other filters is never the answer.
+- **`run_ui_tests` runs the check inside the turn.** An attempt has one run at a time. A call waits 120 seconds, then answers `running`. The next call with the same filters gets the result. A result of other filters is never the answer. The answer has no `exit_code` when the check could not run.
 - **The run stops with the turn.** Loop stops it when the turn or the attempt ends, and waits for at most 10 seconds. A call that arrives after this starts nothing.
+- **The output of `xcodebuild` stays in the staging folder.** By default, each run leaves a new folder in the DerivedData of the user, because the staged products have a new path each time. So Loop passes `-derivedDataPath` and `-resultBundlePath`, both in the staging folder. Without the second option, a run that stops before the tests leaves a result bundle in the temporary folder of the user.
+- **No sandboxed process writes the staging folder.** `xcodebuild` runs outside the sandbox, so another process must not replace this folder with a link. The profiles of the agent, of the checks and of the simulator deny writes there. A process with no profile, such as the app with `sandbox_mode: unconfined`, can already write all that the user can.
+- **The staging folder goes with the run.** Loop deletes it at the end of the run, also after a failure, a timeout or a cancel. If the delete fails, the output of the check names the folder. A cancelled check has no output, so nothing names the folder then. If Loop itself is killed, the folder stays in `/private/tmp`. Loop never deletes a folder in the DerivedData of the user.
+- **The run ends with its simulator.** Only the boot by Loop loads the simulator profile. If the simulator stops, `xcodebuild` can boot it again without the profile. So Loop finds the `launchd_sim` of its own boot, and starts no test unless there is exactly one. Loop then checks five times per second that this process is alive. When the process ends, Loop stops `xcodebuild` and deletes the simulator at the same time. Loop tries the delete again for about 10 seconds.
+- **A run whose simulator stopped never passes.** Its result has no exit code, even when the tests passed. `sandbox_mode: unconfined` has no profile to lose, so Loop does not watch that simulator.
 
-The tests are in `plugins/resource-ios/src/test/kotlin/loop/resource/ios/` (`MachOTest.kt`, `XctestrunSanitizerTest.kt`, `ConfinedIosTestRunnerTest.kt` and `SimboxBuilderMacTest.kt`) and in `spec-core/src/test/kotlin/loop/core/verify/IosUiTestConfigAndBrokerTest.kt`. No automated test boots a simulator with the profiles.
+The tests are in `plugins/resource-ios/src/test/kotlin/loop/resource/ios/` (`MachOTest.kt`, `XctestrunSanitizerTest.kt`, `ConfinedIosTestRunnerTest.kt`, `SimulatorWatchTest.kt`, `NoTestRunTest.kt`, `TestRunOutputTest.kt` and `SimboxBuilderMacTest.kt`) and in `spec-core/src/test/kotlin/loop/core/verify/IosUiTestConfigAndBrokerTest.kt`. No automated test boots a simulator with the profiles. `NoTestRunTest.kt`, `TestRunOutputTest.kt` and `SimboxBuilderMacTest.kt` need macOS, and no GitHub job runs them there. After a change to this module, run `./gradlew :plugins:resource-ios:test` on a Mac.
 
 ## Spec changes log
 

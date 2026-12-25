@@ -2,6 +2,10 @@ package loop.resource.ios
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,6 +33,7 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -84,7 +89,7 @@ public fun interface ClosedBuildExecutor {
  *    injects `LC_LOAD_DYLIB @rpath/s.dylib` into every non-system Mach-O (failing closed on `__interpose`, external
  *    dylibs, unsafe `LC_RPATH`, or missing header pad), ad-hoc re-signs inside-out, and sanitizes `.xctestrun`.
  * 3. Boots a fresh ephemeral simulator (confined via Layer 2 `launchd_sim` when `sandboxed = true`), runs only
- *    `xcodebuild test-without-building`, and always shuts down and deletes the ephemeral simulator and staging folder.
+ *    `xcodebuild test-without-building`, ends the run if that `launchd_sim` ends, and always shuts down and deletes the ephemeral simulator and staging folder.
  */
 public class ConfinedIosTestRunner(
     private val hostHome: Path,
@@ -93,14 +98,32 @@ public class ConfinedIosTestRunner(
     private val stageRoot: Path = Path.of("/private/tmp"),
     private val hostArch: String = SimboxBuilder.detectHostArch(),
     private val launcher: ProcessGroupLauncher = ProcessGroupLauncher(),
+    /** The running `launchd_sim` processes of a simulator, by its UDID; a seam for tests. */
+    private val launchdSims: (String) -> List<ProcessHandle> = LaunchdSim::running,
+    /** The longest try to delete a simulator that stopped during the tests; a seam for tests. */
+    private val deleteTimeout: Duration = 10.seconds,
 ) {
-    /** Runs the full pipeline for [spec] in [workspace], using [closedBuild] for Step 1. */
-    @OptIn(ExperimentalPathApi::class)
+    /** Runs the full pipeline for [spec] in [workspace], using [closedBuild] for Step 1. The output names a staging folder left behind. */
     public suspend fun run(
         spec: IosTestSpec,
         workspace: Path,
         buildEnv: Map<String, String>,
         closedBuild: ClosedBuildExecutor,
+    ): IosTestOutcome {
+        var left: Path? = null
+        val outcome = runPipeline(spec, workspace, buildEnv, closedBuild) { left = it }
+        val stage = left ?: return outcome
+        return outcome.copy(output = "${outcome.output}\nLoop could not delete its folder $stage".trimStart())
+    }
+
+    /** The pipeline of [run]; [onStageLeft] gets the staging folder when its delete failed. */
+    @OptIn(ExperimentalPathApi::class)
+    private suspend fun runPipeline(
+        spec: IosTestSpec,
+        workspace: Path,
+        buildEnv: Map<String, String>,
+        closedBuild: ClosedBuildExecutor,
+        onStageLeft: (Path) -> Unit,
     ): IosTestOutcome {
         val started = TimeSource.Monotonic.markNow()
         val remainingMs = { (spec.timeoutMs - started.elapsedNow().inWholeMilliseconds).coerceAtLeast(1_000L) }
@@ -247,18 +270,13 @@ public class ConfinedIosTestRunner(
                 } else {
                     hostEnv
                 }
-            val bootXcrun = Xcrun(bootEnv, launcher, stageDir)
-            runInterruptible(Dispatchers.IO) {
-                bootXcrun.run(listOf("simctl", "boot", udid), 120.seconds)
-                bootXcrun.run(listOf("simctl", "bootstatus", udid, "-b"), 180.seconds)
-            }
 
             // Step 4: Run only xcodebuild test-without-building against the staged xctestrun.
-            val testArgv = testWithoutBuildingArgs(stagedXctestrun, udid, spec.onlyTesting)
-            val testResult = runHostProcess(testArgv, stageDir, hostEnv, remainingMs())
+            val testArgv = testWithoutBuildingArgs(stagedXctestrun, udid, stageDir, spec.onlyTesting)
+            val testResult = bootAndTest(udid, Xcrun(bootEnv, launcher, stageDir), spec.sandboxed, testArgv, stageDir, remainingMs)
             val sanitizedOutput =
                 IosTestOutput
-                    .summarize(testResult.output, testResult.exitCode)
+                    .summarize(withoutResultBundle(testResult.output, stageDir), testResult.exitCode)
                     .replace(stageDir.toString(), "<staged>")
             return IosTestOutcome(
                 exitCode = testResult.exitCode,
@@ -267,8 +285,7 @@ public class ConfinedIosTestRunner(
                 timedOut = testResult.timedOut,
                 startError =
                     testResult.startError
-                        ?: "no test ran: the scheme or only_testing matches none"
-                            .takeIf { testResult.exitCode == 0 && IosTestOutput.ranNoTest(testResult.output) },
+                        ?: if (testResult.exitCode == 0) IosTestOutput.noTestReason(testResult.output) else null,
             )
         } catch (e: CancellationException) {
             throw e
@@ -289,10 +306,105 @@ public class ConfinedIosTestRunner(
                         runCatching { cleanup.run(listOf("simctl", "delete", id), 30.seconds) }
                     }
                 }
-                runCatching { stageDir.deleteRecursively() }
+                runCatching { stageDir.deleteRecursively() }.onFailure { onStageLeft(stageDir) }
             }
         }
     }
+
+    /**
+     * Boots the simulator [udid] with [xcrun], then runs [testArgv] on it. Only this boot loads Loop's profile, and
+     * `xcodebuild` boots a simulator that stopped again: when [confined], the run ends with the `launchd_sim` of this boot,
+     * and the simulator is deleted at once. The outcome then has no exit code, for one of 0 would pass the check.
+     */
+    internal suspend fun bootAndTest(
+        udid: String,
+        xcrun: Xcrun,
+        confined: Boolean,
+        testArgv: List<String>,
+        cwd: Path,
+        remainingMs: () -> Long,
+    ): IosBuildOutcome {
+        val launchd =
+            runInterruptible(Dispatchers.IO) {
+                xcrun.run(listOf("simctl", "boot", udid), 120.seconds)
+                val found = if (confined) launchdSims(udid) else emptyList()
+                if (confined && found.size != 1) {
+                    throw IOException("the booted simulator has ${found.size} launchd_sim processes, Loop watches exactly one")
+                }
+                xcrun.run(listOf("simctl", "bootstatus", udid, "-b"), 180.seconds)
+                found.singleOrNull()
+            } ?: return runHostProcess(testArgv, cwd, hostEnv, remainingMs())
+
+        val output = StringBuffer()
+        var deleted = true
+        val result =
+            whileAlive(launchd, onEnd = { deleted = runInterruptible(Dispatchers.IO) { deleteStopped(udid) } }) {
+                runHostProcess(testArgv, cwd, hostEnv, remainingMs(), output)
+            }
+        if (result != null) return result
+        val left = if (deleted) "" else ". Loop could not delete it: run `xcrun simctl delete $udid`"
+        return IosBuildOutcome(null, output.toString(), startError = "the simulator stopped before the end of the tests$left")
+    }
+
+    /** The result of [block], or null once [process] ended, even right at its end: [block] is then cancelled while [onEnd] runs. */
+    private suspend fun <T : Any> whileAlive(
+        process: ProcessHandle,
+        onEnd: suspend () -> Unit,
+        block: suspend () -> T,
+    ): T? =
+        coroutineScope {
+            if (!process.isAlive) {
+                onEnd()
+                return@coroutineScope null
+            }
+            val work = async { block() }
+            val watcher =
+                launch {
+                    while (process.isAlive) delay(WATCH_INTERVAL)
+                    work.cancel()
+                    onEnd()
+                }
+            work.join()
+            if (process.isAlive) {
+                watcher.cancel()
+                work.await()
+            } else {
+                watcher.join()
+                null
+            }
+        }
+
+    /**
+     * Deletes the simulator [udid], whose confined `launchd_sim` ended, and ends the `launchd_sim` of any later boot.
+     * Tries again until [deleteTimeout] passed, for a boot may be on its way; false when something of the simulator may
+     * be left.
+     */
+    private fun deleteStopped(udid: String): Boolean {
+        val xcrun = Xcrun(hostEnv, launcher, stageRoot)
+        val started = TimeSource.Monotonic.markNow()
+        val left = { deleteTimeout - started.elapsedNow() }
+        while (left().isPositive()) {
+            attempt { launchdSims(udid).forEach { it.destroyForcibly() } }
+            // The simulator is shut down by now, unless it boots again: only then does the delete need a shutdown first.
+            attempt { xcrun.run(listOf("simctl", "delete", udid), left()) }
+                ?: attempt { xcrun.run(listOf("simctl", "shutdown", udid), left()) }
+            if (attempt { xcrun.devices(left()).none { it.udid == udid } && launchdSims(udid).isEmpty() } == true) return true
+            Thread.sleep(WATCH_INTERVAL.inWholeMilliseconds)
+        }
+        return false
+    }
+
+    /** The result of [block], null when it failed. An interrupt goes through: the run was cancelled. */
+    private fun <T : Any> attempt(block: () -> T): T? =
+        try {
+            block()
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
 
     private fun stageAndConfine(
         udid: String,
@@ -304,7 +416,7 @@ public class ConfinedIosTestRunner(
         allowLocalhost: Boolean,
     ): Path {
         copyAppBundles(productsSrc, stagedProducts, stripPreviewDylib = true)
-        MachO.auditBundleSymlinks(stagedProducts).getOrThrow()
+        auditLinks(stagedProducts)
         MachO.auditNameUnused(stagedProducts, SIMBOX_FILE).getOrThrow()
         thinUniversalMachOs(stagedProducts)
 
@@ -332,11 +444,7 @@ public class ConfinedIosTestRunner(
                 Files.copy(artifacts.appDylib, fw.resolve(SIMBOX_FILE), StandardCopyOption.REPLACE_EXISTING)
             }
 
-        // Audit and inject LC_LOAD_DYLIB @rpath/s.dylib into every Mach-O but Loop's own copies, the only ones of that name.
-        val machOs = findMachOs(stagedProducts).filter { it.name != SIMBOX_FILE }
-        for (binary in machOs) {
-            MachO.injectLoadDylib(binary, MachO.SIMBOX_INSTALL_NAME).getOrThrow()
-        }
+        auditAndInject(stagedProducts)
 
         // Ad-hoc re-sign inside-out.
         resignInsideOut(stagedProducts)
@@ -344,6 +452,18 @@ public class ConfinedIosTestRunner(
         // Write sanitized xctestrun.
         XctestrunSanitizer.sanitizeFile(xctestrunSrc, stagedXctestrun, stripUntrustedEnv = true).getOrThrow()
         return artifacts.launchdDylib
+    }
+
+    /** Audits the links of each bundle of [stagedProducts] on its own: installed on the simulator, it has no neighbour. */
+    internal fun auditLinks(stagedProducts: Path) {
+        stagedProducts.listDirectoryEntries().forEach { MachO.auditBundleSymlinks(it).getOrThrow() }
+    }
+
+    /** Audits every Mach-O of [stagedProducts] and makes it load `s.dylib`, except Loop's own copies, the only ones of that name. */
+    internal fun auditAndInject(stagedProducts: Path) {
+        for (binary in findMachOs(stagedProducts).filter { it.name != SIMBOX_FILE }) {
+            MachO.injectLoadDylib(binary, MachO.SIMBOX_INSTALL_NAME, stagedProducts.relativize(binary)).getOrThrow()
+        }
     }
 
     private fun stageUnconfined(
@@ -526,8 +646,8 @@ public class ConfinedIosTestRunner(
         cwd: Path,
         env: Map<String, String>,
         timeoutMs: Long,
+        output: StringBuffer = StringBuffer(),
     ): IosBuildOutcome {
-        val output = StringBuilder()
         var exitCode: Int? = null
         var spawnFailed: String? = null
         val finished =
@@ -536,7 +656,7 @@ public class ConfinedIosTestRunner(
                     when (event) {
                         is ProcessEvent.Line -> {
                             if (event.stream == Stream.Stdout || event.stream == Stream.Stderr) {
-                                output.appendLine(event.text)
+                                output.append(event.text).append('\n')
                             }
                         }
                         is ProcessEvent.Exited -> exitCode = event.exitCode
@@ -565,6 +685,21 @@ public class ConfinedIosTestRunner(
         val parsed = runCatching { JSON.decodeFromString<DeviceTypeList>(text) }.getOrNull() ?: return null
         val iphones = parsed.devicetypes.filter { it.name.startsWith("iPhone") }
         return iphones.lastOrNull()?.identifier?.let { it to requestedRuntime }
+    }
+
+    /** [output] without the lines that only say where the result bundle of [stageDir] is: it is deleted with the run. */
+    private fun withoutResultBundle(
+        output: String,
+        stageDir: Path,
+    ): String {
+        // xcodebuild may print the path without its /private.
+        val bundle = "/${stageDir.name}/$RESULT_BUNDLE"
+        return output
+            .lines()
+            .filterNot { line ->
+                val text = line.trim()
+                text in RESULT_BUNDLE_HEADINGS || (text.startsWith("/") && text.endsWith(bundle))
+            }.joinToString("\n")
     }
 
     /** True when [folder] exists and no link on the way takes it out of [workspace], which agent code can write. */
@@ -629,6 +764,9 @@ public class ConfinedIosTestRunner(
         private const val STAGE_PREFIX = "loop-ios-stage-"
         private const val EPHEMERAL_PREFIX = "loop-ios-test-"
         private const val SIMBOX_FILE = "s.dylib"
+        private const val RESULT_BUNDLE = "result.xcresult"
+        private val RESULT_BUNDLE_HEADINGS = setOf("Writing result bundle at path:", "Test session results, code coverage, and logs:")
+        private val WATCH_INTERVAL = 200.milliseconds
         private val JSON = Json { ignoreUnknownKeys = true }
 
         /**
@@ -702,10 +840,15 @@ public class ConfinedIosTestRunner(
                 add("OTHER_SWIFT_FLAGS=\$(inherited) -Xfrontend -disable-sandbox")
             }
 
-        /** Builds the host-side `xcodebuild test-without-building` argument list. */
+        /**
+         * Builds the host-side `xcodebuild test-without-building` argument list. `xcodebuild` writes its logs and results in
+         * [outputDir], a folder of Loop: by default each run leaves a new folder in the user's DerivedData, and one that
+         * stops before the tests leaves a result bundle in the user's temporary folder.
+         */
         public fun testWithoutBuildingArgs(
             xctestrun: Path,
             udid: String,
+            outputDir: Path,
             onlyTesting: List<String> = emptyList(),
         ): List<String> =
             buildList {
@@ -715,6 +858,10 @@ public class ConfinedIosTestRunner(
                 add(xctestrun.toString())
                 add("-destination")
                 add("id=$udid")
+                add("-derivedDataPath")
+                add(outputDir.resolve("DerivedData").toString())
+                add("-resultBundlePath")
+                add(outputDir.resolve(RESULT_BUNDLE).toString())
                 // Clones of the simulator would boot without Loop's launchd_sim confinement.
                 add("-parallel-testing-enabled")
                 add("NO")
@@ -736,11 +883,22 @@ public object IosTestOutput {
     private val COUNT = Regex("""(?:Executed|Test run with) (\d+) tests?\b""")
     private val PASSED_CASE = Regex("""Test [Cc]ase '.+' passed""")
 
-    /** True when [raw] counts its tests and every count is 0: `xcodebuild` exits 0 when its filters match nothing. */
+    /**
+     * True when [raw] names no test that ran, neither in a count above 0 nor in a passed case: `xcodebuild` exits 0 when
+     * its filters match nothing. Output with no count proves no test either.
+     */
     public fun ranNoTest(raw: String): Boolean {
-        val counts = COUNT.findAll(raw).map { it.groupValues[1].trimStart('0') }.toList()
-        return counts.isNotEmpty() && counts.all { it.isEmpty() } && !PASSED_CASE.containsMatchIn(raw)
+        val counts = COUNT.findAll(raw).map { it.groupValues[1].trimStart('0') }
+        return counts.all { it.isEmpty() } && !PASSED_CASE.containsMatchIn(raw)
     }
+
+    /** Why the run of [raw] proves nothing, null when a test ran. Only a count of 0 says that the filters match nothing. */
+    internal fun noTestReason(raw: String): String? =
+        when {
+            !ranNoTest(raw) -> null
+            COUNT.containsMatchIn(raw) -> "no test ran: the scheme or only_testing matches none"
+            else -> "no test ran: xcodebuild reported no test"
+        }
 
     public fun summarize(
         raw: String,
@@ -748,7 +906,7 @@ public object IosTestOutput {
         maxLines: Int = 25,
     ): String {
         val lines = raw.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
-        if (lines.isEmpty()) return if (exitCode == 0) "Tests passed." else "Tests failed (exit $exitCode)."
+        if (lines.isEmpty()) return if (exitCode == 0) "xcodebuild printed nothing." else "Tests failed (exit $exitCode)."
         val interesting = lines.filter { IMPORTANT.containsMatchIn(it) }
         // A run that failed before any test ran prints only its closing banner among these: its reason is in the tail.
         val explains = if (exitCode == 0) interesting.isNotEmpty() else interesting.any { !it.startsWith("** ") }

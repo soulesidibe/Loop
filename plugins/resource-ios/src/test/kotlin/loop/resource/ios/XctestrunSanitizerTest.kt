@@ -61,6 +61,35 @@ class XctestrunSanitizerTest {
     }
 
     @Test
+    fun `keeps only the libraries Xcode inserts to run tests hosted in an app`() {
+        val xcode = "__TESTHOST__/Frameworks/libXCTestBundleInject.dylib"
+        val libRpac = "/usr/lib/libRPAC.dylib"
+        val cases =
+            mapOf(
+                "$xcode:$libRpac" to "$xcode:$libRpac",
+                xcode to xcode,
+                "/tmp/evil.dylib:$xcode" to xcode,
+                "$xcode:__TESTHOST__/Frameworks/evil.dylib" to xcode,
+                "$xcode:__TESTROOT__/evil.dylib" to xcode,
+                "__TESTHOST__/Frameworks/../libXCTestBundleInject.dylib" to null,
+                "__TESTROOT__/Frameworks/libXCTestBundleInject.dylib" to null,
+                "/usr/lib/libRPAC.dylib/../../../tmp/evil.dylib" to null,
+                " $xcode" to null,
+                "$xcode " to null,
+                "$xcode\\n/tmp/evil.dylib" to null,
+                "" to null,
+            )
+        for ((value, kept) in cases) {
+            val env = """{ "DYLD_INSERT_LIBRARIES": "$value" }"""
+            val raw = """{ "AppTests": { "EnvironmentVariables": $env, "TestingEnvironmentVariables": $env } }"""
+            val target = XctestrunSanitizer.sanitizeJson(Json.parseToJsonElement(raw) as JsonObject).getOrThrow()["AppTests"] as JsonObject
+            assertNull(target["EnvironmentVariables"])
+            val testingEnv = target["TestingEnvironmentVariables"] as JsonObject
+            assertEquals(kept, (testingEnv["DYLD_INSERT_LIBRARIES"] as JsonPrimitive?)?.content, value)
+        }
+    }
+
+    @Test
     fun `sanitizes FormatVersion 2 xctestplan xctestrun`() {
         val raw =
             Json.parseToJsonElement(

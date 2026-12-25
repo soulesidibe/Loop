@@ -2,13 +2,16 @@ package loop.resource.ios
 
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
+import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -39,12 +42,13 @@ class ConfinedIosTestRunnerTest {
     }
 
     @Test
-    fun `testWithoutBuildingArgs uses only xctestrun, destination udid, and validated only-testing filters`() {
+    fun `testWithoutBuildingArgs uses only xctestrun, destination udid, Loop's output folder, and validated only-testing filters`() {
         val xctestrun = root.resolve("run.xctestrun")
         val args =
             ConfinedIosTestRunner.testWithoutBuildingArgs(
                 xctestrun,
                 "11111111-2222-3333-4444-555555555555",
+                root,
                 listOf("AppUITests/HomeTests/testTap", "AppTests"),
             )
 
@@ -56,6 +60,10 @@ class ConfinedIosTestRunnerTest {
                 xctestrun.toString(),
                 "-destination",
                 "id=11111111-2222-3333-4444-555555555555",
+                "-derivedDataPath",
+                root.resolve("DerivedData").toString(),
+                "-resultBundlePath",
+                root.resolve("result.xcresult").toString(),
                 "-parallel-testing-enabled",
                 "NO",
                 "-only-testing:AppUITests/HomeTests/testTap",
@@ -92,6 +100,44 @@ class ConfinedIosTestRunnerTest {
             assertEquals(65, outcome.exitCode)
             assertTrue("cannot find 'foo' in scope" in outcome.output, outcome.output)
         }
+
+    @Test
+    fun `auditAndInject reads each binary in its place, so only an extension may search the frameworks of its app`() {
+        val runner = ConfinedIosTestRunner(hostHome = root)
+        val climbing = syntheticMachO(rpaths = listOf(EXTENSION_RPATH))
+
+        fun stage(vararg binaries: String): Path {
+            val products = Files.createTempDirectory(root, "products")
+            for (binary in binaries) products.resolve(binary).also { it.parent.createDirectories() }.writeBytes(climbing)
+            return products
+        }
+
+        val good = stage("App.app/PlugIns/W.appex/W")
+        runner.auditAndInject(good)
+        val widget = Path.of("App.app/PlugIns/W.appex/W")
+        assertTrue(MachO.SIMBOX_INSTALL_NAME in MachO.audit(good.resolve(widget), widget).getOrThrow().strongDylibs)
+
+        for (binary in listOf("App.app/App", "App.app/W.appex/W")) {
+            val failure = assertFailsWith<IOException> { runner.auditAndInject(stage("App.app/PlugIns/W.appex/W", binary)) }
+            assertTrue("$binary: disallowed LC_RPATH" in failure.message.orEmpty(), failure.message)
+        }
+    }
+
+    @Test
+    fun `auditLinks refuses a link from one bundle to its neighbour`() {
+        val runner = ConfinedIosTestRunner(hostHome = root)
+        val products = root.resolve("products")
+        // No .app holds the link, so only the audit of each bundle on its own sees that it leaves one.
+        val tests = products.resolve("Tests.xctest/Real").createDirectories().parent
+        products.resolve("Kit.framework").createDirectories()
+        Files.createSymbolicLink(tests.resolve("Inside"), Path.of("Real"))
+        runner.auditLinks(products)
+
+        Files.createSymbolicLink(tests.resolve("Frameworks"), Path.of("../Kit.framework"))
+        assertTrue(MachO.auditBundleSymlinks(products).isSuccess)
+        val failure = assertFailsWith<IOException> { runner.auditLinks(products) }
+        assertTrue("escapes" in failure.message.orEmpty(), failure.message)
+    }
 
     @Test
     fun `an xctestrun of an earlier build never stands for this one's`() =
@@ -146,7 +192,16 @@ class ConfinedIosTestRunnerTest {
         assertFalse(IosTestOutput.ranNoTest("$none\nTest run with 3 tests in 1 suite passed after 0.1 seconds."))
         assertFalse(IosTestOutput.ranNoTest("$none\nTest case 'Cart/total()' passed on 'iPhone 17' (0.001 seconds)"))
         assertFalse(IosTestOutput.ranNoTest("Executed 10 tests, with 0 failures (0 unexpected) in 1.0 (1.1) seconds"))
-        assertFalse(IosTestOutput.ranNoTest("** TEST EXECUTE SUCCEEDED **"))
+    }
+
+    @Test
+    fun `a run that reports no test at all ran no test`() {
+        assertTrue(IosTestOutput.ranNoTest("** TEST EXECUTE SUCCEEDED **"))
+        assertTrue(IosTestOutput.ranNoTest(""))
+        assertFalse(IosTestOutput.ranNoTest("Test case 'Cart/total()' passed on 'iPhone 17' (0.001 seconds)"))
+        assertEquals("no test ran: xcodebuild reported no test", IosTestOutput.noTestReason("** TEST EXECUTE SUCCEEDED **"))
+        assertEquals(null, IosTestOutput.noTestReason("Executed 1 test, with 0 failures (0 unexpected) in 1.0 (1.1) seconds"))
+        assertFalse("passed" in IosTestOutput.summarize("", exitCode = 0))
     }
 
     @Test

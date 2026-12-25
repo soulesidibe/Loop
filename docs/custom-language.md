@@ -110,7 +110,7 @@ Never open a folder that holds a login, such as `~/.config` or `~/.aws`. `loop i
 
 The test guards refute a result that deletes tests, skips tests or weakens assertions. For a language that Loop knows, its name is enough: `languages: [python]`. The [list of these languages](spec-decisions.md#the-languages-a-workflow-names-in-guardslanguages-extension) is in the decisions.
 
-On macOS, `loop init` counts the tests in the files that git tracks. When it finds tests in the languages that Loop knows, it turns on the guards for these languages. The guards then read no test of another language, until you add its patterns.
+On macOS, `loop init` counts the tests in the files that git tracks. When it finds tests in the languages that Loop knows, it turns on the guards for these languages. The guards then read no test of another language, until you add it. When you add tests in another language that Loop knows, `loop doctor` and `loop run` warn you. For a language that Loop does not know, there is no warning.
 
 For any other language, describe its tests. When `loop init` finds no test, it writes the example below as a comment. To use it:
 
@@ -185,8 +185,9 @@ Keep the lines that `loop init` wrote. When your check command runs a script of 
    ```
 
 3. Compare this number with the number of tests that your tool runs. If Loop finds no test, `loop doctor` warns and names the key to check.
-4. Put the label `ready-for-agent` on a small issue, and run `loop run --once`.
-5. Run `loop trace <issue>`. It shows the result of the check, the refused hosts and the denied paths.
+4. Read the last lines of `loop doctor`. They show [each part of Loop, `on` or `off`](self-hosting.md#the-parts-that-are-on-and-off).
+5. Put the label `ready-for-agent` on a small issue, and run `loop run --once`.
+6. Run `loop trace <issue>`. It shows the result of the check, the refused hosts and the denied paths.
 
 ## Examples
 

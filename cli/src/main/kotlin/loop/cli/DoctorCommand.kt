@@ -11,6 +11,7 @@ import loop.api.IssueTextTrust
 import loop.api.RunnerDoctorCheck
 import loop.api.RunnerSandbox
 import loop.api.SecretRedactor
+import loop.cli.starter.ActionsWorkflows
 import loop.core.secrets.KeychainError
 import loop.core.secrets.KeychainReference
 import loop.core.template.TemplateEngine
@@ -21,6 +22,7 @@ import loop.core.verify.TestCounts
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.ConfigValue
+import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.GuardsConfig
 import loop.core.workflow.NamedTestLanguages
 import loop.core.workflow.TestLanguage
@@ -28,6 +30,7 @@ import loop.core.workflow.WorkflowFile
 import loop.core.workflow.WorkspaceGitMode
 import loop.core.workspace.CloneGitVersion
 import loop.core.workspace.WorkspaceClones
+import loop.tracker.github.BranchRules
 import loop.tracker.github.GitHubTracker
 import loop.tracker.github.GitHubTrackerSettings
 import java.io.File
@@ -166,14 +169,27 @@ class DoctorCommand(
     private val machine: () -> DoctorMachine = { DoctorMachine.of(host) },
     /** The sandbox the runner of a workflow gets, [runnerSandboxFor] it; tests give one that starts no process. */
     private val runnerSandbox: (WorkflowFile) -> Result<RunnerSandbox?> = { runnerSandboxFor(it, host) },
+    /** The rules of the base branch on GitHub, [baseBranchRules]; tests give one that sends no request. */
+    private val branchRules: (WorkflowFile, String, (Map<String, String>) -> Unit) -> BranchRules = { workflow, base, learn ->
+        baseBranchRules(workflow, base, host, learn)
+    },
 ) : GuardedCommand("doctor", host),
-    RunnerSignInReport {
+    RunnerSignInReport,
+    PartsReport {
     /**
      * Loop-545: true once a run found the sign in line of the workflow's runner `ok`, the login in the agent home of its
      * sandbox when it has one. False before a run, and when the line is missing, fails, warns or cannot be checked.
      */
     override var runnerSignedIn: Boolean = false
         private set
+
+    override var partsHeld: Boolean = false
+
+    override var parts: List<String> = emptyList()
+        private set
+
+    /** The tests that [guardLines] counted for the `code` kind, null when it could not. */
+    private var codeCounts: List<TestCount>? = null
 
     private val workflowPath by argument(
         name = "path-to-WORKFLOW.md",
@@ -228,7 +244,8 @@ class DoctorCommand(
         }
         if (draft != null) lines += readerLines(draft)
         draft?.let { androidSdkLine(it) }?.let { lines += it }
-        if (draft != null) lines += guardsBaseLines(draft) + guardLines(draft)
+        val unread = draft?.let { unreadTestsLines(it) }.orEmpty()
+        if (draft != null) lines += guardsBaseLines(draft) + guardLines(draft) + unread
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
         // Lines name secrets, never their values; the redactor is a second guard over the values read.
@@ -243,10 +260,90 @@ class DoctorCommand(
                         .filterValues { it.length >= SecretRedactor.MIN_SECRET_LENGTH },
                 )
             }
+        // Read here, so that the redactor knows each secret of the read before the first line prints.
+        if (path != null) {
+            val found =
+                try {
+                    draft?.let { WorkflowParts(it, partsFacts(it, unread.isNotEmpty(), values::learn)).lines() }
+                        ?: listOf(WorkflowParts.NOT_LOADED)
+                } catch (e: Exception) {
+                    // The checks below still print. By its class alone, since a message could hold a value.
+                    listOf(WorkflowParts.notRead(e))
+                }
+            parts = listOf(WorkflowParts.TITLE) + found.map { line -> line.render { redact(values.redact(it)) } }
+        }
         lines.forEach { echo(redact(values.redact(it.render()))) }
         val failed = lines.count { it.status == Status.FAIL }
         echo(summary(failed, lines.count { it.status == Status.WARN }))
+        // They say what the workflow does, not whether a check passed, so they change neither the summary nor the exit code.
+        if (!partsHeld) parts.forEach { echo(it) }
         if (failed > 0) throw ProgramResult(EXIT_STARTUP)
+    }
+
+    /** What the lines of the parts of [workflow] need from the project, the machine and GitHub, read only. */
+    private fun partsFacts(
+        workflow: WorkflowFile,
+        unread: Boolean,
+        learn: (Map<String, String>) -> Unit,
+    ): PartsFacts {
+        val folder = workflow.path.parent
+        val git = WorkspaceGit(host.rawEnv, timeout = GUARDS_GIT_TIMEOUT)
+        val read = { args: Array<String> ->
+            try {
+                git
+                    .run(folder, *args)
+                    .takeIf { it.code == 0 }
+                    ?.stdout
+                    ?.trim()
+            } catch (e: IOException) {
+                null
+            }
+        }
+        val base = pullRequestBase(workflow)?.second
+        val top = read(arrayOf("rev-parse", "--show-toplevel"))
+        val current = read(arrayOf("symbolic-ref", "--quiet", "--short", "HEAD"))
+        return PartsFacts(
+            mac = host.osName.startsWith("Mac"),
+            counts = codeCounts,
+            unread = unread,
+            remotes = read(arrayOf("remote", "-v"))?.let(::remotesOf),
+            reviewer = reviewerProblem(workflow),
+            // The folder has the workflow files of the branch checked out, and a pull request runs those of its base.
+            workflows = if (top != null && base != null && current == base) ActionsWorkflows.of(Path(top), base) else null,
+            rules = base?.let { branchRules(workflow, it, learn) },
+        )
+    }
+
+    /** The URL of each remote in the output of `git remote -v`, by its name. */
+    private fun remotesOf(listed: String): Map<String, String> =
+        listed
+            .lines()
+            .filter { '\t' in it }
+            .associate { it.substringBefore('\t') to it.substringAfter('\t').substringBeforeLast(" (") }
+
+    /** Why the merge risk reviewer of [workflow] cannot run, its login in the sandbox included; null when it can or none is set. */
+    private fun reviewerProblem(workflow: WorkflowFile): ReviewerProblem? {
+        val delivery =
+            workflow.config.kinds
+                ?.code
+                ?.delivery ?: return null
+        if (delivery.policy != DeliveryPolicy.Auto || delivery.pullRequest?.merge == null || delivery.risk.reviewer == null) return null
+        riskReviewerProblem(workflow, host.rawEnv)?.let { return it }
+        val sandbox =
+            runnerSandbox(workflow).getOrElse {
+                return ReviewerProblem(
+                    "Loop cannot build the sandbox, so it cannot check the sign in",
+                    "fix the runner line first",
+                    known = false,
+                )
+            }
+        return reviewerLoginRefusal(riskReviewerRuntime(workflow), workflow, sandbox, host.rawEnv)
+            ?.let { refusal ->
+                // The refusal ends with the command to run, which is the fix here.
+                val at = refusal.lastIndexOf("run `")
+                if (at <= 0) return ReviewerProblem(refusal, "sign the reviewer's CLI in as the message says")
+                ReviewerProblem(refusal.take(at).trimEnd(' ', ':', ';', ','), refusal.drop(at))
+            }
     }
 
     private fun loopLine(): DoctorLine = DoctorLine(Status.OK, "loop", "version ${host.loopVersion}")
@@ -345,6 +442,11 @@ class DoctorCommand(
                     DoctorLine(Status.WARN, GUARDS, "the tests are not counted: ${e.sentence()}", "check the test patterns by hand"),
                 )
             }
+        codeCounts =
+            workflow.config.kinds
+                ?.code
+                ?.guards
+                ?.let { counts[it.languages] }
         val found =
             guards.flatMap { (kind, config) ->
                 counts.getValue(config.languages).map { count ->
@@ -355,6 +457,10 @@ class DoctorCommand(
         val names = shown.groupingBy { it.name }.eachCount()
         return shown.map { it.line(alone = names[it.name] == 1) }
     }
+
+    /** A warning per language whose tests the guards of [workflow] do not read, the one of `loop run` ([unreadTests]). */
+    private fun unreadTestsLines(workflow: WorkflowFile): List<DoctorLine> =
+        unreadTests(workflow, host.rawEnv).map { DoctorLine(Status.WARN, GUARDS, it.found, it.fix) }
 
     private fun javaLine(machine: DoctorMachine): DoctorLine {
         val source = javaSource(machine.javaHome, machine.installHome, host.env("JAVA_HOME"))

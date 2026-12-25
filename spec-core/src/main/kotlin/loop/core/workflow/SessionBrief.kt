@@ -17,6 +17,7 @@ import loop.core.events.Results
 import loop.core.events.Verdict
 import loop.core.kinds.MarkdownSections
 import loop.core.orchestrator.attemptsFolder
+import loop.core.verify.CheckResult
 import loop.core.verify.WorkspaceGit
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -196,12 +197,14 @@ class SessionBrief(
             val result = if (data[CheckEvent.RESULT] == CheckEvent.COULD_NOT_RUN) "could not run" else data[CheckEvent.RESULT]
             return "- hidden check: $result"
         }
+        val notRun = data[CheckEvent.REASON] ?: CheckResult.notRun(data[CheckEvent.EXIT_CODE]?.toIntOrNull())
         val outcome =
             when {
                 data[CheckEvent.TIMED_OUT] == "true" -> "timed out"
+                notRun != null -> "could not run: $notRun"
                 data[CheckEvent.EXIT_CODE] == "0" -> "passed"
                 data[CheckEvent.EXIT_CODE] != null -> "failed with exit code ${data[CheckEvent.EXIT_CODE]}"
-                else -> "could not run: ${data[CheckEvent.REASON]}"
+                else -> "could not run: it ended without an exit code"
             }
         return "- check ${data[CheckEvent.CHECK]}, ${line(data[CheckEvent.COMMAND].orEmpty())}: $outcome"
     }

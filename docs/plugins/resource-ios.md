@@ -165,15 +165,21 @@ Loop does these steps:
 1. It builds in the check profile, with no access to CoreSimulator.
 2. It copies the built products to its own folder and audits each binary.
 3. It creates a simulator and boots it with the simulator profile.
-4. It runs `xcodebuild test-without-building`.
+4. It runs `xcodebuild test-without-building`, and watches the simulator.
 5. It deletes the simulator and the folder.
 
 The agent runs the same check during its turn with the `run_ui_tests` tool, or with `loop tool run-ui-tests --only-testing <id>`.
 
-- **A run with no test does not pass.** When the scheme or `only_testing` matches no test, the check could not run.
+- **A run with no test does not pass.** When the scheme or `only_testing` matches no test, the check could not run. The same applies when `xcodebuild` reports no test.
 - **Ignore `.build/`.** The build writes `.build/DerivedData` in the workspace. Add `.build/` to `.gitignore`, so that it stays out of the diff.
+- **Loop does not keep the result bundle.** `xcodebuild` writes its logs and its `.xcresult` in the folder of Loop, not in your DerivedData. Loop deletes the folder at the end of the run, also after a failure, a timeout or a cancel. If the delete fails, the output of the check names the folder, except after a cancel. To see the details of a failure, run the tests in Xcode.
+- **A simulator that stops ends the check.** `xcodebuild` can start a stopped simulator again, but without the simulator profile. Loop stops the tests and deletes the simulator. The check could not run, even if the tests passed.
 - **What the profile still permits.** A process of the simulator reads files outside your home folder, and writes the temporary and cache folders of your user. It reads no entry of Loop in these folders.
-- **App extensions are refused.** Xcode gives an extension the search path `@executable_path/../../Frameworks`. The audit refuses each path with `..`, so the check cannot run. Use `sandbox_mode: unconfined` for such an app.
+- **App extensions.** Xcode gives an extension the search path `@executable_path/../../Frameworks`. The audit accepts a path with `..` only for the executable of an extension, and only if the path stays inside its `.app`. Loop audits each binary in that folder too.
+- **Symbolic links.** A link in a bundle must lead to a file in the same bundle. Loop refuses the build products if a link leads out of its `.app` or to a missing file.
+- **Swift packages.** Xcode adds the search path of its `PackageFrameworks` folder, which the agent can write. Loop removes this path from its copy of each binary. A package framework that is not inside the app or the test bundle is not found.
+- **Tests hosted in the app.** Xcode writes two libraries in `DYLD_INSERT_LIBRARIES` to run them. Loop keeps these two paths and removes every other path.
+- **No entitlements.** The build has no code signing. An app that stops at launch without an entitlement, such as an App Group, cannot run its tests.
 
 ## Limits
 
