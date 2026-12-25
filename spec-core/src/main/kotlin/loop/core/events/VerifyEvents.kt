@@ -71,10 +71,12 @@ object CheckFinished : CheckEvent("check_finished") {
             data[RESULT] == COULD_NOT_RUN -> "$name could not run"
             data[RESULT] != null -> "$name ${data[RESULT]}"
             data[TIMED_OUT] == "true" -> "$name timed out" + took?.let { " after ${HumanText.duration(it)}" }.orEmpty()
+            // Before the exit code: an `ios_ui_test` that ran no test exits 0 with a reason.
+            data[REASON] != null -> "$name could not run: ${data[REASON]}"
             data[EXIT_CODE] == "0" -> "$name passed" + took?.let { " in ${HumanText.duration(it)}" }.orEmpty()
             data[EXIT_CODE] != null ->
                 "$name failed with exit code ${data[EXIT_CODE]}" + took?.let { " in ${HumanText.duration(it)}" }.orEmpty()
-            else -> "$name could not run: ${data[REASON]}"
+            else -> "$name could not run: it ended without an exit code"
         }
     }
 }

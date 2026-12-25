@@ -11,6 +11,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.ThreadComment
 import loop.core.delivery.PullRequestDelivery
+import loop.core.events.CheckEvent
 import loop.core.events.CheckFinished
 import loop.core.events.CheckStarted
 import loop.core.events.EventDefinition
@@ -147,6 +148,7 @@ class VerificationTest {
     private fun verification(
         kind: KindConfig,
         channel: ChannelConfig = ChannelConfig(),
+        runner: CheckRunner = passing,
     ) = Verification(
         todo.id,
         todo.identifier,
@@ -155,7 +157,7 @@ class VerificationTest {
         workflow(kind, channel),
         IssueKind(KindsConfig.CODE, kind),
         root,
-        passing,
+        runner,
         { definition, data -> recorded += definition.name to data },
         { LogContext() },
         blockedReason = null,
@@ -238,5 +240,40 @@ class VerificationTest {
             assertEquals(Verification.NO_CHECK, verification.unverified)
             assertEquals(listOf(Verdict.name), names())
             assertEquals(Verification.UNVERIFIED, recorded.single().second[Verdict.VERDICT])
+        }
+
+    /** What an `ios_ui_test` gives when `xcodebuild` exits 0 and its filters matched no test. */
+    private val noTestRan = CheckRunner { _, _, _ -> CheckResult(0, timedOut = false, durationMs = 1, startError = "no test ran") }
+
+    @Test
+    fun `a check that exits 0 with a start error is unverified with its reason and never reruns`() =
+        runTest {
+            val check = CheckConfig.IosUiTest(project = "App.xcodeproj", scheme = "App")
+            val verification = verification(KindConfig(listOf(check)), runner = noTestRan)
+
+            assertFalse(verification.verify())
+
+            assertEquals("check 0 could not run: no test ran", verification.unverified)
+            assertEquals(listOf(CheckStarted.name, CheckFinished.name, Verdict.name), names())
+            assertEquals(Verification.UNVERIFIED, recorded.last().second[Verdict.VERDICT])
+            assertTrue(tracker.moves.isEmpty())
+        }
+
+    @Test
+    fun `a holdout that exits 0 with a start error could not run`() =
+        runTest {
+            val kind = KindConfig(listOf(CheckConfig.Command("true")), holdout = listOf(CheckConfig.Command("hidden")))
+            val runner =
+                CheckRunner.byProcess { check, cwd, env, process ->
+                    (if (process == CheckProcess.HOLDOUT) noTestRan else passing).run(check, cwd, env)
+                }
+            val verification = verification(kind, runner = runner)
+
+            assertFalse(verification.verify())
+
+            assertEquals("hidden check 1 could not run", verification.unverified)
+            val finished = recorded.filter { it.first == CheckFinished.name }
+            assertEquals(2, finished.size)
+            assertEquals(CheckEvent.COULD_NOT_RUN, finished.last().second[CheckEvent.RESULT])
         }
 }

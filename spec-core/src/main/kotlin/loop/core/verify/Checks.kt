@@ -20,8 +20,9 @@ import kotlin.io.path.deleteRecursively
 
 /**
  * What one check run did (m2-03). [exitCode] is null when the check timed out, could not start
- * ([startError]) or was not run. It passes only on exit 0 within its timeout. [output] is its whole
- * stdout and stderr, merged as written and not yet redacted, for its evidence (m2-05).
+ * ([startError]) or was not run. It passes only on exit 0 within its timeout and with no [startError]: an
+ * `ios_ui_test` whose filters match no test exits 0 and proves nothing. [output] is its whole stdout and stderr,
+ * merged as written and not yet redacted, for its evidence (m2-05).
  */
 data class CheckResult(
     val exitCode: Int?,
@@ -40,7 +41,7 @@ data class CheckResult(
     /** What the sandbox denied the check's process (m5-23), null when it ran outside any sandbox or started none. */
     val sandbox: CheckDenials? = null,
 ) {
-    val passed: Boolean get() = !timedOut && exitCode == 0
+    val passed: Boolean get() = !timedOut && exitCode == 0 && startError == null
 
     /**
      * Why the check could not run, null when it ran (m2-08): it could not start, it timed out, it ended without

@@ -201,6 +201,17 @@ class SessionBriefTest {
         }
 
     @Test
+    fun `a check that exited 0 with a reason could not run`() =
+        runTest {
+            val check = mapOf("check" to "0", "command" to "ios_ui_test", "exit_code" to "0", "reason" to "no test ran")
+            val events = listOf(event("check_finished", check), event("verdict", mapOf("verdict" to "unverified", "checks" to "1")))
+
+            val text = brief(events = mapOf(attempt to events)).build(project, issue, workspace, gitWorkspace(), findings = null)
+
+            assertInOrder(text, "Last verdict: unverified, attempt 1", "- check 0, ios_ui_test: could not run: no test ran")
+        }
+
+    @Test
     fun `m3-14 a brief cut to fit the prompt limit keeps the newest progress and the latest findings`() =
         runTest {
             val base = gitWorkspace()

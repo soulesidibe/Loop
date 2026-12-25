@@ -199,9 +199,10 @@ class SessionBrief(
         val outcome =
             when {
                 data[CheckEvent.TIMED_OUT] == "true" -> "timed out"
+                data[CheckEvent.REASON] != null -> "could not run: ${data[CheckEvent.REASON]}"
                 data[CheckEvent.EXIT_CODE] == "0" -> "passed"
                 data[CheckEvent.EXIT_CODE] != null -> "failed with exit code ${data[CheckEvent.EXIT_CODE]}"
-                else -> "could not run: ${data[CheckEvent.REASON]}"
+                else -> "could not run: it ended without an exit code"
             }
         return "- check ${data[CheckEvent.CHECK]}, ${line(data[CheckEvent.COMMAND].orEmpty())}: $outcome"
     }
