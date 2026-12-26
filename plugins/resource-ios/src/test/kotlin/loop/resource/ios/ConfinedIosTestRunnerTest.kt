@@ -42,6 +42,17 @@ class ConfinedIosTestRunnerTest {
     }
 
     @Test
+    fun `buildForTestingArgs names a test plan only when the check has one`() {
+        val spec = IosTestSpec(project = "App.xcodeproj", scheme = "App")
+        val plain = ConfinedIosTestRunner.buildForTestingArgs(spec, root, hostArch = "arm64")
+        val planned = ConfinedIosTestRunner.buildForTestingArgs(spec.copy(testPlan = "Smoke tests"), root, hostArch = "arm64")
+
+        assertFalse("-testPlan" in plain)
+        assertEquals("Smoke tests", planned[planned.indexOf("-testPlan") + 1])
+        assertEquals(plain, planned - "-testPlan" - "Smoke tests")
+    }
+
+    @Test
     fun `testWithoutBuildingArgs uses only xctestrun, destination udid, Loop's output folder, and validated only-testing filters`() {
         val xctestrun = root.resolve("run.xctestrun")
         val args =

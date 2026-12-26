@@ -426,7 +426,12 @@ class InitCommand(
             steps += "Set your name and your email in sandbox.env of $WORKFLOW, where the comment asks: the commits of the agent need them."
         }
         if (choices.check.custom) steps += CustomTool.nextSteps(choices.check, isMac(host), found.tests.languages.isNotEmpty())
-        if (choices.delivery == StarterDelivery.AUTO_MERGE) steps += AutoMergeQuestion.nextSteps(choices.check)
+        steps +=
+            if (choices.delivery == StarterDelivery.AUTO_MERGE) {
+                AutoMergeQuestion.nextSteps(choices.check)
+            } else {
+                XcodeProject.nextSteps(choices.check, autoMerge = false)
+            }
         if (isMac(host) && !signedIn) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
         steps +=
             if (isMac(host)) {

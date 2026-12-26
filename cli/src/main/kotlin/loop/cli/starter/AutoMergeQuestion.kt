@@ -108,7 +108,7 @@ internal class AutoMergeQuestion(
             )
 
         /** The last lines after a yes: the iOS code that the [check] does not build, and the build files Loop does not know. */
-        fun nextSteps(check: StarterCheck): List<String> = XcodeProject.nextSteps(check) + unknownFiles(check)
+        fun nextSteps(check: StarterCheck): List<String> = XcodeProject.nextSteps(check, autoMerge = true) + unknownFiles(check)
 
         /** The line on the build files that Loop does not know, or none for a [check] whose tool it knows. */
         private fun unknownFiles(check: StarterCheck): List<String> =

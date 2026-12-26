@@ -43,6 +43,8 @@ public data class IosTestSpec(
     val project: String? = null,
     val workspace: String? = null,
     val scheme: String,
+    /** The test plan of [scheme] to run, null for its default one. */
+    val testPlan: String? = null,
     val sandboxed: Boolean = true,
     val deviceType: String? = null,
     val runtime: String? = null,
@@ -174,13 +176,11 @@ public class ConfinedIosTestRunner(
             )
         }
         val xctestrunSrc =
-            findNewestXctestrun(productsRoot)
-                ?: return IosTestOutcome(
-                    null,
-                    "",
-                    started.elapsedNow().inWholeMilliseconds,
-                    startError = "xcodebuild build-for-testing produced no .xctestrun under $productsRoot",
-                )
+            try {
+                runInterruptible(Dispatchers.IO) { chosenXctestrun(productsRoot, spec.testPlan) }
+            } catch (e: IOException) {
+                return IosTestOutcome(null, "", started.elapsedNow().inWholeMilliseconds, startError = e.message)
+            }
         val configProductsDir =
             findProductsConfigDir(productsRoot)
                 ?: return IosTestOutcome(
@@ -718,10 +718,27 @@ public class ConfinedIosTestRunner(
             .listDirectoryEntries("*.xctestrun")
             .filter { !Files.isSymbolicLink(it) && it.isRegularFile() }
 
-    private fun findNewestXctestrun(productsRoot: Path): Path? {
-        if (!productsRoot.isDirectory()) return null
-        return findXctestruns(productsRoot)
-            .maxByOrNull { runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) }
+    /**
+     * The `.xctestrun` of the build to run. Xcode writes one for each test plan of the scheme, so the one of [testPlan], else
+     * of the default plan. Throws an [IOException] that names the reason when no file or several could be meant, since
+     * the tests of another plan prove nothing.
+     */
+    private fun chosenXctestrun(
+        productsRoot: Path,
+        testPlan: String?,
+    ): Path {
+        val files = if (productsRoot.isDirectory()) findXctestruns(productsRoot) else emptyList()
+        if (files.isEmpty()) throw IOException("xcodebuild build-for-testing produced no .xctestrun under $productsRoot")
+        if (testPlan == null && files.size == 1) return files.single()
+        val plans = files.associateWith { XctestrunSanitizer.testPlanOf(it) }
+        val names = plans.values.mapNotNull { it?.name }.sorted()
+        val found = if (names.isEmpty()) "no test plan" else "the test plans ${names.joinToString(", ")}"
+        if (testPlan != null) {
+            return plans.entries.singleOrNull { it.value?.name == testPlan }?.key
+                ?: throw IOException("the build has $found, not one named $testPlan: correct test_plan")
+        }
+        return plans.entries.singleOrNull { it.value?.isDefault == true }?.key
+            ?: throw IOException("the build has ${files.size} .xctestrun files and $found, with no single default one: set test_plan")
     }
 
     private fun findProductsConfigDir(productsRoot: Path): Path? {
@@ -821,6 +838,10 @@ public class ConfinedIosTestRunner(
                 }
                 add("-scheme")
                 add(spec.scheme)
+                if (spec.testPlan != null) {
+                    add("-testPlan")
+                    add(spec.testPlan)
+                }
                 add("-destination")
                 add("generic/platform=iOS Simulator")
                 add("-derivedDataPath")

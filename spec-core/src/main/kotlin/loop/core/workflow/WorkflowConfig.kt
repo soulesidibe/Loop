@@ -751,6 +751,8 @@ sealed interface CheckConfig {
         val project: String? = null,
         val workspace: String? = null,
         val scheme: String,
+        /** The test plan of [scheme] to run, null for its default one. */
+        val testPlan: String? = null,
         val sandboxMode: IosSandboxMode = IosSandboxMode.Sandboxed,
         val deviceType: String? = null,
         val runtime: String? = null,
@@ -762,7 +764,8 @@ sealed interface CheckConfig {
             get() {
                 val target = workspace ?: project.orEmpty()
                 val mode = if (sandboxMode == IosSandboxMode.Unconfined) " (unconfined)" else ""
-                return "ios_ui_test $target -scheme $scheme$mode"
+                val plan = testPlan?.let { " -testPlan $it" }.orEmpty()
+                return "ios_ui_test $target -scheme $scheme$plan$mode"
             }
     }
 

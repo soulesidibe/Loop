@@ -1674,22 +1674,20 @@ class WorkflowLoader(
                 IosSandboxMode.entries.firstOrNull { it.wire == raw.trim().lowercase() }
                     ?: throw WorkflowError.InvalidConfig("$name.sandbox_mode must be sandboxed or unconfined, got \"$raw\"")
             } ?: IosSandboxMode.Sandboxed
-        val deviceType =
-            check.string("$name.device_type", "device_type")?.let { raw ->
+
+        /** A name that Loop gives `xcodebuild` or `simctl` as one argument, never read as an option. */
+        fun argument(key: String): String? =
+            check.string("$name.$key", key)?.let { raw ->
                 val trimmed = raw.trim()
                 if (trimmed.isEmpty() || trimmed.startsWith("-") || trimmed.any { it.isISOControl() }) {
-                    throw WorkflowError.InvalidConfig("$name.device_type \"$raw\" is not valid")
+                    throw WorkflowError.InvalidConfig("$name.$key \"$raw\" is not valid")
                 }
                 trimmed
             }
-        val runtime =
-            check.string("$name.runtime", "runtime")?.let { raw ->
-                val trimmed = raw.trim()
-                if (trimmed.isEmpty() || trimmed.startsWith("-") || trimmed.any { it.isISOControl() }) {
-                    throw WorkflowError.InvalidConfig("$name.runtime \"$raw\" is not valid")
-                }
-                trimmed
-            }
+
+        val testPlan = argument("test_plan")
+        val deviceType = argument("device_type")
+        val runtime = argument("runtime")
         val onlyTesting =
             check
                 .strings("$name.only_testing", "only_testing")
@@ -1711,6 +1709,7 @@ class WorkflowLoader(
             project = project,
             workspace = workspace,
             scheme = scheme,
+            testPlan = testPlan,
             sandboxMode = sandboxMode,
             deviceType = deviceType,
             runtime = runtime,
@@ -2118,6 +2117,7 @@ class WorkflowLoader(
                 "project",
                 "workspace",
                 "scheme",
+                "test_plan",
                 "sandbox_mode",
                 "device_type",
                 "runtime",

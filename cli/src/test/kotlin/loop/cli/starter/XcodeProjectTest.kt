@@ -83,6 +83,19 @@ internal class XcodeProjectTest : InitCommandFixture() {
     }
 
     @Test
+    fun `without auto merge one line names each place that the check does not build`() {
+        val both = starterCheck(node, "ios/App.xcodeproj/project.pbxproj" to "", "App.xcodeproj/project.pbxproj" to "")
+
+        assertEquals(
+            listOf(
+                "The check does not build ios/ and the Xcode project at the top, so test a change there yourself before you approve it.",
+            ),
+            XcodeProject.nextSteps(both, autoMerge = false),
+        )
+        assertEquals(emptyList(), XcodeProject.nextSteps(starterCheck(node), autoMerge = false))
+    }
+
+    @Test
     fun `an Xcode project of a dependency or an output adds nothing`() {
         for (folder in listOf("node_modules/kit/ios", "Pods", "Carthage/Checkouts/Kit", "vendor/kit", "DerivedData", ".cache/kit")) {
             val check = starterCheck(node, "$folder/Kit.xcodeproj/project.pbxproj" to "")
@@ -100,7 +113,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
     }
 
     @Test
-    fun `the last lines name the iOS folder only with auto merge, also for a typed command`() {
+    fun `the last lines name the iOS folder that the check does not build, also for a typed command`() {
         files(node, "ios/App.xcodeproj/project.pbxproj" to "", "test/app.test.js" to "test('a', () => {})\n")
         gitRepository("https://github.com/acme/widgets.git")
         keychainFileExists()
@@ -110,6 +123,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
         assertContains(init("--force", "--yes").stdout, known)
         val off = init("--force", "--yes", "--no-auto-merge").stdout
         assertFalse(known in off, off)
+        assertContains(off, "The check does not build ios/, so test a change there yourself before you approve it.")
         val make = init("--force", stdin = "\n\nmake check\nyes\n").stdout
         assertContains(make, typed)
         assertFalse(known in make, make)

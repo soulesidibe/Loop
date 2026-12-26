@@ -5,12 +5,19 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
+
+/** A test plan as Xcode names it in an `.xctestrun`, [isDefault] when it is the one its scheme runs by default. */
+internal data class XctestPlan(
+    val name: String,
+    val isDefault: Boolean,
+)
 
 /**
  * Sanitizes an Xcode `.xctestrun` plist (both FormatVersion 1 and FormatVersion 2 used by `.xctestplan` projects)
@@ -197,6 +204,17 @@ public object XctestrunSanitizer {
             path.startsWith("__TESTHOST__/")
     }
 
+    /** The test plan that Xcode wrote the `.xctestrun` [source] for, null for a scheme without test plans. */
+    internal fun testPlanOf(source: Path): XctestPlan? {
+        val plan = readFile(source)["TestPlan"] as? JsonObject ?: return null
+        val name = (plan["Name"] as? JsonPrimitive)?.contentOrNull ?: return null
+        return XctestPlan(name, isDefault = (plan["IsDefault"] as? JsonPrimitive)?.booleanOrNull == true)
+    }
+
+    private fun readFile(source: Path): JsonObject =
+        Json.parseToJsonElement(runPlutil(listOf("-convert", "json", "-o", "-", "--", source.toString()), null)) as? JsonObject
+            ?: throw IOException("xctestrun root is not a dictionary")
+
     /** Converts [source] `.xctestrun` plist to JSON via `plutil`, sanitizes it, and writes XML plist to [dest]. */
     public fun sanitizeFile(
         source: Path,
@@ -204,11 +222,7 @@ public object XctestrunSanitizer {
         stripUntrustedEnv: Boolean = true,
     ): Result<Path> =
         runCatching {
-            val jsonText = runPlutil(listOf("-convert", "json", "-o", "-", "--", source.toString()), null)
-            val parsed =
-                Json.parseToJsonElement(jsonText) as? JsonObject
-                    ?: throw IOException("xctestrun root is not a dictionary")
-            val sanitized = sanitizeJson(parsed, stripUntrustedEnv).getOrThrow()
+            val sanitized = sanitizeJson(readFile(source), stripUntrustedEnv).getOrThrow()
             val sanitizedJson = Json.encodeToString(JsonObject.serializer(), sanitized)
             runPlutil(listOf("-convert", "xml1", "-o", dest.toString(), "-"), sanitizedJson.toByteArray(Charsets.UTF_8))
             dest

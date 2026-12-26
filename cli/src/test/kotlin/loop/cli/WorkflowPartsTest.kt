@@ -310,12 +310,16 @@ class WorkflowPartsTest {
     }
 
     @Test
-    fun `an iOS check of some tests says that the others, such as UI tests, are not run`() {
+    fun `an iOS check of some tests says that the others are not run, and names its test plan`() {
         val lines = parts(checks = listOf(ios(", only_testing: [AppTests]")))
 
         assertEquals(
-            "on       Checks: the iOS tests AppTests of the scheme App. Other tests, such as UI tests, are not run",
+            "on       Checks: the iOS tests AppTests of the scheme App. The other tests are not run",
             lines["Checks"],
+        )
+        assertEquals(
+            "on       Checks: the iOS tests of the test plan Smoke of the scheme App",
+            parts(checks = listOf(ios(", test_plan: Smoke")))["Checks"],
         )
         assertEquals("on", lines.states()["Auto merge"])
     }
