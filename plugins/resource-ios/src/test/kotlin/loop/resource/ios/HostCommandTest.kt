@@ -38,6 +38,10 @@ class HostCommandTest {
         val writes =
             assertFailsWith<IOException> { HostCommand.run(listOf("/bin/sh", "-c", "while :; do echo yes; done"), maxBytes = 10_000) }
         assertContains(writes.message.orEmpty(), "sh wrote more than 10000 bytes")
+        val pid = root.resolve("sleep.pid")
+        val script = "sleep 30 & echo \$! >$pid; while :; do echo yes; done"
+        assertFailsWith<IOException> { HostCommand.run(listOf("/bin/sh", "-c", script), maxBytes = 1_000) }
+        ProcessHandle.of(pid.readText().trim().toLong()).ifPresent { it.onExit().get(5, TimeUnit.SECONDS) }
         // It reads none of an input larger than a pipe holds.
         val sleeps =
             assertFailsWith<IOException> {

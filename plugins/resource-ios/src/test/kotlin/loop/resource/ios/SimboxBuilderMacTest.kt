@@ -64,7 +64,6 @@ class SimboxBuilderMacTest {
         val folders = listOf("home", "device", "logs").map { root.resolve(it).createDirectories().toRealPath() }
         val params =
             SimboxBuilder.ProfileParams(folders[0], folders[1], folders[2], "11111111-2222-3333-4444-555555555555", hidden = listOf(hidden))
-        SimboxBuilder(cacheDir = root.resolve("cache").createDirectories()).build(stage, params)
         val source = stage.resolve("probe.c").also { it.writeText(PROBE) }
         val probe = stage.resolve("probe")
         assertEquals(0, exec("xcrun", "clang", "$source", "-o", "$probe").first)
@@ -74,6 +73,7 @@ class SimboxBuilderMacTest {
         val host = ProcessBuilder("$probe").apply { environment()["SECRET"] = "s3cret" }.start()
         try {
             val terminal = host.inputStream.bufferedReader().readLine()
+            SimboxBuilder(cacheDir = root.resolve("cache").createDirectories()).build(stage, params)
             val attack = listOf("$probe", "${host.pid()}", terminal) + files.map { "$it" }
             assertEquals("process terminal list hidden temporary", exec(*attack.toTypedArray()).second.trim(), "outside a sandbox")
             for (name in listOf("sim_device.sb", "app_confined.sb")) {

@@ -26,10 +26,14 @@
   (literal "/dev/zero")
   (literal "/dev/ptmx")
   (literal "/dev/dtracehelper"))
-; Of the terminals only those made inside this sandbox, never a window of the user, to read or to write
+; Of the terminals only those made inside this sandbox or after this profile: xcodebuild makes one for the output of the app.
+; Those that the user had open before stay closed, to read and to write
 (deny file-read* file-write* (regex #"^/dev/tty"))
+(allow file-read* file-write* (regex #"^/dev/ttys[0-9][0-9][0-9]+$"))
+;__LOOP_HOST_TERMINALS__
 (allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
-; Read no process but those of this simulator: the arguments and environment of the host's hold secrets
+; Read no process but those of this simulator: the arguments and environment of the host's hold secrets. Each of the two
+; denials alone still lets them through
 (deny process-info*)
 (allow process-info* (target same-sandbox))
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))

@@ -74,6 +74,28 @@ class BuildProductsTest {
     }
 
     @Test
+    fun `a bundle that became a link is refused, wherever it leads`() {
+        val app = app()
+        app.moveTo(folder.resolve("Other.app"))
+        Files.createSymbolicLink(app, Path.of("Other.app"))
+
+        assertContains(assertFailsWith<IOException> { products.copy(listOf(app), target) }.message.orEmpty(), "App.app is a link")
+    }
+
+    @Test
+    fun `Loop can delete the copy of a read only folder`() {
+        val data = app().resolve("data")
+        data.setPosixFilePermissions(PosixFilePermissions.fromString("r-xr-xr-x"))
+        try {
+            products.copy(listOf(data.parent), target)
+        } finally {
+            data.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
+        }
+
+        Files.delete(target.resolve("App.app/data/file"))
+    }
+
+    @Test
     fun `the products folder itself may become a link too`() {
         app()
         folder.moveTo(root.resolve("moved"))

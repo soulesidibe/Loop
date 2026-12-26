@@ -6,8 +6,11 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
+import kotlin.io.path.getPosixFilePermissions
 import kotlin.io.path.name
+import kotlin.io.path.setPosixFilePermissions
 import kotlin.time.Duration
 
 /**
@@ -21,8 +24,8 @@ internal class BuildProducts(
     private val timeout: () -> Duration,
 ) {
     /**
-     * Copies [sources], files and folders below [folder], into [target], a folder of Loop. Links are copied as links. Fails on
-     * anything that is no file, folder or link, such as a pipe, which would block its next reader.
+     * Copies [sources], files and folders below [folder], into [target], a folder of Loop. A link below a source is copied as a
+     * link. Fails on a source that became a link itself, and on a pipe or a device, which would block its next reader.
      */
     fun copy(
         sources: List<Path>,
@@ -34,6 +37,8 @@ internal class BuildProducts(
             // With no attribute but the mode: an access list or a flag of the agent could keep Loop from deleting the copy.
             confined(listOf("/bin/cp", "-RPX") + some.map(Path::toString) + "$real", writable = real, "copy the products of the build")
         }
+        // The steps after the copy skip links, so nothing would audit or confine what such a one leads to.
+        sources.firstOrNull { Files.isSymbolicLink(real.resolve(it.name)) }?.let { throw IOException("${it.name} is a link") }
         requirePlain(real)
     }
 
@@ -56,10 +61,19 @@ internal class BuildProducts(
         }
     }
 
+    /** Also makes each folder below [root] writable, since `cp` keeps the modes and Loop deletes the copy. */
     private fun requirePlain(root: Path) {
         Files.walkFileTree(
             root,
             object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(
+                    dir: Path,
+                    attrs: BasicFileAttributes,
+                ): FileVisitResult {
+                    dir.setPosixFilePermissions(dir.getPosixFilePermissions() + OWNER)
+                    return FileVisitResult.CONTINUE
+                }
+
                 override fun visitFile(
                     file: Path,
                     attrs: BasicFileAttributes,
@@ -76,6 +90,8 @@ internal class BuildProducts(
 
         /** The most files of one command, far below the length limit of its arguments. */
         private const val MAX_ARGUMENTS = 100
+
+        private val OWNER = PosixFilePermissions.fromString("rwx------")
 
         /** The kernel checks the place that a path leads to, so no link gets past these rules. */
         private val PROFILE =

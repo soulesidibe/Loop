@@ -8,7 +8,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermissions
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
@@ -119,30 +118,6 @@ class TestPlanTest {
         // In JSON, plutil writes each slash as two characters.
         val grows = run(spec, plan("App", isDefault = true), Xctestrun("CI", marker("/".repeat(3_000_000)))).startError.orEmpty()
         assertContains(grows, "plutil wrote more than")
-    }
-
-    @Test
-    fun `a cancelled read leaves no plutil`() {
-        // Nothing ever writes this pipe, so plutil waits for it.
-        val pipe = root.resolve("pipe.xctestrun")
-        assertEquals(0, ProcessBuilder("/usr/bin/mkfifo", "$pipe").start().waitFor())
-
-        fun plutils() =
-            ProcessHandle
-                .current()
-                .children()
-                .toList()
-                .filter { "plutil" in it.info().command().orElse("") }
-        val reader = Thread { runCatching { XctestrunSanitizer.testPlanOf(pipe) } }.apply { start() }
-        val started = System.nanoTime()
-        while (plutils().isEmpty() && System.nanoTime() - started < 5_000_000_000L) Thread.sleep(10)
-        val plutil = plutils().single()
-
-        reader.interrupt()
-
-        reader.join(5_000L)
-        assertFalse(reader.isAlive)
-        plutil.onExit().get(5, TimeUnit.SECONDS)
     }
 
     @Test

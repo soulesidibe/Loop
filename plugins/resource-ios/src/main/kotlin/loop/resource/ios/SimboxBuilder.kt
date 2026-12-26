@@ -10,6 +10,7 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
+import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.writeText
 
 /**
@@ -56,8 +57,9 @@ public class SimboxBuilder(
         val appSb = stageDir.resolve("app_confined.sb")
         val simSb = stageDir.resolve("sim_device.sb")
         val hidden = params.hidden.map(::realPath)
-        appSb.writeText(renderProfile(readResource("app_confined.sb"), params.allowLocalhost, hidden))
-        simSb.writeText(renderProfile(readResource("sim_device.sb"), params.allowLocalhost, hidden))
+        val terminals = hostTerminals()
+        appSb.writeText(renderProfile(readResource("app_confined.sb"), params.allowLocalhost, hidden, terminals))
+        simSb.writeText(renderProfile(readResource("sim_device.sb"), params.allowLocalhost, hidden, terminals))
 
         val appBin = stageDir.resolve("app_profile.bin")
         val simBin = stageDir.resolve("sim_profile.bin")
@@ -193,6 +195,7 @@ public class SimboxBuilder(
         private const val RESOURCE_PREFIX = "/loop/resource/ios/simbox/"
         private const val LOCALHOST_MARKER = ";__LOOP_LOCALHOST_RULE__"
         private const val HIDDEN_MARKER = ";__LOOP_HIDDEN_PATHS__"
+        private const val TERMINALS_MARKER = ";__LOOP_HOST_TERMINALS__"
         private const val LOCALHOST_RULE = "(allow network* (remote ip \"localhost:*\") (local ip \"localhost:*\"))"
         private const val MIN_SIM_IOS = "16.0"
         private val BUILD_LOCK = ReentrantLock()
@@ -206,12 +209,18 @@ public class SimboxBuilder(
             template: String,
             allowLocalhost: Boolean,
             hidden: List<Path> = emptyList(),
+            terminals: List<Path> = emptyList(),
         ): String {
             val paths = hidden.joinToString(" ") { "(subpath ${string("$it")})" }
+            val devices = terminals.joinToString(" ") { "(literal ${string("$it")})" }
             return template
                 .replace(LOCALHOST_MARKER, if (allowLocalhost) LOCALHOST_RULE else "")
                 .replace(HIDDEN_MARKER, if (hidden.isEmpty()) "" else "(deny file-read* $paths)")
+                .replace(TERMINALS_MARKER, if (terminals.isEmpty()) "" else "(deny file-read* file-write* $devices)")
         }
+
+        /** The terminals open on this Mac now. */
+        private fun hostTerminals(): List<Path> = Path.of("/dev").listDirectoryEntries("ttys[0-9][0-9][0-9]*").sorted()
 
         /** [text] as a string of a Seatbelt profile. */
         private fun string(text: String): String {

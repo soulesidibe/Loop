@@ -199,6 +199,11 @@ class ConfinedIosTestRunnerTest {
             assertTrue(rule in profile, profile)
             assertTrue(profile.indexOf(rule) < profile.indexOf("""(subpath (param "STAGE"))"""), name)
             assertFalse("__LOOP" in SimboxBuilder.renderProfile(template, allowLocalhost = false), name)
+            val terminals = SimboxBuilder.renderProfile(template, allowLocalhost = false, terminals = listOf(Path.of("/dev/ttys001")))
+            assertTrue(
+                ")\n(deny file-read* file-write* (literal \"/dev/ttys001\"))\n(allow file-read* file-write* (require-all" in terminals,
+                name,
+            )
         }
     }
 

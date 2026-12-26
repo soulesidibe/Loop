@@ -50,11 +50,13 @@ internal object HostCommand {
             if (!process.waitFor(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)) throw IOException("$name timed out after $timeout")
             return Ended(out = out.text(), err = err.text(), exitCode = process.exitValue())
         } finally {
-            if (process.isAlive) {
-                process.descendants().forEach { it.destroyForcibly() }
-                process.destroyForcibly()
-            }
+            if (process.isAlive) process.stopAll()
         }
+    }
+
+    private fun Process.stopAll() {
+        descendants().forEach { it.destroyForcibly() }
+        destroyForcibly()
     }
 
     private fun background(block: () -> Unit): Thread =
@@ -84,7 +86,7 @@ internal object HostCommand {
                         if (read < 0) break
                         if (bytes.size() + read > maxBytes) {
                             tooLarge = true
-                            process.destroyForcibly()
+                            process.stopAll()
                             break
                         }
                         bytes.write(chunk, 0, read)
