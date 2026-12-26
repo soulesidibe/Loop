@@ -83,6 +83,8 @@ internal class PartsFacts(
     val counts: List<TestCount>?,
     /** Whether the project has tests that the deny guards do not read. */
     val unread: Boolean,
+    /** Why `loop run` refuses the sandbox settings, null when it does not. */
+    val sandboxRefusal: String?,
     /** The URL of each git remote of the project, by its name. */
     val remotes: Map<String, String>?,
     /** Why the merge risk reviewer cannot run, null when it can. */
@@ -116,6 +118,10 @@ internal class WorkflowParts(
     private val checks = kind?.let { it.checks + it.holdout }.orEmpty()
     private val deny = checks.filterIsInstance<CheckConfig.DiffPolicy>().flatMap { it.deny }.distinct()
 
+    /** The trackers whose issues this kind can take and whose text runs no command. */
+    private val untrusted = kind?.let { untrustedTrackersOf(it, workflow.trackers) }.orEmpty()
+    private val criteriaDeclared = kind?.checks.orEmpty().any { it is CheckConfig.AcceptanceCommands }
+
     private val sandbox = sandboxLine()
     private val check = checkLine()
     private val guards = guardsLine()
@@ -127,10 +133,20 @@ internal class WorkflowParts(
      * `diff_policy`, or whose only checks are the holdout ones.
      */
     private val unverified = checks.isEmpty() || checks.any(::isPlaceholder)
+    private val criteria = criteriaLine()
+
+    /** The line of the settings with which `loop run` does not start, so nothing after it happens. */
+    private val refused: PartLine? =
+        when {
+            facts.sandboxRefusal != null -> sandbox
+            criteriaDeclared && untrusted.isNotEmpty() -> criteria
+            else -> null
+        }
 
     /** The first line, in the order of the work, that keeps Loop from an auto merge whatever the policy is. */
     private val blocker: PartLine? =
         when {
+            refused != null -> refused
             unverified -> check
             unconfined -> sandbox
             deny.isEmpty() -> guards
@@ -138,10 +154,14 @@ internal class WorkflowParts(
             else -> null
         }
 
+    /** The first line to fix for a merge by Loop: under `policy: auto` with no `merge`, the engine reads no guard before that. */
+    private val mergeBlocker: PartLine? =
+        if (auto && merge == null && refused == null && !unverified) pull.takeIf { it.state == PartState.OFF } else blocker
+
     fun lines(): List<PartLine> {
         val risk = riskLine()
         val ci = ciLine()
-        return listOf(issuesLine(), sandbox, check, criteriaLine(), guards, pull, risk, ci, autoMergeLine(risk, ci), rulesLine())
+        return listOf(issuesLine(), sandbox, check, criteria, guards, pull, risk, ci, autoMergeLine(risk, ci), rulesLine())
     }
 
     private fun issuesLine(): PartLine =
@@ -172,18 +192,28 @@ internal class WorkflowParts(
     private fun sandboxLine(): PartLine {
         val config = workflow.config.sandbox
         val simulator = checks.firstOrNull { AutoMerge.hasUnconfinedSimulator(listOf(it)) }
+        val refusal = facts.sandboxRefusal
         return when {
             config == null -> off(SANDBOX, "the workflow has no sandbox block", "fix the workflow line first")
             config.none -> {
-                val found = "sandbox.kind is ${SandboxConfig.NONE}, so the agents and the checks run with the access of your user"
+                val comments = if (refusal == null) "" else ". loop run refuses this with $COMMENTS on"
+                val found = "sandbox.kind is ${SandboxConfig.NONE}, so the agents and the checks run with the access of your user$comments"
                 val more = simulator?.let { ", and ${simulatorFix(it)}" }.orEmpty()
                 if (facts.mac) {
                     off(SANDBOX, found, "set sandbox.kind: ${SandboxPreflight.SEATBELT}$more")
                 } else {
-                    off(SANDBOX, "$found. $MAC_ONLY")
+                    off(SANDBOX, "$found. $MAC_ONLY", "set $COMMENTS: false".takeIf { refusal != null })
                 }
             }
-            config.kind == SandboxPreflight.SEATBELT && !facts.mac -> off(SANDBOX, "sandbox.kind is ${config.kind}. $MAC_ONLY")
+            config.kind == SandboxPreflight.SEATBELT && !facts.mac ->
+                off(
+                    SANDBOX,
+                    "sandbox.kind is ${config.kind}, so loop run does not start. $MAC_ONLY",
+                    "set sandbox.kind: ${SandboxConfig.NONE}, with which the agents and the checks have the access of your user",
+                )
+            // The refusal ends with what to change.
+            refusal != null ->
+                off(SANDBOX, "loop run does not start, ${refusal.substringBefore("; ")}", refusal.substringAfter("; ", "").ifEmpty { null })
             simulator is CheckConfig.IosUiTest ->
                 off(SANDBOX, "the iOS tests run on a simulator outside the sandbox", simulatorFix(simulator))
             simulator != null ->
@@ -207,11 +237,17 @@ internal class WorkflowParts(
         if (kind == null) {
             return off(CHECKS, "the workflow has no kinds, so Loop verifies nothing", "add kinds.code, as loop init writes it")
         }
-        val run = kind.checks.filterNot { it is CheckConfig.DiffPolicy || it is CheckConfig.AcceptanceCommands }
+        val run = running(kind)
         return when {
             checks.any(::isPlaceholder) ->
                 off(CHECKS, "the check is a placeholder that fails", "set the check command in kinds.code.verify.checks")
-            run.isEmpty() && kind.checks.any { it is CheckConfig.AcceptanceCommands } ->
+            run.isEmpty() && criteriaDeclared && untrusted.isNotEmpty() ->
+                off(
+                    CHECKS,
+                    "the only check is the command of each acceptance criterion, and Loop runs none from these issues",
+                    "fix the $CRITERIA line first",
+                )
+            run.isEmpty() && criteriaDeclared ->
                 on(CHECKS, "only the command of each acceptance criterion")
             run.isEmpty() && kind.holdout.any { it !is CheckConfig.DiffPolicy } -> on(CHECKS, "only the holdout checks")
             run.isEmpty() ->
@@ -224,6 +260,10 @@ internal class WorkflowParts(
             }
         }
     }
+
+    /** The checks of [kind] that run something of the project. */
+    private fun running(kind: KindConfig): List<CheckConfig> =
+        kind.checks.filterNot { it is CheckConfig.DiffPolicy || it is CheckConfig.AcceptanceCommands }
 
     private fun described(
         check: CheckConfig,
@@ -250,15 +290,13 @@ internal class WorkflowParts(
      */
     private fun criteriaLine(): PartLine {
         if (kind == null) return dependent(CRITERIA, "Loop verifies nothing", check)
-        val declared = kind.checks.any { it is CheckConfig.AcceptanceCommands }
         val add = "add { type: acceptance_commands } to kinds.code.verify.checks"
-        // With such a tracker loop run refuses the check, so to add it alone would stop the workflow.
-        val untrusted = untrustedTrackersOf(kind, workflow.trackers)
         return when {
+            // With such a tracker loop run refuses the check, so to add it alone would stop the workflow.
             untrusted.isNotEmpty() -> {
                 val trust = "use only OWNER, MEMBER or COLLABORATOR in ${untrusted.listed { associationsKey(it.id) }}"
                 // The adapters of a running loop run keep the associations they started with.
-                val fix = listOfNotNull(trust, add.takeIf { !declared }, "then restart loop run").joinToString(", ")
+                val fix = listOfNotNull(trust, add.takeIf { !criteriaDeclared }, "then restart loop run").joinToString(", ")
                 off(
                     CRITERIA,
                     "${untrusted.listed { "tracker ${it.id} ${it.trust.reason}" }}, so Loop runs no command from " +
@@ -266,8 +304,8 @@ internal class WorkflowParts(
                     fix.takeIf { untrusted.all { it.kind == "github" } },
                 )
             }
-            declared && unverified -> dependent(CRITERIA, "Loop verifies no result", check)
-            declared -> on(CRITERIA, "Loop runs the command of each criterion that has one, and lists the others for you")
+            criteriaDeclared && unverified -> dependent(CRITERIA, "Loop verifies no result", check)
+            criteriaDeclared -> on(CRITERIA, "Loop runs the command of each criterion that has one, and lists the others for you")
             else -> off(CRITERIA, "Loop does not check the acceptance criteria of an issue", add)
         }
     }
@@ -282,6 +320,14 @@ internal class WorkflowParts(
     private fun guardsLine(): PartLine {
         val key = "kinds.code.verify.guards"
         if (kind == null) return dependent(GUARDS_PART, "Loop verifies nothing", check)
+        if (deny.isEmpty() && !kind.guards?.deny.isNullOrEmpty()) {
+            // The loader adds the guards to a list of checks, never to an empty one.
+            return off(
+                GUARDS_PART,
+                "kinds.code.verify.checks is empty, so Loop does not run the guards",
+                "add a check to kinds.code.verify.checks",
+            )
+        }
         if (deny.isEmpty()) {
             return off(
                 GUARDS_PART,
@@ -290,10 +336,19 @@ internal class WorkflowParts(
             )
         }
         val counts = facts.counts
-        val tests = counts.orEmpty().sumOf { it.tests }
-        val partial = counts == null || counts.any { it.stoppedAfter != null || it.failure != null }
-        if (tests == 0 && partial) return PartLine(PartState.UNKNOWN, GUARDS_PART, "the tests are not all counted, see the guards line")
-        if (tests == 0) return off(GUARDS_PART, "Loop finds no test that it can read", "name the language of your tests in $key.languages")
+        // A language with no test pattern has no test to count, but its lost files are refused.
+        val seen = counts.orEmpty().filter { it.tests > 0 || (it.language.test == null && it.files > 0) }
+        val partial = counts == null || counts.any { it.stoppedAfter != null || it.failure != null || it.unread.isNotEmpty() }
+        if (seen.isEmpty() && partial) {
+            return PartLine(PartState.UNKNOWN, GUARDS_PART, "the tests are not all counted, see the guards line")
+        }
+        if (seen.isEmpty()) {
+            return off(
+                GUARDS_PART,
+                "Loop finds no test that it can read",
+                "name the language of your tests in $key.languages",
+            )
+        }
         val refused =
             if (missingDeny().isEmpty()) {
                 "a lost, skipped or weakened test is refused"
@@ -301,8 +356,10 @@ internal class WorkflowParts(
                 "only ${deny.listed { it.key }} ${if (deny.size == 1) "is" else "are"} refused"
             }
         val found =
-            counts.orEmpty().filter { it.tests > 0 }.listed {
-                "${it.tests} ${it.language.name} ${if (it.tests == 1) "test" else "tests"}"
+            seen.listed {
+                val whole = it.language.test == null
+                val (number, noun) = if (whole) it.files to "file" else it.tests to "test"
+                "$number ${it.language.name} $noun${if (number == 1) "" else "s"}${if (whole) " with no test pattern" else ""}"
             }
         val unread = if (facts.unread) ". Other tests are not read, see the guards line" else ""
         return on(GUARDS_PART, "$refused, ${if (partial) "at least " else ""}$found found$unread")
@@ -347,7 +404,8 @@ internal class WorkflowParts(
         val reviewer = delivery?.risk?.reviewer
         val problem = facts.reviewer
         return when {
-            !auto || merge == null || reviewer == null -> dependent(RISK, "only an auto merge needs it", blocker)
+            attach -> off(RISK, "only an auto merge needs it")
+            !auto || merge == null || reviewer == null -> dependent(RISK, "only an auto merge needs it", mergeBlocker)
             problem != null ->
                 PartLine(if (problem.known) PartState.OFF else PartState.UNKNOWN, RISK, problem.found, problem.fix)
             else -> on(RISK, "${short(reviewer)} rates each change before an auto merge")
@@ -360,13 +418,15 @@ internal class WorkflowParts(
         val noFile = "Loop finds no workflow file that runs for a pull request"
         return when {
             pullRequest == null -> dependent(CI, "Loop opens no pull request", if (kind == null) check else pull)
-            merge == null -> dependent(CI, "Loop does not merge the pull request", blocker)
+            merge == null -> dependent(CI, "Loop does not merge the pull request", mergeBlocker)
             merge.ci == CiMode.None ->
                 off(
                     CI,
                     "ci is none, so a merge waits for no run",
                     if (workflows?.run == true) "set ci: actions" else "$add, then set ci: actions",
                 )
+            workflows == null && merge.ciNoRun == CiNoRun.Pass && facts.remotes == null ->
+                PartLine(PartState.UNKNOWN, CI, "git cannot read this folder, so Loop cannot tell which workflow runs")
             workflows == null && merge.ciNoRun == CiNoRun.Pass ->
                 PartLine(PartState.UNKNOWN, CI, "$base is not checked out here, so Loop cannot tell which workflow runs")
             workflows == null -> on(CI, "a merge waits for the GitHub Actions runs")
@@ -387,6 +447,7 @@ internal class WorkflowParts(
         val approvals = (facts.rules as? BranchRules.Read)?.approvals ?: 0
         return when {
             kind == null -> dependent(AUTO_MERGE, "Loop merges nothing", check)
+            refused != null -> dependent(AUTO_MERGE, "loop run does not start", refused)
             unverified -> dependent(AUTO_MERGE, waits, check)
             // The engine delivers these with no approval, so no line may say that they wait.
             auto && attach ->
@@ -430,8 +491,7 @@ internal class WorkflowParts(
                 PartLine(PartState.UNKNOWN, AUTO_MERGE, "it depends on the $CI line")
             else -> {
                 val judged =
-                    delivery?.autoMerge?.judgmentCalls == JudgmentCallsMode.Wait &&
-                        kind.checks.any { it is CheckConfig.AcceptanceCommands }
+                    delivery?.autoMerge?.judgmentCalls == JudgmentCallsMode.Wait && criteriaDeclared
                 on(
                     AUTO_MERGE,
                     "Loop merges a low risk change into $base by itself, any other result waits for $APPROVE" +
@@ -443,7 +503,7 @@ internal class WorkflowParts(
 
     /** Auto merge under `policy: human`, with no other line to fix first. */
     private fun humanLine(): PartLine {
-        val run = kind?.checks.orEmpty().filterIsInstance<CheckConfig.Command>()
+        val run = kind?.let(::running).orEmpty()
         val init = "run loop init --force"
         val keys =
             "set policy: auto, auto_merge.enabled, risk.reviewer, on_delivered.move_to and pull_request.merge with its ci under $DELIVERY"
@@ -452,9 +512,9 @@ internal class WorkflowParts(
                 off(
                     AUTO_MERGE,
                     "the check runs no test, so each verified result waits for $APPROVE",
-                    "add a test target, then $init, which replaces WORKFLOW.md",
+                    "add a test target, then ${if (facts.mac) "$init, which replaces WORKFLOW.md" else "a check that runs its tests"}",
                 )
-            run.any { XCODEBUILD in it.run } ->
+            run.none { it is CheckConfig.IosUiTest } && run.any { it is CheckConfig.Command && XCODEBUILD in it.run } ->
                 off(
                     AUTO_MERGE,
                     "policy is human, so each verified result waits for $APPROVE",
@@ -553,6 +613,7 @@ internal class WorkflowParts(
 
         private const val MAC_ONLY = "The sandbox is macOS only for now"
         private const val APPROVE = "loop approve <issue>"
+        private const val COMMENTS = "channel.comments"
         private const val DELIVERY = "kinds.code.delivery"
         private const val XCODEBUILD = "xcodebuild"
         private const val BUILD_ONLY = "build-for-testing"

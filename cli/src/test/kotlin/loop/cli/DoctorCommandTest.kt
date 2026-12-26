@@ -293,6 +293,29 @@ class DoctorCommandTest {
     }
 
     @Test
+    fun `the parts use the sandbox refusal of loop run`() {
+        fixture.writeWorkflow(extra = "kinds:\n" + guardedKind("code", null), sandbox = "seatbelt", git = "hooks")
+        project("WidgetTest.kt" to "class WidgetTest {\n    @Test\n    fun works() {}\n}\n")
+
+        val result = doctor()
+
+        assertContains(result.part("Sandbox"), "off      Sandbox: loop run does not start, sandbox.kind is seatbelt, and workspace.git is")
+        assertEquals("off      Auto merge: loop run does not start. Fix: fix the Sandbox line first.", result.part("Auto merge"))
+        assertContains(doctor(osName = "Linux").part("Sandbox"), "so loop run does not start. The sandbox is macOS only for now")
+    }
+
+    @Test
+    fun `tests that only the guards of another kind miss are not in the line of the code kind`() {
+        withGuards(guardedKind("code", "- python"), guardedKind("docs", null))
+        project("tests/test_calc.py" to "def test_adds():\n    assert 1 + 1 == 2\n")
+
+        val result = doctor()
+
+        assertContains(result.guardLines().joinToString("\n"), "Add python to kinds.docs.verify.guards.languages", ignoreCase = true)
+        assertEquals("on       Test guards: a lost, skipped or weakened test is refused, 1 python test found", result.part("Test guards"))
+    }
+
+    @Test
     fun `the parts read the tests, the remotes, the reviewer and the workflow files of the project`() {
         autoMergeProject()
         val bin = root.resolve("reviewer-bin").createDirectories()
