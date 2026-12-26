@@ -72,7 +72,7 @@ class ResumeCommandTest {
 
         assertEquals(0, resume.exitCode, resume.toString())
         assertEquals(
-            "Resumed t-1, parked since $parkedAt (max_attempts). It can be dispatched again on the next tick.",
+            "Resumed t-1, parked since $parkedAt (max_attempts). $STARTABLE",
             resume.stdout.trim(),
         )
         assertTrue(Regex("""parked since \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z """).containsMatchIn(resume.stdout), resume.stdout)
@@ -217,7 +217,7 @@ class ResumeCommandTest {
         val resume = fixture.inProcess("resume", "t-1", cwd = fixture.projectDir)
 
         assertEquals(0, resume.exitCode, resume.toString())
-        assertContains(resume.stdout, "(max_continuations). It can be dispatched again on the next tick.")
+        assertContains(resume.stdout, "(max_continuations). $STARTABLE")
         assertEquals(emptyList(), fixture.query("SELECT issue_id FROM parked_issues"))
 
         runOnce()
@@ -243,7 +243,7 @@ class ResumeCommandTest {
         val resume = fixture.inProcess("resume", "t-1", cwd = fixture.projectDir)
 
         assertEquals(0, resume.exitCode, resume.toString())
-        assertContains(resume.stdout, "(unverified). It can be dispatched again on the next tick.")
+        assertContains(resume.stdout, "(unverified). $STARTABLE")
         assertEquals(emptyList(), fixture.query("SELECT issue_id FROM parked_issues"))
 
         runOnce()
@@ -374,10 +374,182 @@ class ResumeCommandTest {
         assertEquals(events, fixture.query("SELECT seq FROM events").size)
     }
 
+    /** Parks [issueId] with `max_attempts`, as a run that used all its attempts leaves it. */
+    private fun park(
+        issueId: String,
+        identifier: String = issueId.substringAfter(':'),
+    ) = SqliteEventStore.open(fixture.loopHome, fixture.projectDir, Redactor.NONE).getOrThrow().use { store ->
+        val parked =
+            ParkedIssue(
+                ProjectId(fixture.projectId()),
+                issueId,
+                identifier,
+                ParkReason.MaxAttempts,
+                "todo",
+                setOf("ready-for-agent"),
+                PARKED_AT,
+            )
+        runBlocking { store.park(parked).getOrThrow() }
+    }
+
+    /** Resumes the parked [typed], checks it is no longer parked, and returns what the command says after the park. */
+    private fun outlookOf(
+        typed: String,
+        issueId: String = "default:$typed",
+    ): String {
+        val resumed = resume(typed)
+        assertEquals(0, resumed.exitCode, resumed.toString())
+        assertEquals(emptyList(), fixture.query("SELECT 1 FROM parked_issues WHERE issue_id = '$issueId'"))
+        val head = "Resumed $typed, parked since $PARKED_AT (max_attempts). "
+        assertTrue(resumed.stdout.startsWith(head), resumed.toString())
+        return resumed.stdout.removePrefix(head).trim()
+    }
+
+    /** Replaces [old] with [new] in the file of the issue [id]. */
+    private fun editIssue(
+        id: String,
+        old: String,
+        new: String,
+    ) {
+        val file = fixture.issueFile(id)
+        val text = file.readText()
+        assertContains(text, old)
+        file.writeText(text.replace(old, new))
+    }
+
+    @Test
+    fun `resume names the state to move an issue out of when it is not an active one`() {
+        fixture.writeWorkflow(activeStates = listOf("todo", "in_progress"))
+        fixture.issue("t-1", state = "needs_info")
+        park("default:t-1")
+
+        assertEquals(
+            "It does not start yet. Its state is \"needs_info\": move it to \"todo\" or \"in_progress\".",
+            outlookOf("t-1"),
+        )
+    }
+
+    @Test
+    fun `resume does not promise a start to an issue in a terminal state`() {
+        fixture.writeWorkflow()
+        fixture.issue("t-1", state = "done")
+        park("default:t-1")
+
+        assertEquals("It does not start yet. Its state is \"done\", a terminal one: move it to \"todo\".", outlookOf("t-1"))
+    }
+
+    @Test
+    fun `resume names the required label an issue lacks`() {
+        fixture.writeWorkflow()
+        fixture.issue("t-1", labels = listOf("needs-info"))
+        park("default:t-1")
+
+        assertEquals("It does not start yet. It lacks the label \"ready-for-agent\": add it.", outlookOf("t-1"))
+    }
+
+    @Test
+    fun `resume names every cause that holds an issue back`() {
+        fixture.writeWorkflow()
+        fixture.issue("t-1", state = "needs_info", labels = emptyList())
+        park("default:t-1")
+
+        assertEquals(
+            "It does not start yet. Its state is \"needs_info\": move it to \"todo\". " +
+                "It lacks the label \"ready-for-agent\": add it.",
+            outlookOf("t-1"),
+        )
+    }
+
+    @Test
+    fun `resume names the blocker its tracker reports`() {
+        fixture.writeWorkflow()
+        fixture.issue("t-2")
+        fixture.issue("t-1")
+        editIssue("t-1", "blocked_by: []", "blocked_by: [t-2]")
+        park("default:t-1")
+
+        assertEquals("It does not start yet. It is blocked by t-2 (todo): finish or remove that blocker.", outlookOf("t-1"))
+    }
+
+    @Test
+    fun `resume names a blocker of another tracker until it is done`() {
+        withExtraTracker()
+        val blocker = fixture.issue("r-1").let { it.moveTo(fixture.projectDir.resolve("other").resolve(it.fileName)) }
+        fixture.issue("t-1")
+        editIssue("t-1", "## Parent", "Blocked by local:r-1\n\n## Parent")
+        park("default:t-1")
+
+        assertEquals(
+            "It does not start yet. It is blocked by local:r-1 (todo): finish or remove that blocker.",
+            outlookOf("default:t-1", "default:t-1"),
+        )
+
+        blocker.writeText(blocker.readText().replace("state: todo", "state: done"))
+        park("default:t-1")
+        assertEquals(STARTABLE, outlookOf("default:t-1", "default:t-1"))
+    }
+
+    @Test
+    fun `resume names the sections the kind of an issue requires and it lacks`() {
+        fixture.writeWorkflow(
+            extra =
+                "kinds:\n  code:\n    ready: { require_sections: [Acceptance criteria, Plan] }\n" +
+                    "    verify:\n      checks: []",
+        )
+        fixture.issue("t-1")
+        park("default:t-1")
+
+        assertEquals(
+            "It does not start yet. Its description lacks the section \"Plan\", or has it empty: write it.",
+            outlookOf("t-1"),
+        )
+    }
+
+    @Test
+    fun `resume reads the states and labels of the tracker the issue is in`() {
+        fixture.projectDir.resolve("other").createDirectories()
+        fixture.writeWorkflow(
+            extra =
+                "trackers:\n  - id: local\n    kind: files\n    active_states: [review]\n    required_labels: [bot]\n" +
+                    "    provider:\n      dir: ./other\n",
+        )
+        fixture.issue("r-1", state = "review", labels = listOf("bot")).let {
+            it.moveTo(fixture.projectDir.resolve("other").resolve(it.fileName))
+        }
+        fixture.issue("t-1", state = "review", labels = listOf("bot"))
+        park("local:r-1")
+        park("default:t-1")
+
+        assertEquals(STARTABLE, outlookOf("local:r-1", "local:r-1"))
+        assertEquals(
+            "It does not start yet. Its state is \"review\": move it to \"todo\". It lacks the label \"ready-for-agent\": add it.",
+            outlookOf("default:t-1", "default:t-1"),
+        )
+    }
+
+    @Test
+    fun `resume of an issue its tracker does not return says it cannot tell whether it can start`() {
+        fixture.writeWorkflow()
+        park("default:t-1")
+
+        assertEquals("Its tracker does not return it, so Loop cannot tell whether it can start.", outlookOf("t-1"))
+    }
+
+    @Test
+    fun `resume with a tracker that cannot be read says it cannot tell whether the issue can start`() {
+        fixture.writeWorkflow()
+        park("default:t-1")
+        fixture.issuesDir.toFile().deleteRecursively()
+        fixture.issuesDir.writeText("not a folder")
+
+        assertEquals("Its tracker cannot be read, so Loop cannot tell whether it can start.", outlookOf("t-1"))
+    }
+
     private fun attemptsStarted(): Int = fixture.query("SELECT 1 FROM events WHERE kind = 'attempt_started'").size
 
     private companion object {
         const val SECONDS_PREFIX = 19
+        const val STARTABLE = "Nothing in its tracker blocks it, loop run can start it when a slot is free."
         const val CHANGED = "test -f hello.txt"
         val CHANGED_DIGEST = AcceptanceCriteria.digest(listOf(CHANGED))
         val PARKED_AT: Instant = Instant.parse("2026-11-28T09:00:00Z")

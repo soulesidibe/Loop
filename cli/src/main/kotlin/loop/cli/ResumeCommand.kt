@@ -15,8 +15,10 @@ import loop.core.events.AcceptanceCommandsAccepted
 import loop.core.events.HumanTouched
 import loop.core.events.IssueParked
 import loop.core.events.IssueUnparked
+import loop.core.trackers.TrackerPoll
 import loop.core.verify.AcceptanceCriteria
 import loop.core.verify.commands
+import loop.core.workflow.WorkflowFile
 import loop.store.SqliteEventStore
 import java.nio.file.Path
 import kotlin.coroutines.cancellation.CancellationException
@@ -25,11 +27,12 @@ import kotlin.time.Clock
 /**
  * `loop resume <issue> [--workflow WORKFLOW.md]`: unparks an issue Loop parked, whatever
  * the reason (`max_attempts`, `budget`, `max_continuations`, `unverified`, or `token_cap` stored by a
- * Loop before m2-20), so it can be dispatched again on the next tick (m1-07). Its counters start again from zero. The project is
- * resolved like `loop trace`. The issue is looked up first in the tracker its id names, any tracker of the project
- * since bl-273, then by identifier among the parked issues, so an issue the tracker no longer has can still
- * be resumed. Records `issue_unparked` with reason `resume`, then a `human_touch` (m2-19). An issue parked because its
- * acceptance criteria no longer hold the commands frozen at its first dispatch (m2-09) has its changed list accepted as
+ * Loop before m2-20), so it can be dispatched again (m1-07), and says whether its tracker lets it start now or what holds
+ * it back, see [StartOutlook]. Its counters start again from zero. The project is resolved like `loop trace`.
+ * The issue is looked up first in the tracker its id names, any tracker of the project since bl-273,
+ * then by identifier among the parked issues, so an issue the tracker no longer has can still be resumed.
+ * Records `issue_unparked` with reason `resume`, then a `human_touch` (m2-19). An issue parked because its acceptance
+ * criteria no longer hold the commands frozen at its first dispatch (m2-09) has its changed list accepted as
  * the frozen one, recorded as `acceptance_commands_accepted`; the accepted commands are printed, redacted. Since m5-00
  * such a list is accepted only with `--accept-commands <digest>`, the digest of the list the issue parked on, and only
  * while the issue as read now holds that very list. Without the flag, a resume of an issue that still holds it prints
@@ -103,6 +106,8 @@ class ResumeCommand(
             val changedPark = parkedForChangedCommands(store, record, storeFile)
             // m5-00: the commands run on the host, so an operator reads the parked list before a resume accepts it.
             val accepting = changedPark && parkedListDecision(store, record, identifier, found, storeFile)
+            // Read before the unpark, so a tracker that never answers leaves the issue parked.
+            val outlook = outlook(lookup, workflow, tracker)
             // Null when another process resumed it in between.
             val removed =
                 runBlocking { store.unpark(projectId, record.issueId) }
@@ -131,14 +136,21 @@ class ResumeCommand(
             }
             val since = removed.parkedAt.toString().take(SECONDS_PREFIX) + "Z"
             val shown = ids.name(removed.issueId, removed.identifier)
-            echo(
-                "Resumed $shown, parked since $since (${removed.reason.wire}). " +
-                    "It can be dispatched again on the next tick.",
-            )
+            echo(redact("Resumed $shown, parked since $since (${removed.reason.wire}). $outlook"))
             // m2-09: after the unpark, so a failure here only parks the issue again on its next verification.
             // A park written in between by another process is not the one read above: nothing is accepted.
             if (accepting && removed.parkedAt == record.parkedAt) acceptChangedCommands(store, removed, shown, found, storeFile)
         }
+    }
+
+    /** The [StartOutlook] of the issue [lookup] read; a read that failed, or returned no issue, says Loop cannot tell. */
+    private fun outlook(
+        lookup: Result<List<Issue>>,
+        workflow: WorkflowFile,
+        tracker: TrackerPoll,
+    ): String {
+        val read = lookup.getOrElse { return StartOutlook.UNREADABLE }.firstOrNull() ?: return StartOutlook.NOT_RETURNED
+        return runBlocking { StartOutlook.of(read, workflow, tracker) }
     }
 
     /**
