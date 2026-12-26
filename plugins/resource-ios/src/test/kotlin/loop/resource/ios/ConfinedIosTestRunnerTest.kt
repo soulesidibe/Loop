@@ -156,7 +156,7 @@ class ConfinedIosTestRunnerTest {
             val products = root.resolve(".build/DerivedData/Build/Products").createDirectories()
             val stale = products.resolve("App_old.xctestrun").also { it.writeText("stale") }
             val outcome =
-                ConfinedIosTestRunner(hostHome = root, hostEnv = emptyMap())
+                ConfinedIosTestRunner(hostHome = root, hostEnv = emptyMap(), sandboxExec = testSandboxExec(root))
                     .run(IosTestSpec(project = "App.xcodeproj", scheme = "App"), root, emptyMap()) { _, _, _, _ -> IosBuildOutcome(0, "") }
 
             assertFalse(stale.exists())
@@ -187,6 +187,23 @@ class ConfinedIosTestRunnerTest {
             val profile = SimboxBuilder.renderProfile(SimboxBuilder.readResource(name), allowLocalhost = false)
             assertFalse("(remote unix)" in profile, name)
             assertTrue("(deny signal)\n(allow signal (target same-sandbox))" in profile, name)
+        }
+    }
+
+    @Test
+    fun `both profiles hide the given paths, quoted, before they open the folders of the run`() {
+        for (name in listOf("app_confined.sb", "sim_device.sb")) {
+            val template = SimboxBuilder.readResource(name)
+            val profile = SimboxBuilder.renderProfile(template, allowLocalhost = false, listOf(Path.of("/a \"b\"/loop"), Path.of("/k")))
+            val rule = """(deny file-read* (subpath "/a \"b\"/loop") (subpath "/k"))"""
+            assertTrue(rule in profile, profile)
+            assertTrue(profile.indexOf(rule) < profile.indexOf("""(subpath (param "STAGE"))"""), name)
+            assertFalse("__LOOP" in SimboxBuilder.renderProfile(template, allowLocalhost = false), name)
+            val terminals = SimboxBuilder.renderProfile(template, allowLocalhost = false, terminals = listOf(Path.of("/dev/ttys001")))
+            assertTrue(
+                ")\n(deny file-read* file-write* (literal \"/dev/ttys001\"))\n(allow file-read* file-write* (require-all" in terminals,
+                name,
+            )
         }
     }
 

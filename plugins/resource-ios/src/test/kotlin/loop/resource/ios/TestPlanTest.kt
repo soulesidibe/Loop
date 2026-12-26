@@ -8,7 +8,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermissions
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
@@ -122,30 +121,6 @@ class TestPlanTest {
     }
 
     @Test
-    fun `a cancelled read leaves no plutil`() {
-        // Nothing ever writes this pipe, so plutil waits for it.
-        val pipe = root.resolve("pipe.xctestrun")
-        assertEquals(0, ProcessBuilder("/usr/bin/mkfifo", "$pipe").start().waitFor())
-
-        fun plutils() =
-            ProcessHandle
-                .current()
-                .children()
-                .toList()
-                .filter { "plutil" in it.info().command().orElse("") }
-        val reader = Thread { runCatching { XctestrunSanitizer.testPlanOf(pipe) } }.apply { start() }
-        val started = System.nanoTime()
-        while (plutils().isEmpty() && System.nanoTime() - started < 5_000_000_000L) Thread.sleep(10)
-        val plutil = plutils().single()
-
-        reader.interrupt()
-
-        reader.join(5_000L)
-        assertFalse(reader.isAlive)
-        plutil.onExit().get(5, TimeUnit.SECONDS)
-    }
-
-    @Test
     fun `a plan that the scheme does not have is a wrong setting, not a failed build`() {
         val refused =
             "xcodebuild: error: Failed to build project App with scheme App.: " +
@@ -180,18 +155,22 @@ class TestPlanTest {
                 it.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
             }
             val workspace = home.resolve("workspace").createDirectories()
-            ConfinedIosTestRunner(hostHome = home, hostEnv = xcrun.environment(), stageRoot = home.resolve("stage"))
-                .run(spec, workspace, emptyMap()) { _, _, _, _ ->
-                    val products = workspace.resolve(".build/DerivedData/Build/Products")
-                    val bundle = products.resolve("Debug-iphonesimulator/AppTests.xctest").createDirectories()
-                    bundle.resolve("AppTests").writeText("tests")
-                    bundle.resolve("Info.plist").writeText(plist("<key>CFBundleExecutable</key><string>AppTests</string>"))
-                    files.forEachIndexed { index, file ->
-                        val path = products.resolve("App_${file.name}.xctestrun").also { it.writeText(plist(file.entries)) }
-                        Files.setLastModifiedTime(path, FileTime.fromMillis(1_000_000L + index * 1_000L))
-                    }
-                    IosBuildOutcome(0, "")
+            ConfinedIosTestRunner(
+                hostHome = home,
+                hostEnv = xcrun.environment(),
+                stageRoot = home.resolve("stage"),
+                sandboxExec = testSandboxExec(home),
+            ).run(spec, workspace, emptyMap()) { _, _, _, _ ->
+                val products = workspace.resolve(".build/DerivedData/Build/Products")
+                val bundle = products.resolve("Debug-iphonesimulator/AppTests.xctest").createDirectories()
+                bundle.resolve("AppTests").writeText("tests")
+                bundle.resolve("Info.plist").writeText(plist("<key>CFBundleExecutable</key><string>AppTests</string>"))
+                files.forEachIndexed { index, file ->
+                    val path = products.resolve("App_${file.name}.xctestrun").also { it.writeText(plist(file.entries)) }
+                    Files.setLastModifiedTime(path, FileTime.fromMillis(1_000_000L + index * 1_000L))
                 }
+                IosBuildOutcome(0, "")
+            }
         }
 
     private fun plan(

@@ -15,7 +15,6 @@ import loop.api.RunnerEvent.Output.Stream
 import loop.runner.process.LaunchSpec
 import loop.runner.process.ProcessEvent
 import loop.runner.process.ProcessGroupLauncher
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -25,7 +24,6 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteRecursively
@@ -33,6 +31,7 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
+import kotlin.io.path.walk
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -104,6 +103,10 @@ public class ConfinedIosTestRunner(
     private val launchdSims: (String) -> List<ProcessHandle> = LaunchdSim::running,
     /** The longest try to delete a simulator that stopped during the tests; a seam for tests. */
     private val deleteTimeout: Duration = 10.seconds,
+    /** The `sandbox-exec` that confines the copy of the products of a build; a seam for tests. */
+    private val sandboxExec: Path = BuildProducts.SANDBOX_EXEC,
+    /** Loop's own files and folders, which no process of a sandboxed simulator reads, wherever they are. */
+    private val hidden: List<Path> = emptyList(),
 ) {
     /** Runs the full pipeline for [spec] in [workspace], using [closedBuild] for Step 1. The output names a staging folder left behind. */
     public suspend fun run(
@@ -133,9 +136,12 @@ public class ConfinedIosTestRunner(
         val buildArgv = buildForTestingArgs(spec, derivedData, hostArch)
 
         // An .xctestrun of an earlier build must never stand for this one's.
-        val productsRoot = derivedData.resolve("Build/Products")
+        val productsRoot = realFolder(workspace).resolve(workspace.relativize(derivedData)).resolve("Build/Products")
+        val products = BuildProducts(productsRoot, sandboxExec) { remainingMs().milliseconds }
         try {
-            if (insideWorkspace(productsRoot, workspace)) findXctestruns(productsRoot).forEach { Files.deleteIfExists(it) }
+            if (insideWorkspace(productsRoot, workspace)) {
+                runInterruptible(Dispatchers.IO) { products.delete(findXctestruns(productsRoot)) }
+            }
         } catch (e: IOException) {
             return IosTestOutcome(
                 null,
@@ -184,20 +190,17 @@ public class ConfinedIosTestRunner(
                 startError = "xcodebuild build-for-testing left no products folder inside the workspace at $productsRoot",
             )
         }
-        val xctestrunSrc =
-            try {
-                val expired = { started.elapsedNow().inWholeMilliseconds >= spec.timeoutMs }
-                runInterruptible(Dispatchers.IO) { chosenXctestrun(productsRoot, spec.testPlan, expired) }
-            } catch (e: IOException) {
-                return IosTestOutcome(
-                    null,
-                    "",
-                    started.elapsedNow().inWholeMilliseconds,
-                    startError = "cannot choose the .xctestrun to run: ${e.message ?: e}",
-                )
-            }
+        val built = runCatching { findXctestruns(productsRoot) }.getOrDefault(emptyList())
+        if (built.isEmpty()) {
+            return IosTestOutcome(
+                null,
+                "",
+                started.elapsedNow().inWholeMilliseconds,
+                startError = "$CANNOT_CHOOSE: xcodebuild build-for-testing produced no .xctestrun under $productsRoot",
+            )
+        }
         val configProductsDir =
-            findProductsConfigDir(productsRoot)
+            runCatching { findProductsConfigDir(productsRoot) }.getOrNull()
                 ?: return IosTestOutcome(
                     null,
                     "",
@@ -210,7 +213,22 @@ public class ConfinedIosTestRunner(
         // Set right before the create: a create stopped halfway may leave a simulator whose UDID was never read.
         var created: String? = null
         val stageDir = Files.createTempDirectory(stageRoot.createDirectories(), STAGE_PREFIX).toRealPath()
+        var terminals: HostTerminals? = null
         try {
+            val xctestrunSrc =
+                try {
+                    val expired = { started.elapsedNow().inWholeMilliseconds >= spec.timeoutMs }
+                    runInterruptible(Dispatchers.IO) {
+                        chosenXctestrun(products, built, stageDir.resolve("xctestruns"), spec.testPlan, expired)
+                    }
+                } catch (e: IOException) {
+                    return IosTestOutcome(
+                        null,
+                        "",
+                        started.elapsedNow().inWholeMilliseconds,
+                        startError = "$CANNOT_CHOOSE: ${e.message ?: e}",
+                    )
+                }
             val xcrun = Xcrun(hostEnv, launcher, stageDir)
             if (!xcrun.available()) {
                 return IosTestOutcome(
@@ -254,22 +272,26 @@ public class ConfinedIosTestRunner(
             val launchdDylib: Path?
 
             if (spec.sandboxed) {
+                val open = HostTerminals.open().also { terminals = it }
                 launchdDylib =
                     runInterruptible(Dispatchers.IO) {
                         stageAndConfine(
                             udid = udid,
+                            products = products,
                             productsSrc = configProductsDir,
                             xctestrunSrc = xctestrunSrc,
                             stageDir = stageDir,
                             stagedProducts = stagedProducts,
                             stagedXctestrun = stagedXctestrun,
                             allowLocalhost = spec.allowLocalhost,
+                            terminals = open.listed,
                         )
                     }
             } else {
                 launchdDylib = null
                 runInterruptible(Dispatchers.IO) {
                     stageUnconfined(
+                        products = products,
                         productsSrc = configProductsDir,
                         xctestrunSrc = xctestrunSrc,
                         stagedProducts = stagedProducts,
@@ -316,11 +338,14 @@ public class ConfinedIosTestRunner(
             withContext(kotlinx.coroutines.NonCancellable) {
                 (udid ?: created)?.let { id ->
                     runCatching {
-                        val cleanup = Xcrun(hostEnv, launcher, Path.of("/private/tmp"))
+                        val cleanup = Xcrun(hostEnv, launcher, stageRoot)
                         runCatching { cleanup.run(listOf("simctl", "shutdown", id), 30.seconds) }
                         runCatching { cleanup.run(listOf("simctl", "delete", id), 30.seconds) }
                     }
                 }
+                runCatching { terminals?.close() }
+                // A copy that failed halfway leaves the modes of the build, such as a folder that Loop could not empty.
+                runCatching { HostCommand.run(listOf("/bin/chmod", "-R", "u+rwX", "$stageDir")) }
                 runCatching { stageDir.deleteRecursively() }.onFailure { onStageLeft(stageDir) }
             }
         }
@@ -350,7 +375,7 @@ public class ConfinedIosTestRunner(
                 found.singleOrNull()
             } ?: return runHostProcess(testArgv, cwd, hostEnv, remainingMs())
 
-        val output = StringBuffer()
+        val output = TestRunOutput()
         var deleted = true
         val result =
             whileAlive(launchd, onEnd = { deleted = runInterruptible(Dispatchers.IO) { deleteStopped(udid) } }) {
@@ -423,14 +448,16 @@ public class ConfinedIosTestRunner(
 
     private fun stageAndConfine(
         udid: String,
+        products: BuildProducts,
         productsSrc: Path,
         xctestrunSrc: Path,
         stageDir: Path,
         stagedProducts: Path,
         stagedXctestrun: Path,
         allowLocalhost: Boolean,
+        terminals: List<Path>,
     ): Path {
-        copyAppBundles(productsSrc, stagedProducts, stripPreviewDylib = true)
+        copyAppBundles(products, productsSrc, stagedProducts, stripPreviewDylib = true)
         auditLinks(stagedProducts)
         MachO.auditNameUnused(stagedProducts, SIMBOX_FILE).getOrThrow()
         thinUniversalMachOs(stagedProducts)
@@ -447,6 +474,8 @@ public class ConfinedIosTestRunner(
                     logsDir = logsDir,
                     udid = udid,
                     allowLocalhost = allowLocalhost,
+                    hidden = hidden,
+                    terminals = terminals,
                 ),
             )
 
@@ -482,17 +511,19 @@ public class ConfinedIosTestRunner(
     }
 
     private fun stageUnconfined(
+        products: BuildProducts,
         productsSrc: Path,
         xctestrunSrc: Path,
         stagedProducts: Path,
         stagedXctestrun: Path,
     ) {
-        copyAppBundles(productsSrc, stagedProducts, stripPreviewDylib = false)
+        copyAppBundles(products, productsSrc, stagedProducts, stripPreviewDylib = false)
         resignInsideOut(stagedProducts)
         XctestrunSanitizer.sanitizeFile(xctestrunSrc, stagedXctestrun, stripUntrustedEnv = false).getOrThrow()
     }
 
     private fun copyAppBundles(
+        products: BuildProducts,
         productsSrc: Path,
         stagedProducts: Path,
         stripPreviewDylib: Boolean,
@@ -508,46 +539,14 @@ public class ConfinedIosTestRunner(
         if (bundles.isEmpty()) {
             throw IOException("no built .app, .xctest, or .framework bundles found in $productsSrc")
         }
-        for (bundle in bundles) {
-            val dest = stagedProducts.resolve(bundle.name)
-            copyDirectoryNoFollow(bundle, dest, stripPreviewDylib)
+        products.copy(bundles, stagedProducts)
+        if (stripPreviewDylib) {
+            stagedProducts
+                .walk()
+                .filter { it.name == "__preview.dylib" }
+                .toList()
+                .forEach { Files.delete(it) }
         }
-    }
-
-    private fun copyDirectoryNoFollow(
-        src: Path,
-        dst: Path,
-        stripPreviewDylib: Boolean,
-    ) {
-        Files.walkFileTree(
-            src,
-            object : SimpleFileVisitor<Path>() {
-                override fun preVisitDirectory(
-                    dir: Path,
-                    attrs: BasicFileAttributes,
-                ): FileVisitResult {
-                    val target = dst.resolve(src.relativize(dir))
-                    Files.createDirectories(target)
-                    return FileVisitResult.CONTINUE
-                }
-
-                override fun visitFile(
-                    file: Path,
-                    attrs: BasicFileAttributes,
-                ): FileVisitResult {
-                    if (stripPreviewDylib && file.name == "__preview.dylib") {
-                        return FileVisitResult.CONTINUE
-                    }
-                    val target = dst.resolve(src.relativize(file))
-                    if (attrs.isSymbolicLink) {
-                        Files.createSymbolicLink(target, Files.readSymbolicLink(file))
-                    } else {
-                        Files.copy(file, target, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS)
-                    }
-                    return FileVisitResult.CONTINUE
-                }
-            },
-        )
     }
 
     private fun findMachOs(root: Path): List<Path> {
@@ -631,29 +630,8 @@ public class ConfinedIosTestRunner(
         argv: List<String>,
         cwd: Path,
     ) {
-        val pb = ProcessBuilder(argv).directory(cwd.toFile())
-        pb.environment().apply {
-            clear()
-            putAll(hostEnv)
-        }
-        val process = pb.start()
-        val out = ByteArrayOutputStream()
-        val err = ByteArrayOutputStream()
-        val t1 = Thread { runCatching { process.inputStream.use { it.copyTo(out) } } }.apply { isDaemon = true }
-        val t2 = Thread { runCatching { process.errorStream.use { it.copyTo(err) } } }.apply { isDaemon = true }
-        t1.start()
-        t2.start()
-        if (!process.waitFor(60, TimeUnit.SECONDS)) {
-            process.descendants().forEach { it.destroyForcibly() }
-            process.destroyForcibly()
-            throw IOException("${argv.first()} timed out")
-        }
-        t1.join(1_000L)
-        t2.join(1_000L)
-        if (process.exitValue() != 0) {
-            val detail = err.toString(Charsets.UTF_8).trim().ifEmpty { out.toString(Charsets.UTF_8).trim() }
-            throw IOException("${argv.joinToString(" ")} failed (exit ${process.exitValue()}): $detail")
-        }
+        val ended = HostCommand.run(argv, cwd, hostEnv)
+        if (ended.exitCode != 0) throw IOException("${argv.joinToString(" ")} failed (exit ${ended.exitCode}): ${ended.reason}")
     }
 
     private suspend fun runHostProcess(
@@ -661,7 +639,7 @@ public class ConfinedIosTestRunner(
         cwd: Path,
         env: Map<String, String>,
         timeoutMs: Long,
-        output: StringBuffer = StringBuffer(),
+        output: TestRunOutput = TestRunOutput(),
     ): IosBuildOutcome {
         var exitCode: Int? = null
         var spawnFailed: String? = null
@@ -671,7 +649,7 @@ public class ConfinedIosTestRunner(
                     when (event) {
                         is ProcessEvent.Line -> {
                             if (event.stream == Stream.Stdout || event.stream == Stream.Stderr) {
-                                output.append(event.text).append('\n')
+                                output.add(event.text)
                             }
                         }
                         is ProcessEvent.Exited -> exitCode = event.exitCode
@@ -717,13 +695,21 @@ public class ConfinedIosTestRunner(
             }.joinToString("\n")
     }
 
+    /** [folder] with no link on its way, when it exists. */
+    private fun realFolder(folder: Path): Path =
+        try {
+            folder.toRealPath()
+        } catch (_: IOException) {
+            folder
+        }
+
     /** True when [folder] exists and no link on the way takes it out of [workspace], which agent code can write. */
     private fun insideWorkspace(
         folder: Path,
         workspace: Path,
     ): Boolean =
         try {
-            folder.toRealPath() == workspace.toRealPath().resolve(workspace.relativize(folder))
+            folder.toRealPath() == folder && folder.startsWith(workspace.toRealPath())
         } catch (_: IOException) {
             false
         }
@@ -734,20 +720,24 @@ public class ConfinedIosTestRunner(
             .filter { !Files.isSymbolicLink(it) && it.isRegularFile() }
 
     /**
-     * The `.xctestrun` of the build to run. Xcode writes one for each test plan of the scheme, so the one of [testPlan], else
-     * of the default plan. Throws an [IOException] that names the reason when no file or several could be meant, since
-     * the tests of another plan prove nothing, or once the time of the check is [expired].
+     * The `.xctestrun` of the build to run, one of [sources], as a copy in [target] that agent code cannot change. Xcode writes
+     * one for each test plan of the scheme, so the one of [testPlan], else of the default plan. Throws an [IOException]
+     * that names the reason when several could be meant, since the tests of another plan prove nothing, or once the time
+     * of the check is [expired].
      */
     private fun chosenXctestrun(
-        productsRoot: Path,
+        products: BuildProducts,
+        sources: List<Path>,
+        target: Path,
         testPlan: String?,
         expired: () -> Boolean,
     ): Path {
-        val files = if (productsRoot.isDirectory()) findXctestruns(productsRoot) else emptyList()
-        if (files.isEmpty()) throw IOException("xcodebuild build-for-testing produced no .xctestrun under $productsRoot")
-        if (testPlan == null && files.size == 1) return files.single()
         // Agent code writes this folder, and each file costs a process on the host.
-        if (files.size > MAX_XCTESTRUNS) throw IOException("the build has ${files.size} .xctestrun files, more than $MAX_XCTESTRUNS")
+        if (sources.size > MAX_XCTESTRUNS) throw IOException("the build has ${sources.size} .xctestrun files, more than $MAX_XCTESTRUNS")
+        products.copy(sources, target)
+        val files = findXctestruns(target)
+        if (files.size != sources.size) throw IOException("the .xctestrun files changed during the check")
+        if (testPlan == null && files.size == 1) return files.single()
         val plans =
             files.associateWith {
                 if (expired()) throw IOException("the time of the check ran out")
@@ -812,6 +802,7 @@ public class ConfinedIosTestRunner(
         private const val STAGE_PREFIX = "loop-ios-stage-"
         private const val EPHEMERAL_PREFIX = "loop-ios-test-"
         private const val SIMBOX_FILE = "s.dylib"
+        private const val CANNOT_CHOOSE = "cannot choose the .xctestrun to run"
 
         /** The most `.xctestrun` files of one build that Loop reads: a scheme has one for each of its test plans. */
         private const val MAX_XCTESTRUNS = 50

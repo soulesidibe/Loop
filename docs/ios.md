@@ -28,7 +28,7 @@ When `loop init` finds an enabled UI test target, it prints the tradeoffs and as
 
 | Mode | `WORKFLOW.md` setting | What runs locally | Auto merge | Tradeoffs |
 |---|---|---|---|---|
-| `sandboxed` (default) | `type: ios_ui_test`, `sandbox_mode: sandboxed` | Closed build, then unit and UI tests on a confined ephemeral simulator | Allowed | The app and the test runner cannot read your home folder or reach the internet. They can write the simulator data, and the temporary and cache folders of your user. This mode uses an undocumented macOS system call. If a macOS update breaks the call, the check fails and runs no test. |
+| `sandboxed` (default) | `type: ios_ui_test`, `sandbox_mode: sandboxed` | Closed build, then unit and UI tests on a confined ephemeral simulator | Allowed | The app and the test runner cannot read your home folder or reach the internet. They can write the data, the logs and the sockets of the simulator, but not your files. This mode uses an undocumented macOS system call. If a macOS update breaks the call, the check fails and runs no test. |
 | `unconfined` | `type: ios_ui_test`, `sandbox_mode: unconfined` | Closed build, then tests on a normal ephemeral simulator without app confinement | Forced off | Works for apps that need unconfined simulator services. Agent code in the app or UI tests can read your home folder and reach the network before you review the PR. |
 | `none` | Unit tests only (`only_testing`), or closed build-only command | Unit tests in `sandboxed` mode if present, else a closed `xcodebuild build-for-testing` check | Allowed with unit tests; off for build-only | The check runs no UI test. Run the UI tests in CI instead. |
 

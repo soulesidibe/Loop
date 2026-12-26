@@ -6,7 +6,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
@@ -82,7 +81,8 @@ class TestRunOutputTest {
             |
             """.trimMargin(),
         )
-        val runner = ConfinedIosTestRunner(hostHome = root, hostEnv = fake.environment(), stageRoot = stages)
+        val runner =
+            ConfinedIosTestRunner(hostHome = root, hostEnv = fake.environment(), stageRoot = stages, sandboxExec = testSandboxExec(root))
         val spec =
             IosTestSpec(
                 project = "App.xcodeproj",
@@ -145,10 +145,10 @@ class TestRunOutputTest {
 
     @Test
     fun `a run names the staging folder it could not delete`() {
-        assumeTrue(System.getProperty("user.name") != "root", "root deletes from a read only folder")
-        val outcome = runBlocking { run("chmod 500 \"${'$'}result/Data\"\n$passes") }
+        val outcome = runBlocking { run("chflags uchg \"${'$'}result/Data/data\"\n$passes") }
         val stage = stages.listDirectoryEntries().single()
-        stage.resolve("result.xcresult/Data").setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+        val locked = stage.resolve("result.xcresult/Data/data")
+        assertEquals(0, ProcessBuilder("/usr/bin/chflags", "nouchg", "$locked").start().waitFor())
         assertEquals(0, outcome.exitCode, outcome.toString())
         assertEquals(null, outcome.startError)
         assertTrue(outcome.output.endsWith("Loop could not delete its folder $stage"), outcome.output)

@@ -14,7 +14,8 @@ import loop.resource.ios.IosTestSpec
  * (`xcodebuild build-for-testing`) back to `CoreCheckRunner`'s closed check sandbox (`resource = null`).
  */
 internal fun iosUiTestRunnerOf(host: Host): IosUiTestRunner {
-    val runner = ConfinedIosTestRunner(hostHome = host.home, hostEnv = host.rawEnv)
+    val runner =
+        ConfinedIosTestRunner(hostHome = host.home, hostEnv = host.rawEnv, hidden = listOf(host.loopHome, host.keychain.file))
     return IosUiTestRunner { check, workspace, env, closedBuild ->
         val spec =
             IosTestSpec(

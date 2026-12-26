@@ -1,13 +1,11 @@
 package loop.resource.ios
 
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.io.path.createDirectories
@@ -42,6 +40,10 @@ public class SimboxBuilder(
         val logsDir: Path,
         val udid: String,
         val allowLocalhost: Boolean = false,
+        /** Files and folders outside [home] that no process of the simulator reads, such as Loop's own. */
+        val hidden: List<Path> = emptyList(),
+        /** The devices of the terminals that no process of the simulator opens. */
+        val terminals: List<Path> = emptyList(),
     )
 
     /** Builds tailored Layer 1 (`s.dylib`) and Layer 2 (`liblaunchd_simbox.dylib`) inside [stageDir]. */
@@ -55,8 +57,9 @@ public class SimboxBuilder(
 
         val appSb = stageDir.resolve("app_confined.sb")
         val simSb = stageDir.resolve("sim_device.sb")
-        appSb.writeText(renderProfile(readResource("app_confined.sb"), params.allowLocalhost))
-        simSb.writeText(renderProfile(readResource("sim_device.sb"), params.allowLocalhost))
+        val hidden = params.hidden.map(::realPath)
+        appSb.writeText(renderProfile(readResource("app_confined.sb"), params.allowLocalhost, hidden, params.terminals))
+        simSb.writeText(renderProfile(readResource("sim_device.sb"), params.allowLocalhost, hidden, params.terminals))
 
         val appBin = stageDir.resolve("app_profile.bin")
         val simBin = stageDir.resolve("sim_profile.bin")
@@ -183,38 +186,18 @@ public class SimboxBuilder(
         argv: List<String>,
         cwd: Path,
     ): String {
-        val pb = ProcessBuilder(argv).directory(cwd.toFile())
-        pb.environment().apply {
-            clear()
-            putAll(environment)
-        }
-        val process = pb.start()
-        val out = ByteArrayOutputStream()
-        val err = ByteArrayOutputStream()
-        val outThread = Thread { runCatching { process.inputStream.use { it.copyTo(out) } } }.apply { isDaemon = true }
-        val errThread = Thread { runCatching { process.errorStream.use { it.copyTo(err) } } }.apply { isDaemon = true }
-        outThread.start()
-        errThread.start()
-        if (!process.waitFor(CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            process.descendants().forEach { it.destroyForcibly() }
-            process.destroyForcibly()
-            throw IOException("${argv.first()} timed out after ${CMD_TIMEOUT_SECONDS}s")
-        }
-        outThread.join(1_000L)
-        errThread.join(1_000L)
-        if (process.exitValue() != 0) {
-            val detail = err.toString(Charsets.UTF_8).trim().ifEmpty { out.toString(Charsets.UTF_8).trim() }
-            throw IOException("${argv.joinToString(" ")} failed (exit ${process.exitValue()}): $detail")
-        }
-        return out.toString(Charsets.UTF_8)
+        val ended = HostCommand.run(argv, cwd, environment)
+        if (ended.exitCode != 0) throw IOException("${argv.joinToString(" ")} failed (exit ${ended.exitCode}): ${ended.reason}")
+        return ended.out
     }
 
     public companion object {
         private const val RESOURCE_PREFIX = "/loop/resource/ios/simbox/"
         private const val LOCALHOST_MARKER = ";__LOOP_LOCALHOST_RULE__"
+        private const val HIDDEN_MARKER = ";__LOOP_HIDDEN_PATHS__"
+        private const val TERMINALS_MARKER = ";__LOOP_HOST_TERMINALS__"
         private const val LOCALHOST_RULE = "(allow network* (remote ip \"localhost:*\") (local ip \"localhost:*\"))"
         private const val MIN_SIM_IOS = "16.0"
-        private const val CMD_TIMEOUT_SECONDS = 60L
         private val BUILD_LOCK = ReentrantLock()
 
         public fun detectHostArch(): String {
@@ -225,12 +208,22 @@ public class SimboxBuilder(
         internal fun renderProfile(
             template: String,
             allowLocalhost: Boolean,
-        ): String =
-            if (allowLocalhost) {
-                template.replace(LOCALHOST_MARKER, LOCALHOST_RULE)
-            } else {
-                template.replace(LOCALHOST_MARKER, "")
-            }
+            hidden: List<Path> = emptyList(),
+            terminals: List<Path> = emptyList(),
+        ): String {
+            val paths = hidden.joinToString(" ") { "(subpath ${string("$it")})" }
+            val devices = terminals.joinToString(" ") { "(literal ${string("$it")})" }
+            return template
+                .replace(LOCALHOST_MARKER, if (allowLocalhost) LOCALHOST_RULE else "")
+                .replace(HIDDEN_MARKER, if (hidden.isEmpty()) "" else "(deny file-read* $paths)")
+                .replace(TERMINALS_MARKER, if (terminals.isEmpty()) "" else "(deny file-read* file-write* $devices)")
+        }
+
+        /** [text] as a string of a Seatbelt profile. */
+        private fun string(text: String): String {
+            if (text.any { it.isISOControl() }) throw IOException("a path of the simulator sandbox holds a control character")
+            return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        }
 
         internal fun readResource(name: String): String {
             val stream =
