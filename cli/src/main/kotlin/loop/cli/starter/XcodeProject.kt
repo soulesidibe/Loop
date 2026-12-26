@@ -160,8 +160,12 @@ internal object XcodeProject : ProjectType {
             plan.buildOnly || (uiTestMode == IosUiTestMode.NONE && !plan.hasUnitTests) || (unitTestsOnly && unnamed.isNotEmpty())
         if (runBuildOnly) {
             val containerFlag = if (plan.isWorkspace) "-workspace" else "-project"
+            // The check profile closes the owner's user caches, and `xcodebuild` must write there to read a Swift package. An
+            // `ios_ui_test` gets this folder from Loop, a `command` has to name it. As there, a folder that `sandbox.env` names
+            // wins; with no TMPDIR the value is empty, which macOS reads as none.
             val cmd =
-                "xcodebuild build-for-testing $containerFlag ${shellWord(plan.containerPath)} -scheme ${shellWord(scheme)} " +
+                "$OWN_USER_HOME xcodebuild build-for-testing " +
+                    "$containerFlag ${shellWord(plan.containerPath)} -scheme ${shellWord(scheme)} " +
                     "-destination 'generic/platform=iOS Simulator' -derivedDataPath .build/DerivedData -scmProvider system " +
                     "-IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES " +
                     "-skipMacroValidation -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO " +
@@ -245,6 +249,9 @@ internal object XcodeProject : ProjectType {
 
     /** Where Loop copies the pinned GitHub packages on the host, see `SwiftPackageCopies`. */
     private const val PACKAGES_FOLDER = "~/${SwiftPackageCopies.TOOLS_DIR}/${SwiftPackageCopies.PACKAGES_DIR}"
+
+    /** Gives the `xcodebuild` after it user caches in the temporary folder of its shell. */
+    internal const val OWN_USER_HOME: String = "CFFIXED_USER_HOME=\"\${CFFIXED_USER_HOME:-\${TMPDIR:+\${TMPDIR%/}/user-home}}\""
 
     /**
      * What turns the copies on: Loop makes them only when `sandbox.read_home` covers their folder, and a build reads
@@ -550,11 +557,23 @@ internal object XcodeProject : ProjectType {
         )
     }
 
-    /** The last lines of `loop init` on the [StarterCheck.unbuilt] of [check], after a yes to auto merge. */
-    fun nextSteps(check: StarterCheck): List<String> {
+    /**
+     * The last lines of `loop init` on the [StarterCheck.unbuilt] of [check]. With [autoMerge], a change there waits for
+     * the user while others merge. Without it each result waits, so the line says only that nothing tests the change.
+     */
+    fun nextSteps(
+        check: StarterCheck,
+        autoMerge: Boolean,
+    ): List<String> {
         // Nobody knows what a typed command of another tool builds.
         val start = if (check.custom) "Your check may not build" else "The check does not build"
         val subfolders = check.unbuilt - TOP
+        if (!autoMerge) {
+            val places = subfolders + listOf("the Xcode project at the top").filter { TOP in check.unbuilt }
+            return listOfNotNull(
+                "$start ${places.joinedWith("and")}, so test a change there yourself before you approve it.".takeIf { places.isNotEmpty() },
+            )
+        }
         return listOfNotNull(
             "$start ${subfolders.joinedWith("and")}, so a change there waits for you.".takeIf { subfolders.isNotEmpty() },
             "$start the Xcode project at the top, so a change to a Swift, Objective-C, interface or settings file waits for you."

@@ -106,6 +106,21 @@ class IosUiTestConfigAndBrokerTest {
     }
 
     @Test
+    fun `test_plan names the plan of the check, none by default`() {
+        val checks =
+            loadWorkflow(
+                """
+                |        - { type: ios_ui_test, project: App.xcodeproj, scheme: App, test_plan: " Smoke tests " }
+                |        - { type: ios_ui_test, project: App.xcodeproj, scheme: App }
+                """.trimMargin(),
+            )
+        assertEquals("Smoke tests", assertIs<CheckConfig.IosUiTest>(checks[0]).testPlan)
+        assertEquals("ios_ui_test App.xcodeproj -scheme App -testPlan Smoke tests", checks[0].label)
+        assertEquals(null, assertIs<CheckConfig.IosUiTest>(checks[1]).testPlan)
+        assertEquals("ios_ui_test App.xcodeproj -scheme App", checks[1].label)
+    }
+
+    @Test
     fun `rejects invalid ios_ui_test configs`() {
         val badConfigs =
             listOf(
@@ -117,6 +132,11 @@ class IosUiTestConfigAndBrokerTest {
                 "        - type: ios_ui_test\n          project: ../A.xcodeproj\n          scheme: A",
                 // Unknown sandbox_mode
                 "        - type: ios_ui_test\n          project: A.xcodeproj\n          scheme: A\n          sandbox_mode: magic",
+                // An option, or nothing, where a name goes
+                "        - { type: ios_ui_test, project: A.xcodeproj, scheme: A, test_plan: -quiet }",
+                "        - { type: ios_ui_test, project: A.xcodeproj, scheme: A, test_plan: ' ' }",
+                "        - { type: ios_ui_test, project: A.xcodeproj, scheme: A, device_type: -x }",
+                "        - { type: ios_ui_test, project: A.xcodeproj, scheme: A, runtime: -x }",
                 // Shell injection in only_testing
                 "        - type: ios_ui_test\n          project: A.xcodeproj\n          scheme: A\n          only_testing: ['App; rm -rf /']",
             )

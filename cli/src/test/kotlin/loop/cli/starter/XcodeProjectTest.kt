@@ -83,6 +83,42 @@ internal class XcodeProjectTest : InitCommandFixture() {
     }
 
     @Test
+    fun `without auto merge one line names each place that the check does not build`() {
+        val both = starterCheck(node, "ios/App.xcodeproj/project.pbxproj" to "", "App.xcodeproj/project.pbxproj" to "")
+
+        assertEquals(
+            listOf(
+                "The check does not build ios/ and the Xcode project at the top, so test a change there yourself before you approve it.",
+            ),
+            XcodeProject.nextSteps(both, autoMerge = false),
+        )
+        assertEquals(emptyList(), XcodeProject.nextSteps(starterCheck(node), autoMerge = false))
+    }
+
+    @Test
+    fun `the build-only command keeps its user caches in TMPDIR, unless the workflow names a folder or there is no TMPDIR`() {
+        fun userHome(vararg env: Pair<String, String>): String {
+            val shell = ProcessBuilder("/bin/sh", "-c", "${XcodeProject.OWN_USER_HOME} /usr/bin/env")
+            shell.environment().run {
+                clear()
+                putAll(env)
+            }
+            val lines =
+                shell
+                    .start()
+                    .inputStream
+                    .bufferedReader()
+                    .readLines()
+            return lines.single { it.startsWith("CFFIXED_USER_HOME=") }.substringAfter('=')
+        }
+
+        assertEquals("/a/T/user-home", userHome("TMPDIR" to "/a/T"))
+        assertEquals("/a/T/user-home", userHome("TMPDIR" to "/a/T/"))
+        assertEquals("/caches", userHome("TMPDIR" to "/a/T", "CFFIXED_USER_HOME" to "/caches"))
+        assertEquals("", userHome())
+    }
+
+    @Test
     fun `an Xcode project of a dependency or an output adds nothing`() {
         for (folder in listOf("node_modules/kit/ios", "Pods", "Carthage/Checkouts/Kit", "vendor/kit", "DerivedData", ".cache/kit")) {
             val check = starterCheck(node, "$folder/Kit.xcodeproj/project.pbxproj" to "")
@@ -100,7 +136,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
     }
 
     @Test
-    fun `the last lines name the iOS folder only with auto merge, also for a typed command`() {
+    fun `the last lines name the iOS folder that the check does not build, also for a typed command`() {
         files(node, "ios/App.xcodeproj/project.pbxproj" to "", "test/app.test.js" to "test('a', () => {})\n")
         gitRepository("https://github.com/acme/widgets.git")
         keychainFileExists()
@@ -110,6 +146,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
         assertContains(init("--force", "--yes").stdout, known)
         val off = init("--force", "--yes", "--no-auto-merge").stdout
         assertFalse(known in off, off)
+        assertContains(off, "The check does not build ios/, so test a change there yourself before you approve it.")
         val make = init("--force", stdin = "\n\nmake check\nyes\n").stdout
         assertContains(make, typed)
         assertFalse(known in make, make)
@@ -239,7 +276,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
         assertEquals(0, result.statusCode, result.output)
         assertLoads(MAC)
         val cmd = assertIs<CheckConfig.Command>(code().checks.first { it is CheckConfig.Command })
-        assertContains(cmd.run, "xcodebuild build-for-testing")
+        assertContains(cmd.run, "${XcodeProject.OWN_USER_HOME} xcodebuild build-for-testing")
         assertContains(cmd.run, "-Xfrontend -disable-sandbox")
         assertContains(written(), "policy: human")
     }
@@ -256,7 +293,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
         assertLoads(MAC)
         assertTrue(code().checks.none { it is CheckConfig.IosUiTest }, written())
         val cmd = assertIs<CheckConfig.Command>(code().checks.first { it is CheckConfig.Command })
-        assertContains(cmd.run, "xcodebuild build-for-testing")
+        assertContains(cmd.run, "${XcodeProject.OWN_USER_HOME} xcodebuild build-for-testing")
         assertContains(written(), "only_testing cannot name the unit test target My AppTests")
         assertContains(written(), "policy: human")
 
@@ -352,7 +389,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
         assertEquals(0, result.statusCode, result.output)
         assertLoads(MAC)
         val cmd = assertIs<CheckConfig.Command>(code().checks.first { it is CheckConfig.Command })
-        assertContains(cmd.run, "xcodebuild build-for-testing -project App.xcodeproj -scheme App")
+        assertContains(cmd.run, "${XcodeProject.OWN_USER_HOME} xcodebuild build-for-testing -project App.xcodeproj -scheme App")
         assertContains(written(), "No iOS test targets were found")
         assertContains(result.stdout, "Auto merge is off: this check builds the app but runs no tests.")
         assertContains(written(), "policy: human")

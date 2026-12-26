@@ -379,7 +379,7 @@ At the end, `loop init` runs `loop doctor` on the new file. Then it prints what 
 - On Linux: the variable to export.
 - When the check is the placeholder: the check command to set.
 - When `loop init` does not know the tool: the parts that are not set up yet.
-- With auto merge, when the check does not build an Xcode project: the iOS code whose changes wait for you.
+- When the check does not build an Xcode project: the iOS code to test yourself. With auto merge, a change there waits for you.
 - On macOS: the first issue to write, and who merges its result.
 
 The last lines show each part of Loop, `on` or `off` in this project. An `off` line gives the reason and the fix:

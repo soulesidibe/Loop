@@ -303,7 +303,7 @@ class CoreCheckRunner(
                 try {
                     val proxied = NetworkProxyEnv.port(env) != null
                     val profile = checks.profile(process, cwd, temp, resource = null, networkProxy = proxied)
-                    val environment = checks.environment(env, cwd, temp)
+                    val environment = withOwnUserHome(checks.environment(env, cwd, temp), temp)
                     checks.sandbox.wrap(SandboxCommand(argv, cwd, environment), profile)
                 } catch (e: CancellationException) {
                     throw e
@@ -324,6 +324,20 @@ class CoreCheckRunner(
         }
     }
 
+    /**
+     * [environment] with a home of the build's own under its [temp], for what macOS frameworks keep per user. `xcodebuild`
+     * must write SwiftPM's manifest cache to read a package, no flag of it moves that cache, and the profile closes the one
+     * in the owner's home. Opening it would let agent code change what the owner's builds read. `HOME` stays as it is, and
+     * a home that the workflow names in `sandbox.env` wins. An empty one names none: CoreFoundation then takes `HOME`.
+     */
+    private fun withOwnUserHome(
+        environment: Map<String, String>,
+        temp: Path,
+    ): Map<String, String> {
+        if (!environment[USER_HOME].isNullOrBlank()) return environment
+        return environment + (USER_HOME to Files.createDirectories(temp.resolve("user-home")).toString())
+    }
+
     private fun couldNotStart(reason: String) = CheckResult(null, timedOut = false, durationMs = 0, startError = reason)
 
     private fun commandResult(result: ShellResult) =
@@ -335,4 +349,9 @@ class CoreCheckRunner(
             output = result.fullOutput.orEmpty(),
             outputTruncated = result.fullOutputTruncated,
         )
+
+    private companion object {
+        /** The variable by which CoreFoundation, so `xcodebuild` and SwiftPM, finds the user's `Library` folder in place of `HOME`. */
+        const val USER_HOME = "CFFIXED_USER_HOME"
+    }
 }

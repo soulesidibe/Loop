@@ -21,6 +21,7 @@ internal fun iosUiTestRunnerOf(host: Host): IosUiTestRunner {
                 project = check.project,
                 workspace = check.workspace,
                 scheme = check.scheme,
+                testPlan = check.testPlan,
                 sandboxed = check.sandboxMode == IosSandboxMode.Sandboxed,
                 deviceType = check.deviceType,
                 runtime = check.runtime,

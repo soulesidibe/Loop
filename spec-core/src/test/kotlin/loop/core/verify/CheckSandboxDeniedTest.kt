@@ -293,6 +293,55 @@ class CheckSandboxDeniedTest {
             assertEquals(emptyList(), hostPaths.userTemp.listDirectoryEntries(), "the check's temporary folder stayed")
         }
 
+    /** An `ios_ui_test` whose build runs [script] through [sandbox], with the [env] of the check. */
+    private suspend fun iosBuild(
+        sandbox: Sandbox?,
+        script: String,
+        env: Map<String, String> = emptyMap(),
+        process: CheckProcess = CheckProcess.CHECK,
+    ): CheckResult =
+        CoreCheckRunner(
+            sandbox = sandbox?.let { Result.success(checkSandbox(it)) },
+            iosUiTestRunner = { check, cwd, given, build -> build.run(listOf("/bin/sh", "-c", script), cwd, given, check.timeoutMs) },
+        ).run(CheckConfig.IosUiTest(project = "App.xcodeproj", scheme = "App"), workspace, env, process)
+
+    @Test
+    fun `the build of an iOS check keeps its user caches in its own temporary folder, which goes with it`() =
+        // Real time: the build is a real process, whose timeout must not run on runTest's virtual clock.
+        runBlocking {
+            val script = "mkdir -p \"\$CFFIXED_USER_HOME/Library/Caches\" && echo \"\$CFFIXED_USER_HOME|\$TMPDIR|\$HOME\""
+
+            for (process in listOf(CheckProcess.CHECK, CheckProcess.HOLDOUT)) {
+                val sandbox = FakeSandbox()
+                val result = iosBuild(sandbox, script, mapOf("HOME" to home.toString()), process)
+
+                assertEquals(0, result.exitCode, result.toString())
+                val (userHome, temp, homeOfBuild) = result.output.trim().split('|')
+                assertEquals("$temp/user-home", userHome)
+                assertEquals(home.toString(), homeOfBuild)
+                assertTrue(
+                    sandbox.wrapped
+                        .single()
+                        .profile.writable
+                        .any { userHome.startsWith(it.path) },
+                    "the build cannot write $userHome",
+                )
+                assertEquals(emptyList(), hostPaths.userTemp.listDirectoryEntries(), "the caches of the build stayed")
+            }
+        }
+
+    @Test
+    fun `a user home that the workflow names stays, and a build outside the sandbox gets none`() =
+        runBlocking {
+            val script = "echo \"[\$CFFIXED_USER_HOME]\""
+
+            assertEquals("[/caches]", iosBuild(FakeSandbox(), script, mapOf("CFFIXED_USER_HOME" to "/caches")).output.trim())
+            assertEquals("[]", iosBuild(sandbox = null, script).output.trim())
+            // An empty value names no folder, so the build gets its own.
+            val own = iosBuild(FakeSandbox(), script, mapOf("CFFIXED_USER_HOME" to "")).output.trim()
+            assertTrue(own.endsWith("/user-home]"), own)
+        }
+
     @Test
     fun `a check's temporary folder is named under Loop's prefix, so another check's profile denies it`() {
         val checks = checkSandbox(FakeSandbox())

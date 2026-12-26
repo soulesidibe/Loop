@@ -231,11 +231,13 @@ internal class WorkflowParts(
     ): String =
         when {
             check !is CheckConfig.IosUiTest -> short(check.label) + others
-            check.onlyTesting.isEmpty() -> "the iOS tests of the scheme ${short(check.scheme)}$others"
-            else ->
-                "the iOS tests ${short(check.onlyTesting.listed())} of the scheme ${short(check.scheme)}$others. " +
-                    "Other tests, such as UI tests, are not run"
+            check.onlyTesting.isEmpty() -> "the iOS tests of ${tested(check)}$others"
+            else -> "the iOS tests ${short(check.onlyTesting.listed())} of ${tested(check)}$others. The other tests are not run"
         }
+
+    /** What the iOS [check] tests: its test plan when it names one, and its scheme. */
+    private fun tested(check: CheckConfig.IosUiTest): String =
+        check.testPlan?.let { "the test plan ${short(it)} of " }.orEmpty() + "the scheme ${short(check.scheme)}"
 
     /** Whether every one of the checks [run] is the `xcodebuild` command that `loop init` writes for an app with no test. */
     private fun onlyBuilds(run: List<CheckConfig>): Boolean =

@@ -42,7 +42,7 @@ The last lines of `loop init` and `loop doctor` show the effect of the mode:
 |---|---|---|---|
 | `sandboxed` | `on` | `on` | Can be `on` |
 | `unconfined` | `off` | `on` | `off` |
-| `none`, with unit tests | `on` | `on`, and the line says that UI tests are not run | Can be `on` |
+| `none`, with unit tests | `on` | `on`, and the line says that the other tests are not run | Can be `on` |
 | `none`, build only | `on` | `on`, and the line says that the check runs no test | `off` |
 | Placeholder check | `on` | `off` | `off` |
 
@@ -52,11 +52,13 @@ The last lines of `loop init` and `loop doctor` show the effect of the mode:
 
 Each `ios_ui_test` run follows five steps:
 
-1. Loop runs `xcodebuild build-for-testing` inside the closed check Seatbelt profile, with no access to `CoreSimulatorService` or `simctl`.
+1. Loop runs `xcodebuild build-for-testing` inside the closed check Seatbelt profile, with no access to `CoreSimulatorService` or `simctl`. The build keeps its user caches in a temporary folder, not in your home folder.
 2. Loop copies the built bundles into a folder of its own. In `sandboxed` mode, Loop also audits the symlinks and the Mach-O binaries of the copies. Loop then injects a Seatbelt dylib that has no imports (`@rpath/s.dylib`).
 3. Loop creates a fresh ephemeral simulator and boots it. In `sandboxed` mode, Loop also confines `launchd_sim` so simulator helper daemons cannot read your home folder or reach the network.
 4. Loop writes a sanitized `.xctestrun` file and runs only `xcodebuild test-without-building`.
 5. Loop shuts down and deletes the ephemeral simulator and the staging folder. The staging folder also holds the logs and the result bundle of `xcodebuild`, so a run leaves nothing in your DerivedData.
+
+Some schemes have more than one test plan. Loop runs the default plan of the scheme. To run another plan, set `test_plan` in the check.
 
 During a turn, the agent can run the same check with the `run_ui_tests` MCP tool, or with `loop tool run-ui-tests --only-testing <Target/Class/testMethod>`. Loop runs the tests on the host, outside the sandbox of the agent. Loop runs one test job at a time for each attempt. When the turn ends, Loop stops a job that still runs.
 
@@ -83,7 +85,7 @@ If your project uses Xcode 16 file-system synchronized folders, the agent can ad
 
 ## Mixed repositories
 
-In some repositories, another build tool owns the main check. Examples are Kotlin Multiplatform, React Native, Flutter, and Gradle with an `ios/` folder. There, `loop init` keeps that tool as the main check. Loop adds the iOS subfolder to `auto_merge.extra_protected_paths` and tells you that the main check does not build iOS. Any change inside the iOS folder then waits for your approval.
+In some repositories, another build tool owns the main check. Examples are Kotlin Multiplatform, React Native, Flutter, and Gradle with an `ios/` folder. There, `loop init` keeps that tool as the main check. The last lines tell you that the main check does not build iOS. With auto merge, Loop also adds the iOS subfolder to `auto_merge.extra_protected_paths`. Any change inside the iOS folder then waits for your approval.
 
 ## Limits
 

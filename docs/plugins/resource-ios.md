@@ -153,6 +153,7 @@ kinds:
 |---|---|---|
 | `project` or `workspace` | none, exactly one is required | The `.xcodeproj` or `.xcworkspace`, relative to the workspace of the issue. |
 | `scheme` | required | The scheme to build and test. |
+| `test_plan` | the default plan of the scheme | The name of the test plan to run, without `.xctestplan`. |
 | `sandbox_mode` | `sandboxed` | `unconfined` runs the app and the tests outside each profile. Loop then never merges on its own. |
 | `device_type` | the first iPhone of the runtime | The device type for `simctl create`. |
 | `runtime` | the newest available iOS | The runtime for `simctl create`. |
@@ -177,6 +178,9 @@ The agent runs the same check during its turn with the `run_ui_tests` tool, or w
 - **What the profile still permits.** A process of the simulator reads files outside your home folder, and writes the temporary and cache folders of your user. It reads no entry of Loop in these folders.
 - **App extensions.** Xcode gives an extension the search path `@executable_path/../../Frameworks`. The audit accepts a path with `..` only for the executable of an extension, and only if the path stays inside its `.app`. Loop audits each binary in that folder too.
 - **Symbolic links.** A link in a bundle must lead to a file in the same bundle. Loop refuses the build products if a link leads out of its `.app` or to a missing file.
+- **Test plans.** The build writes one `.xctestrun` file for each test plan of the scheme. Loop runs the file of `test_plan`, or of the default plan. If the scheme does not have the plan of `test_plan`, or if no single file matches, the check could not run.
+- **User caches.** `xcodebuild` writes caches, such as the one of SwiftPM, in the `Library` folder of the user. In the check profile, Loop sets `CFFIXED_USER_HOME` to a temporary folder, so the build cannot change your caches. Loop deletes this folder at the end of the build, so each build starts with empty caches.
+- **Your own cache folder.** A `CFFIXED_USER_HOME` in `sandbox.env` wins. Add its folder to `sandbox.writable`. A `command` check does not get this variable from Loop. The build-only check of `loop init` sets it in its command.
 - **Swift packages.** Xcode adds the search path of its `PackageFrameworks` folder, which the agent can write. Loop removes this path from its copy of each binary. A package framework that is not inside the app or the test bundle is not found.
 - **Tests hosted in the app.** Xcode writes two libraries in `DYLD_INSERT_LIBRARIES` to run them. Loop keeps these two paths and removes every other path.
 - **No entitlements.** The build has no code signing. An app that stops at launch without an entitlement, such as an App Group, cannot run its tests.
