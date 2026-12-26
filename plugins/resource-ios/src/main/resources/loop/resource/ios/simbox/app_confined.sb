@@ -33,9 +33,11 @@
 ;__LOOP_HOST_TERMINALS__
 (allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
 ; Read no process but those of this simulator: the arguments and environment of the host's hold secrets. Each of the two
-; denials alone still lets them through
-(deny process-info*)
-(allow process-info* (target same-sandbox))
+; denials alone still lets them through. The first names its targets, for one with no target also refuses the question
+; whether a process may read any other at all, and the test runner of xcodebuild then stays at background priority
+(deny process-info-pidinfo process-info-pidfdinfo process-info-pidfileportinfo
+  (target others) (target pgrp) (target children))
+(allow process-info-pidinfo process-info-pidfdinfo process-info-pidfileportinfo (target same-sandbox))
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 ; Signal only processes of this simulator, never the host's
 (deny signal)

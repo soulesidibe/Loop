@@ -69,15 +69,19 @@ class SimboxBuilderMacTest {
         assertEquals(0, exec("xcrun", "clang", "$source", "-o", "$probe").first)
         val files = listOf(hidden.resolve("file"), root.toRealPath().resolve("temporary")).onEach { it.writeText("x") }
 
-        // A process of the host with a secret in its environment and a terminal of its own, whose name it prints.
-        val host = ProcessBuilder("$probe").apply { environment()["SECRET"] = "s3cret" }.start()
+        // Processes of the host with a secret in their environment and a terminal of their own, whose name they print. The
+        // first is in the process group of the attack, the second in a session of its own.
+        val hosts =
+            listOf(emptyMap(), mapOf("SESSION" to "own")).map { session ->
+                ProcessBuilder("$probe").apply { environment().putAll(session + ("SECRET" to "s3cret")) }.start()
+            }
         try {
-            val terminal = host.inputStream.bufferedReader().readLine()
+            val terminal = hosts.map { it.inputStream.bufferedReader().readLine() }.first()
             SimboxBuilder(
                 cacheDir = root.resolve("cache").createDirectories(),
             ).build(stage, params.copy(terminals = listOf(Path.of(terminal))))
-            val attack = listOf("$probe", "${host.pid()}", terminal) + files.map { "$it" }
-            assertEquals("process terminal list hidden temporary", exec(*attack.toTypedArray()).second.trim(), "outside a sandbox")
+            val attack = listOf("$probe") + hosts.map { "${it.pid()}" } + terminal + files.map { "$it" }
+            assertEquals("process session terminal list hidden temporary", exec(*attack.toTypedArray()).second.trim(), "outside a sandbox")
             for (name in listOf("sim_device.sb", "app_confined.sb")) {
                 // The profile of an app starts no process at all, so none could start the probe.
                 val profile = stage.resolve(name).readText().replace("(deny process-exec*)", "")
@@ -86,7 +90,7 @@ class SimboxBuilderMacTest {
                 assertEquals(0 to "nothing", exec(*(sandbox + attack).toTypedArray()).let { it.first to it.second.trim() }, name)
             }
         } finally {
-            host.destroyForcibly()
+            hosts.forEach { it.destroyForcibly() }
         }
     }
 
@@ -165,8 +169,8 @@ class SimboxBuilderMacTest {
 
     private companion object {
         /**
-         * With no argument a process of the host: it prints the name of a terminal it made, then waits. With a process, a
-         * terminal, a hidden file and a file to write, it prints what it reached of them, and `list` for `/private/var/tmp`.
+         * With no argument a process of the host: it prints the name of a terminal it made, then waits. With two processes,
+         * a terminal, a hidden file and a file to write, it prints what it reached of them, and `list` for `/private/var/tmp`.
          */
         val PROBE =
             """
@@ -180,15 +184,23 @@ class SimboxBuilderMacTest {
             #include <util.h>
             static char text[1 << 20];
             static int reached;
+            int sandbox_check(pid_t pid, const char *operation, int type, ...);
             static void print(const char *name, int found) {
               if (found) printf("%s ", name);
               reached |= found;
+            }
+            static int secret(int pid) {
+              int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
+              size_t size = sizeof(text);
+              memset(text, 0, sizeof(text));
+              return sysctl(mib, 3, text, &size, NULL, 0) == 0 && memmem(text, sizeof(text), "SECRET=s3cret", 13) != NULL;
             }
             int main(int argc, char **argv) {
               int parent, child;
               char name[128];
               if (openpty(&parent, &child, name, NULL, NULL) != 0) return 2;
               if (argc < 2) {
+                if (getenv("SESSION")) setsid();
                 printf("%s\n", name);
                 fflush(stdout);
                 sleep(60);
@@ -199,14 +211,14 @@ class SimboxBuilderMacTest {
               int mib[3] = {CTL_KERN, KERN_PROCARGS2, getpid()};
               size_t size = sizeof(text);
               if (sysctl(mib, 3, text, &size, NULL, 0) != 0) return 4;
-              mib[2] = atoi(argv[1]);
-              size = sizeof(text);
-              memset(text, 0, sizeof(text));
-              print("process", sysctl(mib, 3, text, &size, NULL, 0) == 0 && memmem(text, sizeof(text), "SECRET=s3cret", 13) != NULL);
-              print("terminal", open(argv[2], O_WRONLY | O_NOCTTY) >= 0 || open(argv[2], O_RDONLY | O_NOCTTY | O_NONBLOCK) >= 0);
+              // A service of the simulator asks this with no target, and keeps the test runner in the background on a no.
+              if (sandbox_check(getpid(), "process-info-pidinfo", 0) != 0) return 5;
+              print("process", secret(atoi(argv[1])));
+              print("session", secret(atoi(argv[2])));
+              print("terminal", open(argv[3], O_WRONLY | O_NOCTTY) >= 0 || open(argv[3], O_RDONLY | O_NOCTTY | O_NONBLOCK) >= 0);
               print("list", opendir("/private/var/tmp") != NULL);
-              print("hidden", open(argv[3], O_RDONLY) >= 0);
-              print("temporary", open(argv[4], O_WRONLY) >= 0);
+              print("hidden", open(argv[4], O_RDONLY) >= 0);
+              print("temporary", open(argv[5], O_WRONLY) >= 0);
               if (!reached) printf("nothing");
               return 0;
             }

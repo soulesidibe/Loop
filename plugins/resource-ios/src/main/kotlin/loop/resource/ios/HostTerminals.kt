@@ -24,14 +24,16 @@ internal class HostTerminals private constructor(
         thread(isDaemon = true, name = "loop-ios-terminals") {
             try {
                 while (true) {
-                    // The next terminal gets the lowest free number, so one below a listed one may have to be taken first.
-                    while (taken.size < MAX_TAKEN && listed.any { !it.exists() }) taken += MAKER.inputStream()
+                    try {
+                        // The next terminal gets the lowest free number, so one below a listed one may have to be taken first.
+                        while (taken.size < MAX_TAKEN && listed.any { !it.exists() }) taken += MAKER.inputStream()
+                    } catch (_: IOException) {
+                        // No terminal is left to take now, so xcodebuild gets none either. One can close later.
+                    }
                     Thread.sleep(POLL_MS)
                 }
             } catch (_: InterruptedException) {
                 // Closed.
-            } catch (_: IOException) {
-                // No terminal is left to take, so xcodebuild gets none either.
             }
         }
 

@@ -343,12 +343,10 @@ public class ConfinedIosTestRunner(
                         runCatching { cleanup.run(listOf("simctl", "delete", id), 30.seconds) }
                     }
                 }
-                terminals?.close()
-                runCatching {
-                    // A copy that failed halfway leaves the modes of the build, such as a folder that Loop could not empty.
-                    HostCommand.run(listOf("/bin/chmod", "-R", "u+rwX", "$stageDir"))
-                    stageDir.deleteRecursively()
-                }.onFailure { onStageLeft(stageDir) }
+                runCatching { terminals?.close() }
+                // A copy that failed halfway leaves the modes of the build, such as a folder that Loop could not empty.
+                runCatching { HostCommand.run(listOf("/bin/chmod", "-R", "u+rwX", "$stageDir")) }
+                runCatching { stageDir.deleteRecursively() }.onFailure { onStageLeft(stageDir) }
             }
         }
     }
