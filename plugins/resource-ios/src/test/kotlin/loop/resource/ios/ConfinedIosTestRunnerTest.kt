@@ -208,27 +208,22 @@ class ConfinedIosTestRunnerTest {
     }
 
     @Test
+    fun `each app and each test bundle with no host app gets the library of the profile`() {
+        val products = root.resolve("products")
+        for (bundle in listOf("App.app", "AppTests.xctest", "K.framework")) products.resolve(bundle).createDirectories()
+        val dylib = root.resolve("built.dylib").also { it.writeText("s") }
+
+        ConfinedIosTestRunner(hostHome = root, hostEnv = emptyMap()).addSimbox(products, dylib)
+
+        assertTrue(products.resolve("App.app/Frameworks/s.dylib").exists())
+        assertTrue(products.resolve("AppTests.xctest/Frameworks/s.dylib").exists())
+        assertFalse(products.resolve("K.framework/Frameworks").exists())
+    }
+
+    @Test
     fun `IosTestOutput shows the reason of a run that failed before any test`() {
         val summary = IosTestOutput.summarize("Testing failed:\n\tMissing bundle ID.\n** TEST EXECUTE FAILED **\n", exitCode = 65)
         assertTrue("Missing bundle ID." in summary, summary)
-    }
-
-    @Test
-    fun `a run whose every count is zero ran no test, one with a Swift Testing count did`() {
-        val none = "Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds\n** TEST EXECUTE SUCCEEDED **"
-        assertTrue(IosTestOutput.ranNoTest(none))
-        assertFalse(IosTestOutput.ranNoTest("$none\nTest run with 3 tests in 1 suite passed after 0.1 seconds."))
-        assertFalse(IosTestOutput.ranNoTest("$none\nTest case 'Cart/total()' passed on 'iPhone 17' (0.001 seconds)"))
-        assertFalse(IosTestOutput.ranNoTest("Executed 10 tests, with 0 failures (0 unexpected) in 1.0 (1.1) seconds"))
-    }
-
-    @Test
-    fun `a run that reports no test at all ran no test`() {
-        assertTrue(IosTestOutput.ranNoTest("** TEST EXECUTE SUCCEEDED **"))
-        assertTrue(IosTestOutput.ranNoTest(""))
-        assertFalse(IosTestOutput.ranNoTest("Test case 'Cart/total()' passed on 'iPhone 17' (0.001 seconds)"))
-        assertEquals("no test ran: xcodebuild reported no test", IosTestOutput.noTestReason("** TEST EXECUTE SUCCEEDED **"))
-        assertEquals(null, IosTestOutput.noTestReason("Executed 1 test, with 0 failures (0 unexpected) in 1.0 (1.1) seconds"))
         assertFalse("passed" in IosTestOutput.summarize("", exitCode = 0))
     }
 

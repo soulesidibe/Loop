@@ -55,7 +55,7 @@ Each `ios_ui_test` run follows five steps:
 1. Loop runs `xcodebuild build-for-testing` inside the closed check Seatbelt profile, with no access to `CoreSimulatorService` or `simctl`. The build keeps its user caches in a temporary folder, not in your home folder.
 2. Loop copies the built bundles into a folder of its own. In `sandboxed` mode, Loop also audits the symlinks and the Mach-O binaries of the copies. Loop then injects a Seatbelt dylib that has no imports (`@rpath/s.dylib`).
 3. Loop creates a fresh ephemeral simulator and boots it. In `sandboxed` mode, Loop also confines `launchd_sim` so simulator helper daemons cannot read your home folder or reach the network.
-4. Loop writes a sanitized `.xctestrun` file and runs only `xcodebuild test-without-building`.
+4. Loop writes a sanitized `.xctestrun` file and runs only `xcodebuild test-without-building`. Loop then reads from the result bundle how many tests ran. A run with no test does not pass.
 5. Loop shuts down and deletes the ephemeral simulator and the staging folder. The staging folder also holds the logs and the result bundle of `xcodebuild`, so a run leaves nothing in your DerivedData.
 
 Some schemes have more than one test plan. Loop runs the default plan of the scheme. To run another plan, set `test_plan` in the check.
@@ -89,7 +89,7 @@ In some repositories, another build tool owns the main check. Examples are Kotli
 
 ## Limits
 
-- **macOS and Xcode required.** `ios_ui_test` runs only on macOS with Xcode and an installed iOS simulator runtime. On Linux, `loop init` writes a placeholder check.
+- **macOS and Xcode required.** `ios_ui_test` runs only on macOS with Xcode 16 or later and an installed iOS simulator runtime. On Linux, `loop init` writes a placeholder check.
 - **Tests outside the scheme.** With no shared scheme, `loop init` takes each test target of the project as a test of the scheme. The automatic scheme of Xcode runs only the test targets that depend on its app. If the check says that no test ran, share the scheme in Xcode and add the test targets to its Test action. Then run `loop init --force`.
 - **App extensions.** Apps with extensions run in `sandboxed` mode. Loop finds an extension in the `PlugIns` or `Extensions` folder of its app. In another place, the audit can refuse the extension.
 - **Entitlements.** Loop builds with no code signing, so the app has no entitlements. An app that stops at launch without one, such as an App Group, cannot run its tests in this check.

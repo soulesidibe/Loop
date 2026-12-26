@@ -30,6 +30,34 @@ class FakeXcrun(
         script.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
     }
 
+    /**
+     * Installs a fake `xcodebuild` beside this `xcrun` that runs [script], with the paths it got in `xctestrun`, `derived` and
+     * `result`. Its function `counts` leaves a result bundle with the given numbers of passed, failed and skipped tests.
+     */
+    fun xcodebuild(script: String) {
+        val file = bin.resolve("xcodebuild")
+        file.writeText(
+            """
+            |#!/bin/sh
+            |while [ ${'$'}# -gt 0 ]; do
+            |  case "${'$'}1" in
+            |    -xctestrun) xctestrun="${'$'}2" ;;
+            |    -derivedDataPath) derived="${'$'}2" ;;
+            |    -resultBundlePath) result="${'$'}2" ;;
+            |  esac
+            |  shift
+            |done
+            |counts() {
+            |  mkdir -p "${'$'}result"
+            |  printf '{"title":"Test","passedTests":%s,"failedTests":%s,"skippedTests":%s,"expectedFailures":0}' "${'$'}@" >"${'$'}result/counts.json"
+            |}
+            |$script
+            |
+            """.trimMargin(),
+        )
+        file.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
+    }
+
     /** The environment of a provider over this fake, with [extra] such as `FAKE_XCRUN_FAIL`. */
     fun environment(extra: Map<String, String> = emptyMap()): Map<String, String> =
         System.getenv() + mapOf("PATH" to "$bin:${System.getenv("PATH")}", "FAKE_XCRUN_STATE" to state.toString()) + extra

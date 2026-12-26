@@ -3,7 +3,7 @@
 # separated by tabs, in $FAKE_XCRUN_STATE/calls, and answers like `xcrun simctl` over the simulators of
 # $FAKE_XCRUN_STATE/devices, one file per UDID holding its name on the first line and its state on the second.
 # FAKE_XCRUN_FAIL=<subcommand> makes that subcommand exit with FAKE_XCRUN_FAIL_CODE (3 by default), and
-# FAKE_XCRUN_HANG=<subcommand> makes it hang.
+# FAKE_XCRUN_HANG=<subcommand> makes it hang. `xcrun xcresulttool` prints the counts.json of its result bundle.
 set -u
 state="${FAKE_XCRUN_STATE:?FAKE_XCRUN_STATE is not set}"
 devices="$state/devices"
@@ -13,6 +13,12 @@ mkdir -p "$devices"
     printf '%s\n' "$*"
 ) >>"$state/calls"
 
+if [ "${1:-}" = "xcresulttool" ]; then
+    while [ $# -gt 0 ] && [ "$1" != "--path" ]; do shift; done
+    cat "${2:-}/counts.json" 2>/dev/null && exit 0
+    echo "Error: no result bundle" >&2
+    exit 1
+fi
 if [ "${1:-}" != "simctl" ]; then
     echo "xcrun: error: unknown tool ${1:-}" >&2
     exit 72

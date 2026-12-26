@@ -7,10 +7,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.function.ThrowingSupplier
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.Path
+import java.time.Duration.ofSeconds
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
@@ -174,7 +177,18 @@ class SimulatorWatchTest {
             |  103 grep launchd_sim /Users/a/Library/Developer/CoreSimulator/Devices/$mine/$file
             |  104 /Users/a/Devices/$mine/data/Containers/App.app/App
             |12345 /runtime root/launchd
+            |  105 /Volumes/iOS 26.5.simruntime/Contents/sbin/launchd_sim /Users/a/Library/Developer/CoreSimulator/Devices/$mine/$file
+            |  107 /usr/bin/tail /x/launchd_sim /Users/a/Library/Developer/CoreSimulator/Devices/$mine/$file
+            |  106 /Volumes/x/launchd_simulator /Users/a/Library/Developer/CoreSimulator/Devices/$mine/$file
             """.trimMargin()
-        assertEquals(listOf(101L), LaunchdSim.pids(ps, mine))
+        assertEquals(listOf(101L, 105L), LaunchdSim.pids(ps, mine))
+    }
+
+    @Test
+    fun `a process with very long arguments does not slow the search`() {
+        val ps = "101 /usr/bin/perl ${"/launchd_sim /".repeat(64_000)}"
+        val found =
+            assertTimeoutPreemptively(ofSeconds(10), ThrowingSupplier { LaunchdSim.pids(ps, "7ADCD727-B0AC-45FD-8234-698582A24514") })
+        assertEquals(emptyList<Long>(), found)
     }
 }

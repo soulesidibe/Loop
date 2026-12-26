@@ -7,9 +7,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -150,10 +148,7 @@ class TestPlanTest {
         runBlocking {
             val home = Files.createTempDirectory(root, "run")
             val xcrun = FakeXcrun(home)
-            home.resolve("bin/xcodebuild").also {
-                it.writeText(FAKE_XCODEBUILD)
-                it.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
-            }
+            xcrun.xcodebuild(FAKE_XCODEBUILD)
             val workspace = home.resolve("workspace").createDirectories()
             ConfinedIosTestRunner(
                 hostHome = home,
@@ -166,7 +161,7 @@ class TestPlanTest {
                 bundle.resolve("AppTests").writeText("tests")
                 bundle.resolve("Info.plist").writeText(plist("<key>CFBundleExecutable</key><string>AppTests</string>"))
                 files.forEachIndexed { index, file ->
-                    val path = products.resolve("App_${file.name}.xctestrun").also { it.writeText(plist(file.entries)) }
+                    val path = products.resolve("App_${file.name}.xctestrun").also { it.writeText(plist(TARGET + file.entries)) }
                     Files.setLastModifiedTime(path, FileTime.fromMillis(1_000_000L + index * 1_000L))
                 }
                 IosBuildOutcome(0, "")
@@ -195,11 +190,12 @@ class TestPlanTest {
     private companion object {
         val FAKE_XCODEBUILD =
             """
-            |#!/bin/sh
-            |while [ "${'$'}1" != "-xctestrun" ]; do shift; done
-            |echo "Test Case 'ran ${'$'}(/usr/bin/plutil -extract Marker raw -o - "${'$'}2")' passed (0.001 seconds)."
-            |echo "Executed 1 test, with 0 failures (0 unexpected) in 0.001 (0.001) seconds"
-            |
+            |echo "Test Case 'ran $(/usr/bin/plutil -extract Marker raw -o - "${'$'}xctestrun")' passed (0.001 seconds)."
+            |counts 1 0 0
             """.trimMargin()
+
+        /** The entry of the one test target of the build. */
+        const val TARGET =
+            "<key>AppTests</key><dict><key>TestBundlePath</key><string>__TESTROOT__/Debug-iphonesimulator/AppTests.xctest</string></dict>"
     }
 }

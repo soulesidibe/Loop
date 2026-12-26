@@ -62,16 +62,8 @@ class TestRunOutputTest {
         end: String,
         timeoutMs: Long = 60_000L,
     ): IosTestOutcome {
-        root.resolve("fake/bin/xcodebuild").also { it.parent.createDirectories() }.executable(
+        fake.xcodebuild(
             """
-            |#!/bin/sh
-            |while [ ${'$'}# -gt 0 ]; do
-            |  case "${'$'}1" in
-            |    -derivedDataPath) derived="${'$'}2" ;;
-            |    -resultBundlePath) result="${'$'}2" ;;
-            |  esac
-            |  shift
-            |done
             |mkdir -p "${'$'}derived/Logs/Test" "${'$'}result/Data"
             |echo log >"${'$'}derived/Logs/Test/run.log"
             |echo data >"${'$'}result/Data/data"
@@ -98,8 +90,8 @@ class TestRunOutputTest {
         }
     }
 
-    /** The end of an `xcodebuild` whose test passed: with no test in its output, the run would not pass. */
-    private val passes = "echo 'Executed 1 test, with 0 failures (0 unexpected) in 0.100 (0.101) seconds'\nexit 0"
+    /** The end of an `xcodebuild` whose test passed: with no test in its result bundle, the run would not pass. */
+    private val passes = "counts 1 0 0\nexit 0"
 
     /** `xcodebuild` wrote both outputs in one staging folder, and nothing of it is left. */
     private fun assertOutputGone() {

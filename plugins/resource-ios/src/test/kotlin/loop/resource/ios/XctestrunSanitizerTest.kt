@@ -90,6 +90,23 @@ class XctestrunSanitizerTest {
     }
 
     @Test
+    fun `keeps no empty entry of a library path`() {
+        val cases =
+            mapOf(
+                ":__TESTROOT__/a::__PLATFORMS__/b:" to "__TESTROOT__/a:__PLATFORMS__/b",
+                ":" to null,
+                "" to null,
+                "__TESTROOT__/a:/tmp" to null,
+            )
+        for ((value, kept) in cases) {
+            val raw = """{ "AppTests": { "TestingEnvironmentVariables": { "DYLD_LIBRARY_PATH": "$value" } } }"""
+            val target = XctestrunSanitizer.sanitizeJson(Json.parseToJsonElement(raw) as JsonObject).getOrThrow()["AppTests"] as JsonObject
+            val env = target["TestingEnvironmentVariables"] as JsonObject
+            assertEquals(kept, (env["DYLD_LIBRARY_PATH"] as JsonPrimitive?)?.content, value)
+        }
+    }
+
+    @Test
     fun `sanitizes FormatVersion 2 xctestplan xctestrun`() {
         val raw =
             Json.parseToJsonElement(
@@ -101,9 +118,9 @@ class XctestrunSanitizerTest {
                       "Name": "Default",
                       "TestTargets": [
                         {
-                          "BlueprintName": "AyyamUITests",
-                          "TestHostPath": "__TESTROOT__/Debug-iphonesimulator/AyyamUITests-Runner.app",
-                          "UITargetAppPath": "__TESTROOT__/Debug-iphonesimulator/Ayyam.app",
+                          "BlueprintName": "SampleAppUITests",
+                          "TestHostPath": "__TESTROOT__/Debug-iphonesimulator/SampleAppUITests-Runner.app",
+                          "UITargetAppPath": "__TESTROOT__/Debug-iphonesimulator/SampleApp.app",
                           "EnvironmentVariables": { "SECRET": "leak" },
                           "DiagnosticCollectionPolicy": 1
                         }

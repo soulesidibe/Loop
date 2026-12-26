@@ -496,7 +496,7 @@ public object MachO {
         if (!folder.first().toString().endsWith(".app") || !folder.last().toString().endsWith(".appex")) return false
 
         val app = folder.indexOfLast { it.toString().endsWith(".app") }
-        val segments = path.removePrefix(EXECUTABLE_PATH).split('/')
+        val segments = path.removePrefix(EXECUTABLE_PATH).removeSuffix("/").split('/')
         val climbed = segments.takeWhile { it == ".." }.size
         val rest = segments.drop(climbed)
         // At least the `.app` stays under the climb.

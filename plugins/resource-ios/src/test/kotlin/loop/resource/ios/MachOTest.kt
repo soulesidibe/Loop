@@ -117,6 +117,7 @@ class MachOTest {
         for (location in listOf("App.app/PlugIns/W.appex/W", "App.app/Extensions/W.appex/W", "App.app/AppClips/C.app/PlugIns/W.appex/W")) {
             val info = MachO.auditBytes(extension, "Widget", Path.of(location)).getOrThrow()
             assertEquals(listOf("@executable_path/Frameworks", EXTENSION_RPATH), info.rpaths, location)
+            MachO.auditBytes(syntheticMachO(rpaths = listOf("$EXTENSION_RPATH/")), "Widget", Path.of(location)).getOrThrow()
         }
     }
 
@@ -136,6 +137,8 @@ class MachOTest {
                 Triple(inWidget, "@executable_path/../../Frameworks/./x", MH_EXECUTE),
                 Triple(inWidget, "@executable_path/../..//Frameworks", MH_EXECUTE),
                 Triple(inWidget, "@executable_path/../..", MH_EXECUTE),
+                Triple(inWidget, "@executable_path/../../", MH_EXECUTE),
+                Triple(inWidget, "@executable_path/../../Frameworks//", MH_EXECUTE),
                 Triple(inWidget, "@loader_path/../../Frameworks", MH_EXECUTE),
                 Triple(inWidget, "/usr/lib/../../private/tmp", MH_EXECUTE),
                 Triple(inWidget, "../../Frameworks", MH_EXECUTE),

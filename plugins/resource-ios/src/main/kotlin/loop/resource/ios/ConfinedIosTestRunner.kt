@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import loop.api.ResourceException
 import loop.api.RunnerEvent.Output.Stream
 import loop.runner.process.LaunchSpec
 import loop.runner.process.ProcessEvent
@@ -190,7 +191,12 @@ public class ConfinedIosTestRunner(
                 startError = "xcodebuild build-for-testing left no products folder inside the workspace at $productsRoot",
             )
         }
-        val built = runCatching { findXctestruns(productsRoot) }.getOrDefault(emptyList())
+        val built =
+            try {
+                findXctestruns(productsRoot)
+            } catch (e: IOException) {
+                return IosTestOutcome(null, "", started.elapsedNow().inWholeMilliseconds, startError = "$CANNOT_CHOOSE: $e")
+            }
         if (built.isEmpty()) {
             return IosTestOutcome(
                 null,
@@ -199,14 +205,6 @@ public class ConfinedIosTestRunner(
                 startError = "$CANNOT_CHOOSE: xcodebuild build-for-testing produced no .xctestrun under $productsRoot",
             )
         }
-        val configProductsDir =
-            runCatching { findProductsConfigDir(productsRoot) }.getOrNull()
-                ?: return IosTestOutcome(
-                    null,
-                    "",
-                    started.elapsedNow().inWholeMilliseconds,
-                    startError = "xcodebuild build-for-testing produced no simulator products folder under $productsRoot",
-                )
 
         // Step 3: Create ephemeral simulator and stage/confine bundles.
         var udid: String? = null
@@ -215,11 +213,12 @@ public class ConfinedIosTestRunner(
         val stageDir = Files.createTempDirectory(stageRoot.createDirectories(), STAGE_PREFIX).toRealPath()
         var terminals: HostTerminals? = null
         try {
-            val xctestrunSrc =
+            val (xctestrunSrc, configProductsDir) =
                 try {
                     val expired = { started.elapsedNow().inWholeMilliseconds >= spec.timeoutMs }
                     runInterruptible(Dispatchers.IO) {
-                        chosenXctestrun(products, built, stageDir.resolve("xctestruns"), spec.testPlan, expired)
+                        val chosen = chosenXctestrun(products, built, stageDir.resolve("xctestruns"), spec.testPlan, expired)
+                        chosen to productsConfigDir(productsRoot, chosen)
                     }
                 } catch (e: IOException) {
                     return IosTestOutcome(
@@ -315,14 +314,18 @@ public class ConfinedIosTestRunner(
                 IosTestOutput
                     .summarize(withoutResultBundle(testResult.output, stageDir), testResult.exitCode)
                     .replace(stageDir.toString(), "<staged>")
+            val unproven =
+                if (testResult.exitCode == 0 && testResult.startError == null) {
+                    noTestReason(Xcrun(hostEnv, launcher, stageDir), stageDir.resolve(RESULT_BUNDLE), spec.testPlan)
+                } else {
+                    null
+                }
             return IosTestOutcome(
                 exitCode = testResult.exitCode,
                 output = sanitizedOutput,
                 durationMs = started.elapsedNow().inWholeMilliseconds,
                 timedOut = testResult.timedOut,
-                startError =
-                    testResult.startError
-                        ?: if (testResult.exitCode == 0) IosTestOutput.noTestReason(testResult.output) else null,
+                startError = testResult.startError ?: unproven?.replace(stageDir.toString(), "<staged>"),
             )
         } catch (e: CancellationException) {
             throw e
@@ -385,6 +388,20 @@ public class ConfinedIosTestRunner(
         val left = if (deleted) "" else ". Loop could not delete it: run `xcrun simctl delete $udid`"
         return IosBuildOutcome(null, output.toString(), startError = "the simulator stopped before the end of the tests$left")
     }
+
+    /** Why a run that `xcodebuild` ended with 0 proves nothing by its result [bundle], null when a test ran. */
+    private suspend fun noTestReason(
+        xcrun: Xcrun,
+        bundle: Path,
+        testPlan: String?,
+    ): String? =
+        try {
+            runInterruptible(Dispatchers.IO) { TestCounts.read(xcrun, bundle) }.noTestReason(testPlan)
+        } catch (e: IOException) {
+            "cannot read which tests ran: ${e.message}"
+        } catch (e: ResourceException) {
+            "cannot read which tests ran: ${e.message}"
+        }
 
     /** The result of [block], or null once [process] ended, even right at its end: [block] is then cancelled while [onEnd] runs. */
     private suspend fun <T : Any> whileAlive(
@@ -479,15 +496,7 @@ public class ConfinedIosTestRunner(
                 ),
             )
 
-        // Copy s.dylib into every staged .app/Frameworks/s.dylib.
-        stagedProducts
-            .listDirectoryEntries("*.app")
-            .filter { it.isDirectory() && !Files.isSymbolicLink(it) }
-            .forEach { app ->
-                val fw = app.resolve("Frameworks").createDirectories()
-                Files.copy(artifacts.appDylib, fw.resolve(SIMBOX_FILE), StandardCopyOption.REPLACE_EXISTING)
-            }
-
+        addSimbox(stagedProducts, artifacts.appDylib)
         auditAndInject(stagedProducts)
 
         // Ad-hoc re-sign inside-out.
@@ -501,6 +510,20 @@ public class ConfinedIosTestRunner(
     /** Audits the links of each bundle of [stagedProducts] on its own: installed on the simulator, it has no neighbour. */
     internal fun auditLinks(stagedProducts: Path) {
         stagedProducts.listDirectoryEntries().forEach { MachO.auditBundleSymlinks(it).getOrThrow() }
+    }
+
+    /** Copies [dylib], Loop's `s.dylib`, to each app of [stagedProducts], and to each test bundle there, which has no host app. */
+    internal fun addSimbox(
+        stagedProducts: Path,
+        dylib: Path,
+    ) {
+        stagedProducts
+            .listDirectoryEntries("*.{app,xctest}")
+            .filter { it.isDirectory() && !Files.isSymbolicLink(it) }
+            .forEach { bundle ->
+                val frameworks = bundle.resolve("Frameworks").createDirectories()
+                Files.copy(dylib, frameworks.resolve(SIMBOX_FILE), StandardCopyOption.REPLACE_EXISTING)
+            }
     }
 
     /** Audits every Mach-O of [stagedProducts] and makes it load `s.dylib`, except Loop's own copies, the only ones of that name. */
@@ -584,7 +607,6 @@ public class ConfinedIosTestRunner(
     }
 
     private fun resignInsideOut(root: Path) {
-        val dylibs = mutableListOf<Path>()
         val nestedBundles = mutableListOf<Path>()
         val topApps = mutableListOf<Path>()
         Files.walkFileTree(
@@ -598,25 +620,16 @@ public class ConfinedIosTestRunner(
                     val name = dir.name
                     when {
                         name.endsWith(".app") && dir.parent == root -> topApps.add(dir)
-                        name.endsWith(".framework") || name.endsWith(".xctest") || name.endsWith(".appex") || name.endsWith(".app") ->
-                            nestedBundles.add(dir)
-                    }
-                    return FileVisitResult.CONTINUE
-                }
-
-                override fun visitFile(
-                    file: Path,
-                    attrs: BasicFileAttributes,
-                ): FileVisitResult {
-                    if (!attrs.isSymbolicLink && attrs.isRegularFile && file.name.endsWith(".dylib")) {
-                        dylibs.add(file)
+                        BUNDLE_SUFFIXES.any { name.endsWith(it) } -> nestedBundles.add(dir)
                     }
                     return FileVisitResult.CONTINUE
                 }
             },
         )
-        for (dylib in dylibs.sortedByDescending { it.nameCount }) {
-            runSimple(listOf("codesign", "-f", "-s", "-", dylib.toString()), root)
+        // The signature of a bundle covers its own executable only: a library or a helper beside it needs one of its own.
+        val own = (nestedBundles + topApps).map(::executableOf).toSet()
+        for (binary in findMachOs(root).filter { it !in own }.sortedByDescending { it.nameCount }) {
+            runSimple(listOf("codesign", "-f", "-s", "-", binary.toString()), root)
         }
         for (bundle in nestedBundles.sortedByDescending { it.nameCount }) {
             runSimple(listOf("codesign", "-f", "-s", "-", bundle.toString()), root)
@@ -624,6 +637,13 @@ public class ConfinedIosTestRunner(
         for (app in topApps.sorted()) {
             runSimple(listOf("codesign", "-f", "-s", "-", app.toString()), root)
         }
+    }
+
+    /** The executable that the signature of [bundle] covers, as its `Info.plist` names it. */
+    private fun executableOf(bundle: Path): Path {
+        val read = listOf("/usr/bin/plutil", "-extract", "CFBundleExecutable", "raw", "-o", "-", "--", "${bundle.resolve("Info.plist")}")
+        val ended = HostCommand.run(read)
+        return bundle.resolve(if (ended.exitCode == 0) ended.out.trim() else bundle.name.substringBeforeLast('.'))
     }
 
     private fun runSimple(
@@ -762,13 +782,19 @@ public class ConfinedIosTestRunner(
             ?: throw IOException("the build has ${files.size} .xctestrun files and $found, with no single default one: set test_plan")
     }
 
-    private fun findProductsConfigDir(productsRoot: Path): Path? {
-        if (!productsRoot.isDirectory()) return null
-        return productsRoot
-            .listDirectoryEntries()
-            .filter { !Files.isSymbolicLink(it) && it.isDirectory() && it.name.endsWith("-iphonesimulator") }
-            .sortedBy { it.name != "Debug-iphonesimulator" }
-            .firstOrNull()
+    /**
+     * The folder of [productsRoot] with the products that the `.xctestrun` [chosen] names. Another one can be left there by an
+     * earlier build with another configuration, and its tests prove nothing.
+     */
+    private fun productsConfigDir(
+        productsRoot: Path,
+        chosen: Path,
+    ): Path {
+        val named = XctestrunSanitizer.productsFoldersOf(chosen).filter { it.endsWith("-iphonesimulator") }
+        val name = named.singleOrNull() ?: throw IOException("the chosen one names ${named.size} folders of simulator products, not one")
+        val folder = productsRoot.resolve(name)
+        if (Files.isSymbolicLink(folder) || !folder.isDirectory()) throw IOException("the build has no products folder $name")
+        return folder
     }
 
     @Serializable
@@ -802,6 +828,7 @@ public class ConfinedIosTestRunner(
         private const val STAGE_PREFIX = "loop-ios-stage-"
         private const val EPHEMERAL_PREFIX = "loop-ios-test-"
         private const val SIMBOX_FILE = "s.dylib"
+        private val BUNDLE_SUFFIXES = listOf(".app", ".appex", ".framework", ".xctest", ".xpc")
         private const val CANNOT_CHOOSE = "cannot choose the .xctestrun to run"
 
         /** The most `.xctestrun` files of one build that Loop reads: a scheme has one for each of its test plans. */
@@ -935,27 +962,6 @@ public object IosTestOutput {
         Regex(
             """(Test Suite |Test Case |Executed \d+ test|\*\* TEST |\*\* BUILD |: error:|fatal error:|BUILD FAILED|TEST FAILED|TEST SUCCEEDED|failed \()""",
         )
-
-    /** The count of a summary line, of XCTest (`Executed 2 tests`) or of Swift Testing (`Test run with 2 tests`). */
-    private val COUNT = Regex("""(?:Executed|Test run with) (\d+) tests?\b""")
-    private val PASSED_CASE = Regex("""Test [Cc]ase '.+' passed""")
-
-    /**
-     * True when [raw] names no test that ran, neither in a count above 0 nor in a passed case: `xcodebuild` exits 0 when
-     * its filters match nothing. Output with no count proves no test either.
-     */
-    public fun ranNoTest(raw: String): Boolean {
-        val counts = COUNT.findAll(raw).map { it.groupValues[1].trimStart('0') }
-        return counts.all { it.isEmpty() } && !PASSED_CASE.containsMatchIn(raw)
-    }
-
-    /** Why the run of [raw] proves nothing, null when a test ran. Only a count of 0 says that the filters match nothing. */
-    internal fun noTestReason(raw: String): String? =
-        when {
-            !ranNoTest(raw) -> null
-            COUNT.containsMatchIn(raw) -> "no test ran: the scheme or only_testing matches none"
-            else -> "no test ran: xcodebuild reported no test"
-        }
 
     public fun summarize(
         raw: String,
