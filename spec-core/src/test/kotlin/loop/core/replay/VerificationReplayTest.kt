@@ -282,4 +282,13 @@ class VerificationReplayTest {
 
         assertEquals("check 0 could not run: command not found, exit code 127: ./gone.sh", check.line())
     }
+
+    @Test
+    fun `a check that exited 0 with a reason did not pass`() {
+        val reason = "no test ran: the scheme or only_testing matches none"
+        val check = ReplayedCheck(0, "ios_ui_test App", holdout = false, rerun = false, 0, 5, timedOut = false, result = null, reason)
+
+        assertFalse(check.passed)
+        assertEquals("check 0 could not run: $reason: ios_ui_test App", check.line())
+    }
 }

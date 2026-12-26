@@ -171,7 +171,7 @@ Loop does these steps:
 
 The agent runs the same check during its turn with the `run_ui_tests` tool, or with `loop tool run-ui-tests --only-testing <id>`.
 
-- **A run with no test does not pass.** When the scheme or `only_testing` matches no test, the check could not run. The same applies when `xcodebuild` reports no test.
+- **A run with no test does not pass.** When the scheme, `test_plan` or `only_testing` matches no test, the check could not run. The same applies when the run skips each test. Loop reads the number of tests from the result bundle of `xcodebuild`, not from the output. This needs Xcode 16 or later.
 - **Ignore `.build/`.** The build writes `.build/DerivedData` in the workspace. Add `.build/` to `.gitignore`, so that it stays out of the diff.
 - **Loop does not keep the result bundle.** `xcodebuild` writes its logs and its `.xcresult` in the folder of Loop, not in your DerivedData. Loop deletes the folder at the end of the run, also after a failure, a timeout or a cancel. If the delete fails, the output of the check names the folder, except after a cancel. To see the details of a failure, run the tests in Xcode.
 - **A simulator that stops ends the check.** `xcodebuild` can start a stopped simulator again, but without the simulator profile. Loop stops the tests and deletes the simulator. The check could not run, even if the tests passed.
@@ -180,7 +180,7 @@ The agent runs the same check during its turn with the `run_ui_tests` tool, or w
 - **Special files.** The check could not run if the products of a build hold a pipe. Loop does not copy a socket.
 - **App extensions.** Xcode gives an extension the search path `@executable_path/../../Frameworks`. The audit accepts a path with `..` only for the executable of an extension, and only if the path stays inside its `.app`. Loop audits each binary in that folder too.
 - **Symbolic links.** A link in a bundle must lead to a file in the same bundle. Loop refuses the build products if a link leads out of its `.app` or to a missing file.
-- **Test plans.** The build writes one `.xctestrun` file for each test plan of the scheme. Loop runs the file of `test_plan`, or of the default plan. If the scheme does not have the plan of `test_plan`, or if no single file matches, the check could not run.
+- **Test plans.** The build writes one `.xctestrun` file for each test plan of the scheme. Loop runs the file of `test_plan`, or of the default plan, with the products of the configuration that this file names. If the scheme does not have the plan of `test_plan`, or if no single file matches, the check could not run.
 - **User caches.** `xcodebuild` writes caches, such as the one of SwiftPM, in the `Library` folder of the user. In the check profile, Loop sets `CFFIXED_USER_HOME` to a temporary folder, so the build cannot change your caches. Loop deletes this folder at the end of the build, so each build starts with empty caches.
 - **Your own cache folder.** A `CFFIXED_USER_HOME` in `sandbox.env` wins. Add its folder to `sandbox.writable`. A `command` check does not get this variable from Loop. The build-only check of `loop init` sets it in its command.
 - **Swift packages.** Xcode adds the search path of its `PackageFrameworks` folder, which the agent can write. Loop removes this path from its copy of each binary. A package framework that is not inside the app or the test bundle is not found.

@@ -174,7 +174,9 @@ class SimulatorWatchTest {
             |  103 grep launchd_sim /Users/a/Library/Developer/CoreSimulator/Devices/$mine/$file
             |  104 /Users/a/Devices/$mine/data/Containers/App.app/App
             |12345 /runtime root/launchd
+            |  105 /Volumes/iOS 26.5.simruntime/Contents/sbin/launchd_sim /Users/a/Library/Developer/CoreSimulator/Devices/$mine/$file
+            |  106 /Volumes/x/launchd_simulator /Users/a/Library/Developer/CoreSimulator/Devices/$mine/$file
             """.trimMargin()
-        assertEquals(listOf(101L), LaunchdSim.pids(ps, mine))
+        assertEquals(listOf(101L, 105L), LaunchdSim.pids(ps, mine))
     }
 }

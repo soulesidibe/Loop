@@ -33,12 +33,10 @@ internal object LaunchdSim {
     fun pids(
         ps: String,
         udid: String,
-    ): List<Long> =
-        ps.lines().map { it.trim() }.mapNotNull { line ->
-            val command = line.substringAfter(' ').trim()
-            line.substringBefore(' ').toLongOrNull()?.takeIf {
-                command.substringBefore(' ').substringAfterLast('/') == "launchd_sim" &&
-                    command.endsWith("/Devices/$udid/data/var/run/launchd_bootstrap.plist")
-            }
-        }
+    ): List<Long> {
+        // The path of the program can hold a space, as that of a runtime such as `iOS 26.5.simruntime` does.
+        val bootFile = Regex.escape("/Devices/$udid/data/var/run/launchd_bootstrap.plist")
+        val line = Regex("""\s*(\d+)\s+(?:/.*/)?launchd_sim /.*$bootFile\s*""")
+        return ps.lines().mapNotNull { text -> line.matchEntire(text)?.let { it.groupValues[1].toLongOrNull() } }
+    }
 }

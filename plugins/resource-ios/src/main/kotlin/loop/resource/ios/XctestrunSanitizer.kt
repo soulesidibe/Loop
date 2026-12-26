@@ -180,9 +180,12 @@ public object XctestrunSanitizer {
             }
             if (key !in ALLOWED_TESTING_ENV_KEYS) continue
             if (key.contains("DYLD_")) {
-                // Only allow colon-separated entries anchored at __TESTROOT__ or __PLATFORMS__ (never host paths).
+                // Only allow colon-separated entries anchored at __TESTROOT__ or __PLATFORMS__ (never host paths). An empty
+                // one is dropped, for dyld could read it as the current folder.
                 val parts = str.split(':').filter { it.isNotEmpty() }
-                if (parts.any { !isAllowedPlaceholderPath(it) }) continue
+                if (parts.isEmpty() || parts.any { !isAllowedPlaceholderPath(it) }) continue
+                filtered[key] = JsonPrimitive(parts.joinToString(":"))
+                continue
             }
             filtered[key] = JsonPrimitive(str)
         }
@@ -213,6 +216,33 @@ public object XctestrunSanitizer {
         val plan = readFile(source)["TestPlan"] as? JsonObject ?: return null
         val name = (plan["Name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.ifBlank { null } ?: return null
         return XctestPlan(name, isDefault = (plan["IsDefault"] as? JsonPrimitive)?.booleanOrNull == true)
+    }
+
+    /** The folders beside the `.xctestrun` [source] that the bundles of its targets are in, such as `Debug-iphonesimulator`. */
+    internal fun productsFoldersOf(source: Path): Set<String> {
+        val folders = sortedSetOf<String>()
+
+        fun read(element: JsonElement) {
+            when (element) {
+                is JsonArray -> element.forEach(::read)
+                is JsonObject ->
+                    for ((key, value) in element) {
+                        when (key) {
+                            in PATH_KEYS -> folders += listOfNotNull(productsFolder(value))
+                            "DependentProductPaths" -> folders += (value as? JsonArray).orEmpty().mapNotNull(::productsFolder)
+                            else -> read(value)
+                        }
+                    }
+                else -> Unit
+            }
+        }
+        read(readFile(source))
+        return folders
+    }
+
+    private fun productsFolder(path: JsonElement): String? {
+        val text = (path as? JsonPrimitive)?.contentOrNull?.takeIf(::isAllowedPlaceholderPath) ?: return null
+        return text.removePrefix("__TESTROOT__/").takeIf { it != text }?.substringBefore('/')
     }
 
     /** The root of [source], which agent code can write, so neither the file nor what `plutil` makes of it may be large. */
