@@ -224,6 +224,7 @@ class ConfinedIosTestRunnerTest {
     fun `IosTestOutput shows the reason of a run that failed before any test`() {
         val summary = IosTestOutput.summarize("Testing failed:\n\tMissing bundle ID.\n** TEST EXECUTE FAILED **\n", exitCode = 65)
         assertTrue("Missing bundle ID." in summary, summary)
+        assertFalse("passed" in IosTestOutput.summarize("", exitCode = 0))
     }
 
     @Test

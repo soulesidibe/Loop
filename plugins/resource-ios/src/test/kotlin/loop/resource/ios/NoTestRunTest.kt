@@ -39,11 +39,14 @@ class NoTestRunTest {
     fun `a run that skips every test proves nothing, one that skips some does`() {
         assertEquals("no test ran: each of the 2 selected tests was skipped", startError("counts 0 0 2"))
         assertEquals(null, startError("counts 1 0 2"))
+        assertEquals("xcodebuild exited 0, but no test passed and 1 failed", startError("counts 0 1 2"))
     }
 
     @Test
     fun `a run with no result that Loop can read proves nothing`() {
-        assertContains(startError("echo 'Executed 1 test'").orEmpty(), "cannot read which tests ran: ")
+        val missing = startError("echo 'Executed 1 test'").orEmpty()
+        assertContains(missing, "cannot read which tests ran: ")
+        assertContains(missing, "--path <staged>/result.xcresult")
         val other = "mkdir -p \"${'$'}result\"\necho '{\"title\":\"Test\"}' >\"${'$'}result/counts.json\""
         assertEquals("cannot read which tests ran: xcresulttool printed no test counts", startError(other))
     }

@@ -325,7 +325,7 @@ public class ConfinedIosTestRunner(
                 output = sanitizedOutput,
                 durationMs = started.elapsedNow().inWholeMilliseconds,
                 timedOut = testResult.timedOut,
-                startError = testResult.startError ?: unproven,
+                startError = testResult.startError ?: unproven?.replace(stageDir.toString(), "<staged>"),
             )
         } catch (e: CancellationException) {
             throw e

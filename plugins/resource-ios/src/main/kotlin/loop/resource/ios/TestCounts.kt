@@ -17,10 +17,11 @@ internal data class TestCounts(
     private val skippedTests: Int,
     private val expectedFailures: Int,
 ) {
-    /** Why the run proves nothing, null when a test ran to its end: `xcodebuild` exits 0 when no test runs or all are skipped. */
+    /** Why the run proves nothing, null when a test passed or failed as it expects: `xcodebuild` exits 0 when no test runs or all are skipped. */
     fun noTestReason(testPlan: String?): String? =
         when {
-            passedTests + failedTests + expectedFailures > 0 -> null
+            passedTests + expectedFailures > 0 -> null
+            failedTests > 0 -> "xcodebuild exited 0, but no test passed and $failedTests failed"
             skippedTests > 0 -> "no test ran: each of the $skippedTests selected tests was skipped"
             testPlan != null -> "no test ran: the test plan $testPlan or only_testing matches none"
             else -> "no test ran: the scheme or only_testing matches none"
