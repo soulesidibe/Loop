@@ -134,6 +134,7 @@ class ClaudeCodeRunnerTest {
             "LOOP_RUN_ID" to "run-1",
             "LOOP_ATTEMPT_ID" to "attempt-1",
             "LOOP_LAUNCHER" to "/opt/loop/bin/loop",
+            "LOOP_JAVA_HOME" to "/opt/java",
             "LOOP_TOOL_CONFIG" to home.resolve("attempts/project-1/attempt-1/tool-config.json").toString(),
             "PATH" to "/opt/loop/bin:${HOST_ENV.getValue("PATH")}",
         )
@@ -172,6 +173,7 @@ class ClaudeCodeRunnerTest {
                             put("LOOP_HOME", env.getValue("LOOP_HOME"))
                             put("LOOP_SESSION_ID", started.sessionId.value)
                             put("LOOP_TURN_ID", started.turnId.value)
+                            put("LOOP_JAVA_HOME", "/opt/java")
                         }
                     }
                 }
@@ -245,6 +247,7 @@ class ClaudeCodeRunnerTest {
                     .jsonObject
             assertEquals(sessionId.value, env.getValue("LOOP_SESSION_ID").jsonPrimitive.content)
             assertEquals(turnId.value, env.getValue("LOOP_TURN_ID").jsonPrimitive.content)
+            assertEquals("/opt/java", env.getValue("LOOP_JAVA_HOME").jsonPrimitive.content, "the Java the launcher starts on")
         }
     }
 

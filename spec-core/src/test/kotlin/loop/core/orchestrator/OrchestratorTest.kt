@@ -98,6 +98,7 @@ class OrchestratorTest {
             launcher = launcher,
             loopHome = loopHome,
             hostPath = "/usr/bin",
+            javaHome = Path.of("/opt/loops-java"),
             preflight = preflight,
             parked = parked,
             redactor = SecretRedactor(),
@@ -818,6 +819,30 @@ class OrchestratorTest {
             assertEquals("a1", env["LOOP_ATTEMPT_ID"])
             assertEquals("m1-02", env["LOOP_WORKSPACE_KEY"])
             assertEquals(launcher.toString(), env["LOOP_LAUNCHER"])
+        }
+
+    @Test
+    fun `the agent gets the Java Loop runs on, for its loop tool commands, and the hooks do not`() =
+        runTest {
+            val runner = FakeRunner()
+            val hooks = FakeHookRunner()
+            val workflow = workflow()
+            val config = HooksConfig(beforeRun = "true")
+
+            orchestrator(
+                FakeTracker(listOf(issue("m1-02"))),
+                runner,
+                workspaces = WorkspaceManager(Workspaces(workflow.workspaceRoot), config, hooks),
+            ).tick()
+
+            assertEquals(
+                "/opt/loops-java",
+                runner.calls
+                    .single()
+                    .first.env["LOOP_JAVA_HOME"],
+            )
+            assertTrue(hooks.calls.isNotEmpty())
+            assertTrue(hooks.calls.none { "LOOP_JAVA_HOME" in it.env }, "${hooks.calls}")
         }
 
     @Test

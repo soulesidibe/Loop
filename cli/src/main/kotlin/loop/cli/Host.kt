@@ -115,7 +115,12 @@ class Host(
     val gradleDownload: GradleDistributions.Download = HttpDownload(),
     /** What `loop run` mirrors pinned GitHub Swift packages with on the host; tests fake it, so no test reaches the network. */
     val swiftPackageFetch: SwiftPackageCopies.GitFetch = GitHubPackageFetch(env),
+    /** The home of the Java Loop runs on, which the agent's `loop tool` commands run on too; tests give one in a fake home. */
+    javaHome: Path = Path(System.getProperty("java.home")),
 ) {
+    /** The real path of the Java home, read once, since a profile opens it by that path. */
+    val javaHome: Path = runCatching { javaHome.toRealPath() }.getOrDefault(javaHome.toAbsolutePath().normalize())
+
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
      * names a runner removes), so no runner reads `System.getenv()` on its own.

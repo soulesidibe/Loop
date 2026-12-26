@@ -13,6 +13,7 @@ import loop.api.RunnerProvider
 import loop.api.RunnerSandbox
 import loop.api.Sandbox
 import loop.api.SandboxCommand
+import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
@@ -501,9 +502,48 @@ class DoctorRunnerChecksTest {
         assertContains(unbuilt, "unknown  Merge risk: Loop cannot build the sandbox")
     }
 
-    /** A sandbox the runner checks get, which starts no process: only its [loopHome] is read. */
+    @Test
+    fun `the agent tools line says whether an agent can start the launcher in the sandbox, with the folders to open as its fix`() {
+        workflow("codex-app-server", "codex: {}", sandbox = "seatbelt")
+        fakeCodex()
+        val launcher = root.resolve("install/bin").createDirectories().resolve("loop")
+        val runs = { script: String ->
+            launcher.writeText("#!/bin/sh\n$script\n")
+            launcher.toFile().setExecutable(true)
+            doctor(launcher = launcher, runnerSandbox = StubRunnerSandbox(fixture.loopHome, runs = true))
+        }
+
+        val started = runs("[ -n \"\$LOOP_JAVA_HOME\" ] && [ \"\$1\" = --version ] && echo loop 1.2.3")
+        assertEquals("ok    agent tools: an agent can start $launcher in the sandbox", started.line("agent tools"))
+
+        val refused = runs("echo 'java: Operation not permitted'; exit 126")
+        assertEquals(1, refused.statusCode, refused.output)
+        assertContains(
+            refused.line("agent tools"),
+            "fail  agent tools: an agent cannot start $launcher in the sandbox, so it has none of Loop's tools: " +
+                "java: Operation not permitted. Fix: add the folder Loop is installed in and its Java, ",
+        )
+    }
+
+    @Test
+    fun `without a sandbox or a launcher there is no agent tools line`() {
+        workflow("codex-app-server", "codex: {}", sandbox = "seatbelt")
+        fakeCodex()
+        val noLauncher = doctor(runnerSandbox = StubRunnerSandbox(fixture.loopHome))
+        assertFalse("agent tools" in noLauncher.stdout, noLauncher.stdout)
+
+        workflow("codex-app-server", "codex: {}")
+        val launcher = root.resolve("install/bin").createDirectories().resolve("loop")
+        launcher.writeText("#!/bin/sh\n")
+        launcher.toFile().setExecutable(true)
+        val noSandbox = doctor(launcher = launcher)
+        assertFalse("agent tools" in noSandbox.stdout, noSandbox.stdout)
+    }
+
+    /** A sandbox the runner checks get, only its [loopHome] read. It starts no process, or with [runs] any command as it is. */
     private class StubRunnerSandbox(
         override val loopHome: Path,
+        private val runs: Boolean = false,
     ) : RunnerSandbox {
         override val userTemp: Path = loopHome.resolve("user-temp")
 
@@ -514,7 +554,15 @@ class DoctorRunnerChecksTest {
                 override fun wrap(
                     command: SandboxCommand,
                     profile: SandboxProfile,
-                ): SandboxedCommand = error("not run")
+                ): SandboxedCommand {
+                    check(runs) { "not run" }
+                    return object : SandboxedCommand {
+                        override val argv = command.argv
+                        override val environment = command.environment
+
+                        override fun denials(): List<SandboxDenial> = emptyList()
+                    }
+                }
             }
 
         override fun environment(

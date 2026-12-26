@@ -595,6 +595,7 @@ class DoctorCommandTest {
 
         assertEquals("runtime", javaSource(runtime, install, other.toString()))
         assertEquals("JAVA_HOME", javaSource(other, install, other.toString()))
+        assertEquals("LOOP_JAVA_HOME", javaSource(other, install, other.toString(), other.toString()))
         assertEquals("PATH", javaSource(other, install, null))
         assertEquals("PATH", javaSource(other, null, runtime.toString()))
     }

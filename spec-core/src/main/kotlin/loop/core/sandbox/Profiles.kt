@@ -139,6 +139,8 @@ data class HostPaths(
  * writable, like the settings file. [networkProxy] is true when the attempt's network proxy runs (m5-33): the profile
  * then reaches only the loopback interface, where the proxy listens. False, the agent's, a check's and a hook's profile
  * reach only the loopback interface all the same, with no proxy there to go out through (review round 1 of #277).
+ * [tools] are the folders the agent reads to start Loop's own launcher outside `LOOP_HOME`, its install and its Java, by
+ * their real paths: readable and never writable, and only in the agent's profile.
  */
 data class AttemptPaths(
     val workspace: Path,
@@ -152,6 +154,7 @@ data class AttemptPaths(
     val sharedObjects: List<Path> = emptyList(),
     val runnerFiles: List<Path> = emptyList(),
     val networkProxy: Boolean = false,
+    val tools: List<Path> = emptyList(),
 )
 
 /**
@@ -749,7 +752,13 @@ object Profiles {
 
     /** The [attempt]'s paths a check gets: none of a runner's, no generated file, no broker socket, nothing of `LOOP_HOME`. */
     private fun checkPaths(attempt: AttemptPaths): AttemptPaths =
-        attempt.copy(loopHomeNeeds = emptyList(), settingsFile = null, brokerSocket = null, runnerFiles = emptyList())
+        attempt.copy(
+            loopHomeNeeds = emptyList(),
+            settingsFile = null,
+            brokerSocket = null,
+            runnerFiles = emptyList(),
+            tools = emptyList(),
+        )
 
     /**
      * Which process a profile is for: the agent, a check and a holdout check write the workspace, the reviewer only reads
@@ -774,6 +783,7 @@ object Profiles {
         extra: Extra = Extra(),
     ): Result<SandboxProfile> {
         val writes = process != Process.REVIEWER
+        val loopTools = if (process == Process.AGENT) attempt.tools else emptyList()
         val holdout = process == Process.HOLDOUT
         val holdouts = if (holdout) listOf(attempt.holdouts) else emptyList()
         // The workspace is resolved once, and every rule of it is built from this value, never from its path again: a
@@ -794,6 +804,7 @@ object Profiles {
                     "the runner's agent home" to listOfNotNull(needs.home),
                     "the paths a resource grants" to granted,
                     "the holdout folder" to holdouts,
+                    "Loop's own install or Java" to loopTools,
                 ) + extra.opened
         keychainRefusal(host.keychainFile, opened, extra.process)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
         widening(attempt, workspace, host, holdouts)?.let { return Result.failure(IllegalArgumentException(it)) }
@@ -818,6 +829,11 @@ object Profiles {
         val (readOnlyPaths, denyReadPaths) =
             resolvedPaths(listOf("sandbox.read_only" to sandbox.readOnly, "sandbox.deny_read" to sandbox.denyRead), everyWritten)
                 .getOrElse { return Result.failure(it) }
+        // The same for the folders of Loop's own tools, real paths when Loop read them: one that became a link is refused.
+        val toolPaths =
+            resolvedPaths(listOf("Loop's own install or Java" to loopTools), everyWritten)
+                .getOrElse { return Result.failure(it) }
+                .flatten()
         // Review round 6 of #220: the pin keeps a process from making its own folder, so Loop makes a missing one first.
         if (writes) {
             (ownWritable + ownGranted).firstNotNullOfOrNull(::makeFolder)?.let { return Result.failure(IllegalArgumentException(it)) }
@@ -854,7 +870,7 @@ object Profiles {
         // containing directory (Loop-316).
         // The holdout folder of a holdout check is readable again as an exception, never writable.
         val readOnly =
-            readOnlyPaths.map(::resolved) + generatedRules +
+            (readOnlyPaths + toolPaths).map(::resolved) + generatedRules +
                 (if (writes) emptyList() else listOf(ownWorkspace)) + holdouts.map(::subpath) + sharedNodes(host) + extra.readOnly
         // Loop-252: the runner's config, the agent home's and its session's, is never writable and opens no read: the
         // folders that hold it are readable already, and a rule that also read would open a link's target.

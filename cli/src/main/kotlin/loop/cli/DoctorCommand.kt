@@ -244,6 +244,7 @@ class DoctorCommand(
             val signIn = "runner ${draft.runner.kind} sign in"
             runnerSignedIn = runner.any { it.name == signIn && it.status == Status.OK }
         }
+        draft?.let { agentToolsLine(it) }?.let { lines += it }
         if (draft != null) lines += readerLines(draft)
         draft?.let { androidSdkLine(it) }?.let { lines += it }
         val unread = draft?.let { unreadTests(it, host.rawEnv) }.orEmpty()
@@ -464,7 +465,7 @@ class DoctorCommand(
     }
 
     private fun javaLine(machine: DoctorMachine): DoctorLine {
-        val source = javaSource(machine.javaHome, machine.installHome, host.env("JAVA_HOME"))
+        val source = javaSource(machine.javaHome, machine.installHome, host.env("JAVA_HOME"), host.env("LOOP_JAVA_HOME"))
         val found = "Java ${machine.javaVersion} at ${machine.javaHome}, from $source"
         return if (machine.javaFeature < MIN_JAVA) {
             DoctorLine(
@@ -899,6 +900,24 @@ class DoctorCommand(
     }
 
     /**
+     * Whether an agent can start `loop` in the sandbox of [workflow], as `loop tool mcp` and the `loop tool` commands do
+     * ([AgentLoopCheck]): a failure when it cannot, since an agent then has none of Loop's tools and the attempt goes on
+     * without them. No line without a sandbox, or with one that cannot be built, which the runner's lines say.
+     */
+    private fun agentToolsLine(workflow: WorkflowFile): DoctorLine? {
+        if (workflow.config.sandbox?.takeUnless { it.none } == null) return null
+        val found = AgentLoopCheck(host, runnerSandbox).run(workflow, agentHostEnv()) ?: return null
+        if (found.started) return DoctorLine(Status.OK, AGENT_TOOLS, "an agent can start ${found.launcher} in the sandbox")
+        return DoctorLine(
+            Status.FAIL,
+            AGENT_TOOLS,
+            "an agent cannot start ${found.launcher} in the sandbox, so it has none of Loop's tools: ${found.said}",
+            "add the folder Loop is installed in and its Java, ${host.javaHome}, to sandbox.read_only of ${workflow.path}, take " +
+                "them out of sandbox.deny_read, or install Loop outside your home folder",
+        )
+    }
+
+    /**
      * Loop-469: the line of the comment reader, `channel.reader`, while `channel.comments` is on, as `loop run` checks
      * it at its start: a warning when its program cannot be found ([commentReaderWarning]), a failure when it is not
      * signed in in the agent home of the workflow's sandbox ([reviewerLoginRefusal]), `loop run` refusing to start then.
@@ -1018,15 +1037,17 @@ class DoctorCommand(
     }
 }
 
-/** Where the Java at [javaHome] came from: `runtime` in [installHome], `JAVA_HOME` when it is [envJavaHome], else `PATH`. */
+/** Where the Java at [javaHome] came from: `runtime` in [installHome], the variable that names it in the launcher's order, else `PATH`. */
 internal fun javaSource(
     javaHome: Path,
     installHome: Path?,
     envJavaHome: String?,
+    envLoopJavaHome: String? = null,
 ): String {
     val home = realOf(javaHome)
     return when {
         installHome != null && home == realOf(installHome.resolve("runtime")) -> "runtime"
+        envLoopJavaHome != null && home == realOf(Path(envLoopJavaHome)) -> "LOOP_JAVA_HOME"
         envJavaHome != null && home == realOf(Path(envJavaHome)) -> "JAVA_HOME"
         else -> "PATH"
     }
@@ -1056,6 +1077,9 @@ private class DoctorLine(
         const val STATUS_WIDTH = 6
     }
 }
+
+/** The name of the doctor line on the launcher an agent starts. */
+private const val AGENT_TOOLS = "agent tools"
 
 /** The name of the doctor lines on what the deny guards read. */
 private const val GUARDS = "guards"

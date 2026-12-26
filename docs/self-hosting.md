@@ -81,9 +81,18 @@ The version shows in three places:
 
 ### Java
 
-`bin/loop` looks for Java in this order: `runtime/bin/java` inside the install, when it is executable, then `JAVA_HOME`, then `java` on the `PATH`. It sets and exports nothing: agents inherit Loop's environment, so a `JAVA_HOME` set for Loop would make the project's build run with Loop's JDK. A packaged install bundles Java 25 as `runtime/` instead, and a project that needs another JDK keeps its own `JAVA_HOME`.
+`bin/loop` looks for Java in this order:
 
-Loop needs Java 21 or later, whether it runs in a terminal or not. Before starting the Java it found, `bin/loop` reads `JAVA_VERSION` from the `release` file of that Java's home, and when it is older than 21 stops with exit code 1 and a message such as `Loop needs Java 21 or later, found 17.0.2 at /path/to/jdk/bin/java (from JAVA_HOME)`, where the source is `runtime`, `JAVA_HOME` or `PATH`. A Java with no `release` file in its home, such as the macOS `/usr/bin/java` stub, starts without the check.
+1. `runtime/bin/java` inside the install, when it is executable.
+2. `bin/java` in `LOOP_JAVA_HOME`, when it is executable.
+3. `bin/java` in `JAVA_HOME`.
+4. `java` on the `PATH`.
+
+`loop run` gives `LOOP_JAVA_HOME` to its agents. Its value is the home of the Java that runs Loop. The agent's `loop tool` commands then start on that Java. The agent's own `JAVA_HOME` does not change.
+
+`bin/loop` sets and exports nothing: agents inherit Loop's environment, so a `JAVA_HOME` set for Loop would make the project's build run with Loop's JDK. A packaged install bundles Java 25 as `runtime/` instead, and a project that needs another JDK keeps its own `JAVA_HOME`.
+
+Loop needs Java 21 or later, whether it runs in a terminal or not. Before starting the Java it found, `bin/loop` reads `JAVA_VERSION` from the `release` file of that Java's home, and when it is older than 21 stops with exit code 1 and a message such as `Loop needs Java 21 or later, found 17.0.2 at /path/to/jdk/bin/java (from JAVA_HOME)`, where the source is `runtime`, `LOOP_JAVA_HOME`, `JAVA_HOME` or `PATH`. A Java with no `release` file in its home, such as the macOS `/usr/bin/java` stub, starts without the check.
 
 On Java 21 the terminal library loads JNA, which unpacks its native library into the `jna` folder of `TMPDIR`, the attempt's own temporary folder under a sandbox, unless `jna.tmpdir` is set, for example in `LOOP_OPTS`. Java 25 and later, such as the bundled runtime, do without JNA.
 
@@ -132,7 +141,7 @@ Workspaces live in `workspaces/` at the repository root, which is gitignored. Th
 
 | Check | What it looks at | `warn` or `fail` |
 |---|---|---|
-| `loop`, `java` | The version of Loop, the Java it runs on, its version and home, and where it came from: `runtime` (the install's `runtime/`), `JAVA_HOME` or `PATH`, as `bin/loop` picks it ([Java](#java)) | `fail` under Java 21 |
+| `loop`, `java` | The version of Loop, the Java it runs on, its version and home, and where it came from: `runtime` (the install's `runtime/`), `LOOP_JAVA_HOME`, `JAVA_HOME` or `PATH`, as `bin/loop` picks it ([Java](#java)) | `fail` under Java 21 |
 | `git`, `gh` | Each on the `PATH` and its version. `gh` only when the workflow has a GitHub tracker | `fail` without `git`, `warn` without `gh` |
 | `keychain:<service>` | Loop's keychain file exists, unlocks with the empty password and holds the item | `fail`, with `loop keychain init` or `loop keychain set <service>` as the fix. Off macOS a `keychain:` reference fails |
 | `$NAME` | Each variable the workflow references for a secret is set and not blank | `fail` |
@@ -141,6 +150,7 @@ Workspaces live in `workspaces/` at the repository root, which is gitignored. Th
 | `runner <kind> version` | The CLI's version against the runner's pinned major, the check the runner makes at startup | `fail` on another major or a version that cannot be read. `warn` when `runners.codex.command` starts codex through a wrapper such as `npx`, whose version and sign in are not codex's |
 | `runner <kind> sign in` | Whether the CLI is signed in, by a probe that makes no model request (below). Under `sandbox.kind: seatbelt` the login of the runtime's agent home, made by `loop sign-in <runtime>`; under `none` the user's own | `fail` when not signed in, with `loop sign-in <runtime>` or the CLI's own sign in as the fix. `warn` "sign in not checked" when the CLI has no such probe or it gave no answer |
 | `runner claude-code git identity` | Under `sandbox.kind: seatbelt`, the `user.name` and `user.email` of your global git config. The agent's own git config holds only these two keys. Not shown when `agent.env` sets `GIT_CONFIG_GLOBAL` or `sandbox.read_home` lists `~/.gitconfig` | `warn` when one of the keys is missing, since agent commits need both. The fix is `git config --global` with the key |
+| `agent tools` | Only with a sandbox. An agent must start the `loop` launcher to use Loop's tools. The doctor runs `loop --version` in the agent's sandbox profile, in an empty temporary folder. It starts no agent | `fail` when the launcher does not start. The line gives the first line of its output. The fix names the folders to add to `sandbox.read_only` |
 | `guards` | Only when a kind has `guards.deny`. Each language that the [deny guards](spec-decisions.md#deny-guards-extension-m2-13) read gets one line. The line shows the tests and the files that the patterns find: `guards: zig, 42 tests in 7 files`. The doctor reads only the files that git tracks ([the count](spec-decisions.md#the-tests-that-loop-doctor-counts-extension)) | `warn` when a language of `guards.languages` finds no test or no file. Also `warn` when a `test` pattern is slow or fails, or when git cannot list the files. Also `warn` when the project has [tests that the guards do not read](spec-decisions.md#the-warning-for-tests-that-the-guards-do-not-read-extension); `loop run` gives the same warning when it starts. If the doctor finds no test and cannot read a file, that is also a `warn`. Never `fail` |
 | `disk` | The free disk under `workspace.root`, or under `LOOP_HOME` with no workflow | `warn` under 5 GB, `fail` under 1 GB |
 | `caffeinate` | On macOS, `caffeinate` on the `PATH`, which keeps the Mac awake during a run ([sleep while work runs](#sleep-while-work-runs)) | `warn` |
