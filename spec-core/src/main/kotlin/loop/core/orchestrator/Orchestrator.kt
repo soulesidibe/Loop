@@ -76,6 +76,7 @@ import loop.core.audit.AuditedSession
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
+import loop.core.broker.TurnIds
 import loop.core.channel.ApprovalReading
 import loop.core.channel.CommentAnswers
 import loop.core.channel.CommentApprovals
@@ -2552,8 +2553,15 @@ class Orchestrator(
                 records = workflow.config.kinds != null && runner.capabilities.occupancy,
             )
 
-        var sessionId: SessionId? = null
-        var turnId: TurnId? = null
+        /**
+         * The turn the runner started last, null before the first one. Written whole, and volatile: the broker reads it
+         * on its own threads for the calls of the attempt ([AttemptGrant.activeTurn]).
+         */
+        @Volatile
+        private var activeTurn: TurnIds? = null
+
+        val sessionId: SessionId? get() = activeTurn?.sessionId
+        val turnId: TurnId? get() = activeTurn?.turnId
 
         /** The runtime's own session id, when the runner reports one, for the stored claim (m2-02). */
         private var runtimeSessionId: String? = null
@@ -2906,6 +2914,7 @@ class Orchestrator(
                                 ?.checks
                                 ?.filterIsInstance<CheckConfig.IosUiTest>()
                                 ?.firstOrNull(),
+                        activeTurn = { activeTurn },
                     )
                 brokerEnv = broker?.grant(grant).orEmpty()
                 // Loop-160: an agent that prints its env puts no live token in the attempt's records.
@@ -5074,8 +5083,7 @@ class Orchestrator(
                 is RunnerEvent.SessionStarted -> {
                     // The runner mints the session and turn ids before it spawns the
                     // process (plan D4), so the launch phase is recorded here with them.
-                    sessionId = event.sessionId
-                    turnId = event.turnId
+                    activeTurn = TurnIds(event.sessionId, event.turnId)
                     turn.threadId = event.threadId
                     turn.turnId = event.turnId
                     turn.launched = true
@@ -5095,8 +5103,7 @@ class Orchestrator(
                     if (!rotated) recordPhase(AttemptPhase.StreamingTurn)
                 }
                 is RunnerEvent.TurnStarted -> {
-                    sessionId = event.sessionId
-                    turnId = event.turnId
+                    activeTurn = TurnIds(event.sessionId, event.turnId)
                     turn.threadId = event.threadId
                     turn.turnId = event.turnId
                     turn.launched = true
@@ -5165,16 +5172,14 @@ class Orchestrator(
                 // m4-04: reported only by a stop, which StopUsage reads.
                 is RunnerEvent.StopGraceExpired -> Unit
                 is RunnerEvent.TurnCompleted -> {
-                    sessionId = event.sessionId
-                    turnId = event.turnId
+                    activeTurn = TurnIds(event.sessionId, event.turnId)
                     turn.turnId = event.turnId
                     turn.finished = true
                     turn.exitCode = event.exitCode
                     turn.deniedCommands = event.deniedCommands.map(redactor::redact)
                 }
                 is RunnerEvent.TurnFailed -> {
-                    sessionId = event.sessionId
-                    turnId = event.turnId
+                    activeTurn = TurnIds(event.sessionId, event.turnId)
                     turn.turnId = event.turnId
                     turn.finished = true
                     turn.exitCode = event.exitCode
@@ -5188,8 +5193,7 @@ class Orchestrator(
                     }
                 }
                 is RunnerEvent.TurnInputRequired -> {
-                    sessionId = event.sessionId
-                    turnId = event.turnId
+                    activeTurn = TurnIds(event.sessionId, event.turnId)
                     turn.turnId = event.turnId
                     // Finished, so the reason is not replaced by "runner ended without a turn result".
                     turn.finished = true

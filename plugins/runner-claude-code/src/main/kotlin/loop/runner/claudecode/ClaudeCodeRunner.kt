@@ -229,7 +229,8 @@ data class ClaudeCodeSettings(
  * [ClaudeCodeSettings.RUNTIME_ENV_NAMES] (m5-11), plus [addedEnv] (`agent.env`, each `{workspace}` replaced by the
  * attempt's workspace), plus the context env and `LOOP_SESSION_ID` and `LOOP_TURN_ID` (Loop's own names win), always
  * minus `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, then [ClaudeCodeSettings.LOOP_ENV] over all of it. The env and the
- * MCP config are fixed when the process spawns, so they carry the ids of the turn that spawned it.
+ * MCP config are fixed when the process spawns, so they carry the ids of the turn that spawned it; the broker records a
+ * tool call of a later turn with the turn that runs.
  * MCP: when the context env has the launcher and the tool config snapshot, the process gets `--mcp-config` with
  * Loop's MCP server, `loop tool mcp` ([ClaudeMcpConfig], m2-16), so the agent can call `submit_result`, `move` and
  * `comment` (m2-17). With [ClaudeCodeSettings.strictMcp], the default, it also gets `--strict-mcp-config`, so that

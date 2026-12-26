@@ -3,12 +3,14 @@ package loop.core.orchestrator
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import loop.api.AttemptId
 import loop.api.LedgerTurn
 import loop.api.ProjectId
 import loop.api.RecordedEvent
@@ -21,6 +23,9 @@ import loop.api.TrackerError
 import loop.api.TurnId
 import loop.api.TurnLedger
 import loop.core.audit.AttemptAudits
+import loop.core.broker.AttemptBroker
+import loop.core.broker.AttemptGrant
+import loop.core.broker.TurnIds
 import loop.core.log.KeyValueLog
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -97,6 +102,7 @@ class OrchestratorRotationTest {
         workflow: WorkflowFile = workflow(),
         checks: CheckRunner = CheckRunner.NONE,
         clock: Clock = FixedClock(),
+        broker: AttemptBroker? = null,
     ): Orchestrator {
         var next = 0
         return Orchestrator(
@@ -124,6 +130,7 @@ class OrchestratorRotationTest {
             checkRunnerFor = { checks },
             fingerprinter = Fingerprinter { Result.success("fp") },
             audits = AttemptAudits.ofEmptyHome(),
+            broker = broker,
         )
     }
 
@@ -252,6 +259,42 @@ class OrchestratorRotationTest {
             assertEquals(listOf("1" to "th1", "2" to "th2"), started)
             // The once per attempt phases are not recorded again for the new session.
             assertEquals(1, sink.events.count { it.phase == "InitializingSession" })
+        }
+
+    @Test
+    fun `the grant gives the broker the ids of the turn that runs, in each turn and in the session after a rotation`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m3-11")))
+            var granted: AttemptGrant? = null
+            var beforeFirstTurn: TurnIds? = TurnIds(SessionId("not"), TurnId("read"))
+            val broker =
+                object : AttemptBroker {
+                    override fun grant(grant: AttemptGrant): Map<String, String> {
+                        granted = grant
+                        beforeFirstTurn = grant.activeTurn()
+                        return emptyMap()
+                    }
+
+                    override fun revoke(attemptId: AttemptId) = Unit
+                }
+            val seen = mutableListOf<TurnIds?>()
+            val runner =
+                runner(
+                    onTurn = { session, _ ->
+                        // An agent calls a tool well after its turn started: the orchestrator read that event by then.
+                        delay(1)
+                        seen += granted?.activeTurn()
+                        if (session == 2) tracker.moveIssue("id-m3-11", "review")
+                    },
+                ) { session, turn -> if (session == 1 && turn == 2) listOf(240_000L) else listOf(30_000L) }
+
+            orchestrator(tracker, runner, broker = broker).tick()
+
+            assertEquals(null, beforeFirstTurn, "no turn has started when the token is granted")
+            assertEquals(
+                listOf("th1-s1t1" to "s1t1", "th1-s1t2" to "s1t2", "th2-s2t1" to "s2t1"),
+                seen.map { it?.sessionId?.value to it?.turnId?.value },
+            )
         }
 
     @Test

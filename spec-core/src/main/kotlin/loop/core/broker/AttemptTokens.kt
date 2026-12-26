@@ -5,6 +5,8 @@ import loop.api.DenyEntry
 import loop.api.ProjectId
 import loop.api.ResourceDeclaration
 import loop.api.RunId
+import loop.api.SessionId
+import loop.api.TurnId
 import loop.core.approvals.ApprovalsConfig
 import loop.core.approvals.GuardConfig
 import loop.core.approvals.IssueFacts
@@ -16,6 +18,12 @@ import java.nio.file.Path
 import java.security.SecureRandom
 import java.util.HexFormat
 import java.util.concurrent.ConcurrentHashMap
+
+/** The ids of one turn, always taken together, so no reader sees the session of one turn with the id of another. */
+data class TurnIds(
+    val sessionId: SessionId,
+    val turnId: TurnId,
+)
 
 /**
  * What `loop run` knows of one live attempt (m5-15), the only source of the attempt and the issue a broker request
@@ -51,6 +59,11 @@ data class AttemptGrant(
     val changedFiles: suspend () -> List<String>? = { emptyList() },
     /** The first `ios_ui_test` check configured for this attempt's kind, null when none is configured. */
     val iosUiTestCheck: CheckConfig.IosUiTest? = null,
+    /**
+     * The turn that runs now, the one a call is recorded with. Between two turns it is still the one that ended last;
+     * null before the attempt's first turn started.
+     */
+    val activeTurn: () -> TurnIds? = { null },
 )
 
 /**
