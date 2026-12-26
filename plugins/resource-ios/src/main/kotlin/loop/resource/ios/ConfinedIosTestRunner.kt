@@ -213,6 +213,7 @@ public class ConfinedIosTestRunner(
         // Set right before the create: a create stopped halfway may leave a simulator whose UDID was never read.
         var created: String? = null
         val stageDir = Files.createTempDirectory(stageRoot.createDirectories(), STAGE_PREFIX).toRealPath()
+        var terminals: HostTerminals? = null
         try {
             val xctestrunSrc =
                 try {
@@ -271,6 +272,7 @@ public class ConfinedIosTestRunner(
             val launchdDylib: Path?
 
             if (spec.sandboxed) {
+                val open = HostTerminals.open().also { terminals = it }
                 launchdDylib =
                     runInterruptible(Dispatchers.IO) {
                         stageAndConfine(
@@ -282,6 +284,7 @@ public class ConfinedIosTestRunner(
                             stagedProducts = stagedProducts,
                             stagedXctestrun = stagedXctestrun,
                             allowLocalhost = spec.allowLocalhost,
+                            terminals = open.listed,
                         )
                     }
             } else {
@@ -340,7 +343,12 @@ public class ConfinedIosTestRunner(
                         runCatching { cleanup.run(listOf("simctl", "delete", id), 30.seconds) }
                     }
                 }
-                runCatching { stageDir.deleteRecursively() }.onFailure { onStageLeft(stageDir) }
+                terminals?.close()
+                runCatching {
+                    // A copy that failed halfway leaves the modes of the build, such as a folder that Loop could not empty.
+                    HostCommand.run(listOf("/bin/chmod", "-R", "u+rwX", "$stageDir"))
+                    stageDir.deleteRecursively()
+                }.onFailure { onStageLeft(stageDir) }
             }
         }
     }
@@ -449,6 +457,7 @@ public class ConfinedIosTestRunner(
         stagedProducts: Path,
         stagedXctestrun: Path,
         allowLocalhost: Boolean,
+        terminals: List<Path>,
     ): Path {
         copyAppBundles(products, productsSrc, stagedProducts, stripPreviewDylib = true)
         auditLinks(stagedProducts)
@@ -468,6 +477,7 @@ public class ConfinedIosTestRunner(
                     udid = udid,
                     allowLocalhost = allowLocalhost,
                     hidden = hidden,
+                    terminals = terminals,
                 ),
             )
 

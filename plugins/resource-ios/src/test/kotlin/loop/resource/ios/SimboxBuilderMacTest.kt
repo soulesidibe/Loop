@@ -73,7 +73,9 @@ class SimboxBuilderMacTest {
         val host = ProcessBuilder("$probe").apply { environment()["SECRET"] = "s3cret" }.start()
         try {
             val terminal = host.inputStream.bufferedReader().readLine()
-            SimboxBuilder(cacheDir = root.resolve("cache").createDirectories()).build(stage, params)
+            SimboxBuilder(
+                cacheDir = root.resolve("cache").createDirectories(),
+            ).build(stage, params.copy(terminals = listOf(Path.of(terminal))))
             val attack = listOf("$probe", "${host.pid()}", terminal) + files.map { "$it" }
             assertEquals("process terminal list hidden temporary", exec(*attack.toTypedArray()).second.trim(), "outside a sandbox")
             for (name in listOf("sim_device.sb", "app_confined.sb")) {

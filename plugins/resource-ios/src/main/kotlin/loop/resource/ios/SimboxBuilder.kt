@@ -10,7 +10,6 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
-import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.writeText
 
 /**
@@ -43,6 +42,8 @@ public class SimboxBuilder(
         val allowLocalhost: Boolean = false,
         /** Files and folders outside [home] that no process of the simulator reads, such as Loop's own. */
         val hidden: List<Path> = emptyList(),
+        /** The devices of the terminals that no process of the simulator opens. */
+        val terminals: List<Path> = emptyList(),
     )
 
     /** Builds tailored Layer 1 (`s.dylib`) and Layer 2 (`liblaunchd_simbox.dylib`) inside [stageDir]. */
@@ -57,9 +58,8 @@ public class SimboxBuilder(
         val appSb = stageDir.resolve("app_confined.sb")
         val simSb = stageDir.resolve("sim_device.sb")
         val hidden = params.hidden.map(::realPath)
-        val terminals = hostTerminals()
-        appSb.writeText(renderProfile(readResource("app_confined.sb"), params.allowLocalhost, hidden, terminals))
-        simSb.writeText(renderProfile(readResource("sim_device.sb"), params.allowLocalhost, hidden, terminals))
+        appSb.writeText(renderProfile(readResource("app_confined.sb"), params.allowLocalhost, hidden, params.terminals))
+        simSb.writeText(renderProfile(readResource("sim_device.sb"), params.allowLocalhost, hidden, params.terminals))
 
         val appBin = stageDir.resolve("app_profile.bin")
         val simBin = stageDir.resolve("sim_profile.bin")
@@ -218,9 +218,6 @@ public class SimboxBuilder(
                 .replace(HIDDEN_MARKER, if (hidden.isEmpty()) "" else "(deny file-read* $paths)")
                 .replace(TERMINALS_MARKER, if (terminals.isEmpty()) "" else "(deny file-read* file-write* $devices)")
         }
-
-        /** The terminals open on this Mac now. */
-        private fun hostTerminals(): List<Path> = Path.of("/dev").listDirectoryEntries("ttys[0-9][0-9][0-9]*").sorted()
 
         /** [text] as a string of a Seatbelt profile. */
         private fun string(text: String): String {
