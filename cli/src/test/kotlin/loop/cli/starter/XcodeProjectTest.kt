@@ -253,7 +253,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
         assertEquals(0, result.statusCode, result.output)
         assertLoads(MAC)
         val cmd = assertIs<CheckConfig.Command>(code().checks.first { it is CheckConfig.Command })
-        assertContains(cmd.run, "xcodebuild build-for-testing")
+        assertContains(cmd.run, "CFFIXED_USER_HOME=\"\$TMPDIR/user-home\" xcodebuild build-for-testing")
         assertContains(cmd.run, "-Xfrontend -disable-sandbox")
         assertContains(written(), "policy: human")
     }
@@ -270,7 +270,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
         assertLoads(MAC)
         assertTrue(code().checks.none { it is CheckConfig.IosUiTest }, written())
         val cmd = assertIs<CheckConfig.Command>(code().checks.first { it is CheckConfig.Command })
-        assertContains(cmd.run, "xcodebuild build-for-testing")
+        assertContains(cmd.run, "CFFIXED_USER_HOME=\"\$TMPDIR/user-home\" xcodebuild build-for-testing")
         assertContains(written(), "only_testing cannot name the unit test target My AppTests")
         assertContains(written(), "policy: human")
 
@@ -366,7 +366,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
         assertEquals(0, result.statusCode, result.output)
         assertLoads(MAC)
         val cmd = assertIs<CheckConfig.Command>(code().checks.first { it is CheckConfig.Command })
-        assertContains(cmd.run, "xcodebuild build-for-testing -project App.xcodeproj -scheme App")
+        assertContains(cmd.run, "CFFIXED_USER_HOME=\"\$TMPDIR/user-home\" xcodebuild build-for-testing -project App.xcodeproj -scheme App")
         assertContains(written(), "No iOS test targets were found")
         assertContains(result.stdout, "Auto merge is off: this check builds the app but runs no tests.")
         assertContains(written(), "policy: human")

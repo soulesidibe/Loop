@@ -1,5 +1,6 @@
 package loop.resource.ios
 
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -211,9 +212,16 @@ public object XctestrunSanitizer {
         return XctestPlan(name, isDefault = (plan["IsDefault"] as? JsonPrimitive)?.booleanOrNull == true)
     }
 
-    private fun readFile(source: Path): JsonObject =
-        Json.parseToJsonElement(runPlutil(listOf("-convert", "json", "-o", "-", "--", source.toString()), null)) as? JsonObject
-            ?: throw IOException("xctestrun root is not a dictionary")
+    private fun readFile(source: Path): JsonObject {
+        val json = runPlutil(listOf("-convert", "json", "-o", "-", "--", source.toString()), null)
+        val root =
+            try {
+                Json.parseToJsonElement(json)
+            } catch (e: SerializationException) {
+                throw IOException("plutil gave no JSON for ${source.fileName}", e)
+            }
+        return root as? JsonObject ?: throw IOException("xctestrun root is not a dictionary")
+    }
 
     /** Converts [source] `.xctestrun` plist to JSON via `plutil`, sanitizes it, and writes XML plist to [dest]. */
     public fun sanitizeFile(

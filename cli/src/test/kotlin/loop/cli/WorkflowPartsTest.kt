@@ -321,6 +321,10 @@ class WorkflowPartsTest {
             "on       Checks: the iOS tests of the test plan Smoke of the scheme App",
             parts(checks = listOf(ios(", test_plan: Smoke")))["Checks"],
         )
+        assertEquals(
+            "on       Checks: the iOS tests AppTests of the test plan Smoke of the scheme App. The other tests are not run",
+            parts(checks = listOf(ios(", test_plan: Smoke, only_testing: [AppTests]")))["Checks"],
+        )
         assertEquals("on", lines.states()["Auto merge"])
     }
 

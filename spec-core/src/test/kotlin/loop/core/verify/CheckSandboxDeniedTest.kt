@@ -298,33 +298,36 @@ class CheckSandboxDeniedTest {
         sandbox: Sandbox?,
         script: String,
         env: Map<String, String> = emptyMap(),
+        process: CheckProcess = CheckProcess.CHECK,
     ): CheckResult =
         CoreCheckRunner(
             sandbox = sandbox?.let { Result.success(checkSandbox(it)) },
             iosUiTestRunner = { check, cwd, given, build -> build.run(listOf("/bin/sh", "-c", script), cwd, given, check.timeoutMs) },
-        ).run(CheckConfig.IosUiTest(project = "App.xcodeproj", scheme = "App"), workspace, env, CheckProcess.CHECK)
+        ).run(CheckConfig.IosUiTest(project = "App.xcodeproj", scheme = "App"), workspace, env, process)
 
     @Test
     fun `the build of an iOS check keeps its user caches in its own temporary folder, which goes with it`() =
         // Real time: the build is a real process, whose timeout must not run on runTest's virtual clock.
         runBlocking {
-            val sandbox = FakeSandbox()
             val script = "mkdir -p \"\$CFFIXED_USER_HOME/Library/Caches\" && echo \"\$CFFIXED_USER_HOME|\$TMPDIR|\$HOME\""
 
-            val result = iosBuild(sandbox, script, mapOf("HOME" to home.toString()))
+            for (process in listOf(CheckProcess.CHECK, CheckProcess.HOLDOUT)) {
+                val sandbox = FakeSandbox()
+                val result = iosBuild(sandbox, script, mapOf("HOME" to home.toString()), process)
 
-            assertEquals(0, result.exitCode, result.toString())
-            val (userHome, temp, homeOfBuild) = result.output.trim().split('|')
-            assertEquals("$temp/user-home", userHome)
-            assertEquals(home.toString(), homeOfBuild)
-            assertTrue(
-                sandbox.wrapped
-                    .single()
-                    .profile.writable
-                    .any { userHome.startsWith(it.path) },
-                "the build cannot write $userHome",
-            )
-            assertEquals(emptyList(), hostPaths.userTemp.listDirectoryEntries(), "the caches of the build stayed")
+                assertEquals(0, result.exitCode, result.toString())
+                val (userHome, temp, homeOfBuild) = result.output.trim().split('|')
+                assertEquals("$temp/user-home", userHome)
+                assertEquals(home.toString(), homeOfBuild)
+                assertTrue(
+                    sandbox.wrapped
+                        .single()
+                        .profile.writable
+                        .any { userHome.startsWith(it.path) },
+                    "the build cannot write $userHome",
+                )
+                assertEquals(emptyList(), hostPaths.userTemp.listDirectoryEntries(), "the caches of the build stayed")
+            }
         }
 
     @Test

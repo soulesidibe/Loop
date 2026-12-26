@@ -179,7 +179,12 @@ public class ConfinedIosTestRunner(
             try {
                 runInterruptible(Dispatchers.IO) { chosenXctestrun(productsRoot, spec.testPlan) }
             } catch (e: IOException) {
-                return IosTestOutcome(null, "", started.elapsedNow().inWholeMilliseconds, startError = e.message)
+                return IosTestOutcome(
+                    null,
+                    "",
+                    started.elapsedNow().inWholeMilliseconds,
+                    startError = "cannot choose the .xctestrun to run: ${e.message ?: e}",
+                )
             }
         val configProductsDir =
             findProductsConfigDir(productsRoot)
@@ -730,8 +735,14 @@ public class ConfinedIosTestRunner(
         val files = if (productsRoot.isDirectory()) findXctestruns(productsRoot) else emptyList()
         if (files.isEmpty()) throw IOException("xcodebuild build-for-testing produced no .xctestrun under $productsRoot")
         if (testPlan == null && files.size == 1) return files.single()
+        // Agent code writes this folder, and each file costs a process on the host.
+        if (files.size > MAX_XCTESTRUNS) throw IOException("the build has ${files.size} .xctestrun files, more than $MAX_XCTESTRUNS")
         val plans = files.associateWith { XctestrunSanitizer.testPlanOf(it) }
-        val names = plans.values.mapNotNull { it?.name }.sorted()
+        val names =
+            plans.values
+                .mapNotNull { it?.name }
+                .sorted()
+                .map { name -> name.filterNot { it.isISOControl() }.take(MAX_PLAN_NAME) }
         val found = if (names.isEmpty()) "no test plan" else "the test plans ${names.joinToString(", ")}"
         if (testPlan != null) {
             return plans.entries.singleOrNull { it.value?.name == testPlan }?.key
@@ -781,6 +792,12 @@ public class ConfinedIosTestRunner(
         private const val STAGE_PREFIX = "loop-ios-stage-"
         private const val EPHEMERAL_PREFIX = "loop-ios-test-"
         private const val SIMBOX_FILE = "s.dylib"
+
+        /** The most `.xctestrun` files of one build that Loop reads: a scheme has one for each of its test plans. */
+        private const val MAX_XCTESTRUNS = 50
+
+        /** What a reason keeps of the name of a test plan, which agent code can choose. */
+        private const val MAX_PLAN_NAME = 100
         private const val RESULT_BUNDLE = "result.xcresult"
         private val RESULT_BUNDLE_HEADINGS = setOf("Writing result bundle at path:", "Test session results, code coverage, and logs:")
         private val WATCH_INTERVAL = 200.milliseconds

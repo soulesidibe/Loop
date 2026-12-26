@@ -160,8 +160,11 @@ internal object XcodeProject : ProjectType {
             plan.buildOnly || (uiTestMode == IosUiTestMode.NONE && !plan.hasUnitTests) || (unitTestsOnly && unnamed.isNotEmpty())
         if (runBuildOnly) {
             val containerFlag = if (plan.isWorkspace) "-workspace" else "-project"
+            // The check profile closes the owner's user caches, and `xcodebuild` must write there to read a Swift package. An
+            // `ios_ui_test` gets this folder from Loop, a `command` has to name it.
             val cmd =
-                "xcodebuild build-for-testing $containerFlag ${shellWord(plan.containerPath)} -scheme ${shellWord(scheme)} " +
+                "CFFIXED_USER_HOME=\"\$TMPDIR/user-home\" xcodebuild build-for-testing " +
+                    "$containerFlag ${shellWord(plan.containerPath)} -scheme ${shellWord(scheme)} " +
                     "-destination 'generic/platform=iOS Simulator' -derivedDataPath .build/DerivedData -scmProvider system " +
                     "-IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES " +
                     "-skipMacroValidation -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO " +

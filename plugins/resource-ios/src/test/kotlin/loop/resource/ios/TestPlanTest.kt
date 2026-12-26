@@ -57,7 +57,7 @@ class TestPlanTest {
 
             assertNull(outcome.exitCode, outcome.toString())
             assertEquals(
-                "the build has 2 .xctestrun files and the test plans Arabic, CI, with no single default one: set test_plan",
+                "cannot choose the .xctestrun to run: the build has 2 .xctestrun files and the test plans Arabic, CI, with no single default one: set test_plan",
                 outcome.startError,
             )
         }
@@ -66,13 +66,31 @@ class TestPlanTest {
     @Test
     fun `a build without the plan of test_plan runs no test`() {
         assertEquals(
-            "the build has the test plans App, not one named CI: correct test_plan",
+            "cannot choose the .xctestrun to run: the build has the test plans App, not one named CI: correct test_plan",
             run(spec.copy(testPlan = "CI"), plan("App", isDefault = true)).startError,
         )
         assertEquals(
-            "the build has no test plan, not one named CI: correct test_plan",
+            "cannot choose the .xctestrun to run: the build has no test plan, not one named CI: correct test_plan",
             run(spec.copy(testPlan = "CI"), "App" to marker("no plan")).startError,
         )
+    }
+
+    @Test
+    fun `a file with no plan beside the default one does not count, and one that cannot be read runs no test`() {
+        assertContains(run(spec, "App" to marker("no plan"), plan("CI", isDefault = true)).output, "ran CI")
+
+        val broken = run(spec, plan("App", isDefault = true), "CI" to "<key>")
+        assertNull(broken.exitCode, broken.toString())
+        assertContains(broken.startError.orEmpty(), "cannot choose the .xctestrun to run: ")
+    }
+
+    @Test
+    fun `too many files run no test, and a plan name is kept to one short line`() {
+        val many = run(spec, *Array(51) { plan("P$it") })
+        assertEquals("cannot choose the .xctestrun to run: the build has 51 .xctestrun files, more than 50", many.startError)
+
+        val long = run(spec, "a" to plan("x\n${"y".repeat(500)}").second, plan("CI")).startError.orEmpty()
+        assertContains(long, "the test plans CI, x${"y".repeat(99)}, with")
     }
 
     /** The outcome of [spec] after a build that left [files], each a name and its plist entries, the last one the newest. */
