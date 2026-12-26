@@ -158,6 +158,15 @@ public class ConfinedIosTestRunner(
                 timedOut = true,
             )
         }
+        // `xcodebuild` exits so before it builds anything, so no agent code wrote this line, and it says nothing of the change.
+        if (spec.testPlan != null && build.exitCode == USAGE_EXIT && NO_SUCH_PLAN in build.output) {
+            return IosTestOutcome(
+                null,
+                IosTestOutput.summarize(build.output, build.exitCode),
+                started.elapsedNow().inWholeMilliseconds,
+                startError = "the scheme ${spec.scheme} has no test plan named ${spec.testPlan}: correct test_plan",
+            )
+        }
         if (build.exitCode != 0) {
             return IosTestOutcome(
                 build.exitCode,
@@ -177,7 +186,8 @@ public class ConfinedIosTestRunner(
         }
         val xctestrunSrc =
             try {
-                runInterruptible(Dispatchers.IO) { chosenXctestrun(productsRoot, spec.testPlan) }
+                val expired = { started.elapsedNow().inWholeMilliseconds >= spec.timeoutMs }
+                runInterruptible(Dispatchers.IO) { chosenXctestrun(productsRoot, spec.testPlan, expired) }
             } catch (e: IOException) {
                 return IosTestOutcome(
                     null,
@@ -726,27 +736,37 @@ public class ConfinedIosTestRunner(
     /**
      * The `.xctestrun` of the build to run. Xcode writes one for each test plan of the scheme, so the one of [testPlan], else
      * of the default plan. Throws an [IOException] that names the reason when no file or several could be meant, since
-     * the tests of another plan prove nothing.
+     * the tests of another plan prove nothing, or once the time of the check is [expired].
      */
     private fun chosenXctestrun(
         productsRoot: Path,
         testPlan: String?,
+        expired: () -> Boolean,
     ): Path {
         val files = if (productsRoot.isDirectory()) findXctestruns(productsRoot) else emptyList()
         if (files.isEmpty()) throw IOException("xcodebuild build-for-testing produced no .xctestrun under $productsRoot")
         if (testPlan == null && files.size == 1) return files.single()
         // Agent code writes this folder, and each file costs a process on the host.
         if (files.size > MAX_XCTESTRUNS) throw IOException("the build has ${files.size} .xctestrun files, more than $MAX_XCTESTRUNS")
-        val plans = files.associateWith { XctestrunSanitizer.testPlanOf(it) }
+        val plans =
+            files.associateWith {
+                if (expired()) throw IOException("the time of the check ran out")
+                XctestrunSanitizer.testPlanOf(it)
+            }
         val names =
             plans.values
                 .mapNotNull { it?.name }
                 .sorted()
                 .map { name -> name.filterNot { it.isISOControl() }.take(MAX_PLAN_NAME) }
-        val found = if (names.isEmpty()) "no test plan" else "the test plans ${names.joinToString(", ")}"
+                .filter { it.isNotBlank() }
+        val found = if (names.isEmpty()) "no test plan" else "the test plans ${names.joinToString(", ", limit = MAX_PLANS_NAMED)}"
         if (testPlan != null) {
-            return plans.entries.singleOrNull { it.value?.name == testPlan }?.key
-                ?: throw IOException("the build has $found, not one named $testPlan: correct test_plan")
+            val named = plans.filterValues { it?.name == testPlan }.keys
+            return when (named.size) {
+                1 -> named.single()
+                0 -> throw IOException("the build has $found, not one named $testPlan: correct test_plan")
+                else -> throw IOException("the build has ${named.size} .xctestrun files of the test plan $testPlan")
+            }
         }
         return plans.entries.singleOrNull { it.value?.isDefault == true }?.key
             ?: throw IOException("the build has ${files.size} .xctestrun files and $found, with no single default one: set test_plan")
@@ -798,6 +818,14 @@ public class ConfinedIosTestRunner(
 
         /** What a reason keeps of the name of a test plan, which agent code can choose. */
         private const val MAX_PLAN_NAME = 100
+
+        /** The most test plans that a reason names. */
+        private const val MAX_PLANS_NAMED = 10
+
+        /** The exit code of `xcodebuild` for a command it refuses, and what it says of a test plan its scheme does not have. */
+        private const val USAGE_EXIT = 64
+        private const val NO_SUCH_PLAN = "does not have an associated test plan named"
+
         private const val RESULT_BUNDLE = "result.xcresult"
         private val RESULT_BUNDLE_HEADINGS = setOf("Writing result bundle at path:", "Test session results, code coverage, and logs:")
         private val WATCH_INTERVAL = 200.milliseconds

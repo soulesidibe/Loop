@@ -11,6 +11,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
@@ -39,6 +41,9 @@ internal data class XctestPlan(
 public object XctestrunSanitizer {
     private val PLUTIL = Path.of("/usr/bin/plutil")
     private const val TIMEOUT_SECONDS = 10L
+
+    /** The largest `.xctestrun`, and the most `plutil` may print of one: a real one has some tens of kilobytes. */
+    private const val MAX_BYTES = 4 * 1024 * 1024
 
     private val ALLOWED_TESTING_ENV_KEYS =
         setOf(
@@ -208,11 +213,13 @@ public object XctestrunSanitizer {
     /** The test plan that Xcode wrote the `.xctestrun` [source] for, null for a scheme without test plans. */
     internal fun testPlanOf(source: Path): XctestPlan? {
         val plan = readFile(source)["TestPlan"] as? JsonObject ?: return null
-        val name = (plan["Name"] as? JsonPrimitive)?.contentOrNull ?: return null
+        val name = (plan["Name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.ifBlank { null } ?: return null
         return XctestPlan(name, isDefault = (plan["IsDefault"] as? JsonPrimitive)?.booleanOrNull == true)
     }
 
+    /** The root of [source], which agent code can write, so neither the file nor what `plutil` makes of it may be large. */
     private fun readFile(source: Path): JsonObject {
+        if (Files.size(source) > MAX_BYTES) throw IOException("${source.fileName} is larger than $MAX_BYTES bytes")
         val json = runPlutil(listOf("-convert", "json", "-o", "-", "--", source.toString()), null)
         val root =
             try {
@@ -240,28 +247,56 @@ public object XctestrunSanitizer {
         args: List<String>,
         stdin: ByteArray?,
     ): String {
-        val pb = ProcessBuilder(listOf(PLUTIL.toString()) + args)
-        val process = pb.start()
-        if (stdin != null) {
-            process.outputStream.use { it.write(stdin) }
-        } else {
-            process.outputStream.close()
-        }
-        val out = ByteArrayOutputStream()
-        val err = ByteArrayOutputStream()
-        val outThread = Thread { runCatching { process.inputStream.use { it.copyTo(out) } } }.apply { isDaemon = true }
-        val errThread = Thread { runCatching { process.errorStream.use { it.copyTo(err) } } }.apply { isDaemon = true }
-        outThread.start()
-        errThread.start()
-        if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+        val process = ProcessBuilder(listOf(PLUTIL.toString()) + args).start()
+        try {
+            if (stdin != null) {
+                process.outputStream.use { it.write(stdin) }
+            } else {
+                process.outputStream.close()
+            }
+            val out = Capture(process, process.inputStream)
+            val err = Capture(process, process.errorStream)
+            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw IOException("plutil timed out after ${TIMEOUT_SECONDS}s")
+            val text = out.text()
+            val errors = err.text()
+            if (process.exitValue() != 0) throw IOException("plutil exited ${process.exitValue()}: ${errors.trim()}")
+            return text
+        } finally {
+            // Also when the check is cancelled during the wait: nothing of a run outlives it.
             process.destroyForcibly()
-            throw IOException("plutil timed out after ${TIMEOUT_SECONDS}s")
         }
-        outThread.join(1_000L)
-        errThread.join(1_000L)
-        if (process.exitValue() != 0) {
-            throw IOException("plutil exited ${process.exitValue()}: ${err.toString(Charsets.UTF_8).trim()}")
+    }
+
+    /** Reads one [stream] of [process] in the background, and stops the process once it wrote more than [MAX_BYTES]. */
+    private class Capture(
+        process: Process,
+        stream: InputStream,
+    ) {
+        private val bytes = ByteArrayOutputStream()
+
+        @Volatile
+        private var tooLarge = false
+
+        private val thread =
+            Thread {
+                runCatching {
+                    stream.use {
+                        bytes.write(it.readNBytes(MAX_BYTES))
+                        if (it.read() != -1) {
+                            tooLarge = true
+                            process.destroyForcibly()
+                        }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+        fun text(): String {
+            thread.join(1_000L)
+            if (tooLarge) throw IOException("plutil wrote more than $MAX_BYTES bytes")
+            return bytes.toString(Charsets.UTF_8)
         }
-        return out.toString(Charsets.UTF_8)
     }
 }

@@ -328,13 +328,13 @@ class CoreCheckRunner(
      * [environment] with a home of the build's own under its [temp], for what macOS frameworks keep per user. `xcodebuild`
      * must write SwiftPM's manifest cache to read a package, no flag of it moves that cache, and the profile closes the one
      * in the owner's home. Opening it would let agent code change what the owner's builds read. `HOME` stays as it is, and
-     * a home that the workflow names in `sandbox.env` wins.
+     * a home that the workflow names in `sandbox.env` wins. An empty one names none: CoreFoundation then takes `HOME`.
      */
     private fun withOwnUserHome(
         environment: Map<String, String>,
         temp: Path,
     ): Map<String, String> {
-        if (USER_HOME in environment) return environment
+        if (!environment[USER_HOME].isNullOrBlank()) return environment
         return environment + (USER_HOME to Files.createDirectories(temp.resolve("user-home")).toString())
     }
 

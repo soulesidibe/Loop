@@ -161,9 +161,10 @@ internal object XcodeProject : ProjectType {
         if (runBuildOnly) {
             val containerFlag = if (plan.isWorkspace) "-workspace" else "-project"
             // The check profile closes the owner's user caches, and `xcodebuild` must write there to read a Swift package. An
-            // `ios_ui_test` gets this folder from Loop, a `command` has to name it.
+            // `ios_ui_test` gets this folder from Loop, a `command` has to name it. As there, a folder that `sandbox.env` names
+            // wins; with no TMPDIR the value is empty, which macOS reads as none.
             val cmd =
-                "CFFIXED_USER_HOME=\"\$TMPDIR/user-home\" xcodebuild build-for-testing " +
+                "$OWN_USER_HOME xcodebuild build-for-testing " +
                     "$containerFlag ${shellWord(plan.containerPath)} -scheme ${shellWord(scheme)} " +
                     "-destination 'generic/platform=iOS Simulator' -derivedDataPath .build/DerivedData -scmProvider system " +
                     "-IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES " +
@@ -248,6 +249,9 @@ internal object XcodeProject : ProjectType {
 
     /** Where Loop copies the pinned GitHub packages on the host, see `SwiftPackageCopies`. */
     private const val PACKAGES_FOLDER = "~/${SwiftPackageCopies.TOOLS_DIR}/${SwiftPackageCopies.PACKAGES_DIR}"
+
+    /** Gives the `xcodebuild` after it user caches in the temporary folder of its shell. */
+    internal const val OWN_USER_HOME: String = "CFFIXED_USER_HOME=\"\${CFFIXED_USER_HOME:-\${TMPDIR:+\${TMPDIR%/}/user-home}}\""
 
     /**
      * What turns the copies on: Loop makes them only when `sandbox.read_home` covers their folder, and a build reads

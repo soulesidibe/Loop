@@ -337,6 +337,9 @@ class CheckSandboxDeniedTest {
 
             assertEquals("[/caches]", iosBuild(FakeSandbox(), script, mapOf("CFFIXED_USER_HOME" to "/caches")).output.trim())
             assertEquals("[]", iosBuild(sandbox = null, script).output.trim())
+            // An empty value names no folder, so the build gets its own.
+            val own = iosBuild(FakeSandbox(), script, mapOf("CFFIXED_USER_HOME" to "")).output.trim()
+            assertTrue(own.endsWith("/user-home]"), own)
         }
 
     @Test
