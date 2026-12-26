@@ -148,9 +148,14 @@ class HttpDownloadTest {
     @Test
     fun `by default only https URLs of the Gradle hosts are followed`() {
         assertTrue(HttpDownload.gradleHost(URI("https://services.gradle.org/distributions/gradle-9.6.1-bin.zip")))
+        // services.gradle.org redirects the .sha256 file there, the zip to GitHub.
+        assertTrue(HttpDownload.gradleHost(URI("https://downloads.gradle.org/distributions/gradle-9.6.1-bin.zip.sha256")))
         assertTrue(HttpDownload.gradleHost(URI("https://github.com/gradle/gradle-distributions/releases/download/v9.6.1/x.zip")))
         assertTrue(HttpDownload.gradleHost(URI("https://release-assets.githubusercontent.com/x")))
         assertFalse(HttpDownload.gradleHost(URI("http://services.gradle.org/x.zip")))
+        assertFalse(HttpDownload.gradleHost(URI("http://downloads.gradle.org/x.zip.sha256")))
+        assertFalse(HttpDownload.gradleHost(URI("https://downloads.gradle.org.example.com/x.zip.sha256")))
+        assertFalse(HttpDownload.gradleHost(URI("https://other.gradle.org/x.zip")))
         assertFalse(HttpDownload.gradleHost(URI("https://example.com/x.zip")))
         assertFalse(HttpDownload.gradleHost(URI("https://github.com.example.com/x.zip")))
         assertFalse(HttpDownload.gradleHost(URI("https://u:p@github.com/x.zip")))
