@@ -177,7 +177,7 @@ When a part is `off` because of another part, its line names the first line to f
 | `Pull request` | `pull_request` is not set, its git remote does not exist, or its `base` is not a branch name. Also when the kind attaches its result to the issue |
 | `Merge risk` | Auto merge is off, or the program of the reviewer is missing or not signed in |
 | `CI wait` | `ci` is `none`. Also when `ci_no_run` is `pass` and no workflow file runs for a pull request |
-| `Auto merge` | `policy` is `human`, there is no pull request to merge, or an auto merge condition can never pass. Also when a GitHub ruleset needs an approval, or when `loop run` does not start |
+| `Auto merge` | `policy` is `human`, there is no pull request to merge, or an auto merge condition can never pass. Also when a GitHub ruleset needs an approval, or when `loop run` refuses the sandbox settings or the `acceptance_commands` check |
 | `Branch rules` | No GitHub ruleset protects the base branch. Loop does not read classic branch protection |
 
 Some states need an explanation:

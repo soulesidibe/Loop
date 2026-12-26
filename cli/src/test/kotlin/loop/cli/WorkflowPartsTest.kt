@@ -3,6 +3,8 @@ package loop.cli
 import loop.api.IssueTextTrust
 import loop.cli.starter.ActionsWorkflows
 import loop.core.verify.TestCount
+import loop.core.workflow.CheckConfig
+import loop.core.workflow.KindsConfig
 import loop.core.workflow.NamedTestLanguages
 import loop.core.workflow.SandboxPreflight
 import loop.core.workflow.TestLanguage
@@ -194,6 +196,12 @@ class WorkflowPartsTest {
             linux["Sandbox"],
         )
         assertEquals(stopped, linux["Auto merge"])
+        val comments = { file: WorkflowFile -> file.copy(config = file.config.copy(channel = file.config.channel.copy(comments = true))) }
+        assertContains(parts(mac = false, edit = comments).getValue("Sandbox"), "Fix: set channel.comments: false and sandbox.kind: none,")
+        assertContains(
+            parts(sandbox = "none", edit = comments).getValue("Sandbox"),
+            "loop run refuses this with channel.comments on. Fix: ",
+        )
     }
 
     // Checks.
@@ -261,6 +269,15 @@ class WorkflowPartsTest {
         val more = parts(trackers = open, pullRequest = request)
         assertEquals("on       Checks: ./gradlew check", more["Checks"])
         assertEquals(stopped, more["Auto merge"])
+        // Another kind can declare the check too.
+        val docs = { file: WorkflowFile ->
+            val kinds = file.config.kinds!!
+            val other = kinds.code.copy(checks = listOf(CheckConfig.AcceptanceCommands(1_000)))
+            file.copy(config = file.config.copy(kinds = KindsConfig(kinds.named + ("docs" to other))))
+        }
+        val shell = "{ type: command, run: make }"
+        val elsewhere = parts(checks = listOf(shell), trackers = open, pullRequest = request, edit = docs)
+        assertEquals("off      Auto merge: loop run does not start. Fix: fix the workflow line first.", elsewhere["Auto merge"])
         // Without the check there is nothing to refuse.
         val none = parts(checks = listOf("{ type: command, run: make }"), trackers = open, pullRequest = request)
         assertContains(none.getValue("Auto merge"), "Loop opens the pull request of each verified result")
@@ -332,14 +349,16 @@ class WorkflowPartsTest {
     }
 
     @Test
-    fun `a tracker of another kind that does not declare its trust has no fix, also next to a GitHub one`() {
+    fun `a tracker of another kind that does not declare its trust has no trust to change, also next to a GitHub one`() {
         val undeclared = { file: WorkflowFile -> file.copy(trackerIssueTextTrust = IssueTextTrust.UNDECLARED) }
         val lines = parts(edit = undeclared)
+        val command = listOf("{ type: command, run: make }")
         val both =
-            parts(delivery = "policy: human", pullRequest = null, trackers = gitHub("gh" to "CONTRIBUTOR"), edit = undeclared)
+            parts(command, delivery = "policy: human", pullRequest = null, trackers = gitHub("gh" to "CONTRIBUTOR"), edit = undeclared)
 
         assertEquals(
-            "off      Issue criteria: tracker default does not declare its issue text trusted, so Loop runs no command from its issues",
+            "off      Issue criteria: tracker default does not declare its issue text trusted, so Loop runs no command from its issues. " +
+                "Fix: take acceptance_commands out of kinds.code.verify.checks.",
             lines["Issue criteria"],
         )
         assertTrue(both.getValue("Issue criteria").endsWith("and tracker gh trusts CONTRIBUTOR, so Loop runs no command from their issues"))
@@ -642,6 +661,12 @@ class WorkflowPartsTest {
         assertEquals(
             "on       Test guards: a lost, skipped or weakened test is refused, 3 notebooks files with no test pattern found",
             parts(counts = listOf(count(TestLanguage.KOTLIN, 0), count(whole, 0)))["Test guards"],
+        )
+
+        // Only deleted_tests refuses a lost file.
+        assertContains(
+            parts(guards = "[added_skips]", counts = listOf(count(whole, 0))).getValue("Test guards"),
+            "off      Test guards: Loop finds no test that it can read",
         )
 
         val unreadable = count(TestLanguage.KOTLIN, 0).copy(filesRead = 0, unread = listOf("a.kt", "b.kt", "c.kt"))

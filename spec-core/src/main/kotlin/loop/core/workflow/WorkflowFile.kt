@@ -1058,16 +1058,14 @@ class WorkflowLoader(
 
     /**
      * The built in test patterns, each [listed] language replacing the built in one of its name, or the one it
-     * [TestLanguage.replaces], in place, or added after them. The case of a name does not count, unless two maps differ
-     * only in it: the one of the exact name then replaces the built in one.
+     * [TestLanguage.replaces], in place, or added after them.
      */
     private fun withBuiltIn(listed: List<TestLanguage>): List<TestLanguage> {
         val byName = listed.associateBy { it.name }
         val builtIn =
             TestLanguage.BUILT_IN.map { known ->
                 // The user's own map of that name stays, and reads its files first.
-                (byName[known.name] ?: listed.firstOrNull { it.name.equals(known.name, ignoreCase = true) })
-                    ?.takeIf { it != known } ?: listed.firstOrNull { it.replaces == known.name } ?: known
+                byName[known.name]?.takeIf { it != known } ?: listed.firstOrNull { it.replaces == known.name } ?: known
             }
         return builtIn + listed.filter { added -> added !in builtIn && TestLanguage.BUILT_IN.none { it.name == added.name } }
     }

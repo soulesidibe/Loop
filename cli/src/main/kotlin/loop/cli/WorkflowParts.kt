@@ -18,6 +18,7 @@ import loop.core.workflow.JudgmentCallsMode
 import loop.core.workflow.KindConfig
 import loop.core.workflow.SandboxPreflight
 import loop.core.workflow.WorkflowFile
+import loop.core.workflow.untrustedAcceptanceCommands
 import loop.core.workflow.untrustedTrackersOf
 import loop.tracker.github.BranchRules
 import loop.tracker.github.GitHubTrackerSettings
@@ -140,6 +141,8 @@ internal class WorkflowParts(
         when {
             facts.sandboxRefusal != null -> sandbox
             criteriaDeclared && untrusted.isNotEmpty() -> criteria
+            // Another kind declares them. These lines are about the code kind, so the workflow line of the doctor tells it.
+            untrustedAcceptanceCommands(workflow) != null -> off("workflow", "loop run refuses acceptance_commands")
             else -> null
         }
 
@@ -205,12 +208,14 @@ internal class WorkflowParts(
                     off(SANDBOX, "$found. $MAC_ONLY", "set $COMMENTS: false".takeIf { refusal != null })
                 }
             }
-            config.kind == SandboxPreflight.SEATBELT && !facts.mac ->
+            config.kind == SandboxPreflight.SEATBELT && !facts.mac -> {
+                val comments = if (workflow.config.channel.comments) "$COMMENTS: false and " else ""
                 off(
                     SANDBOX,
                     "sandbox.kind is ${config.kind}, so loop run does not start. $MAC_ONLY",
-                    "set sandbox.kind: ${SandboxConfig.NONE}, with which the agents and the checks have the access of your user",
+                    "set ${comments}sandbox.kind: ${SandboxConfig.NONE}, with which the agents and the checks have the access of your user",
                 )
+            }
             // The refusal ends with what to change.
             refusal != null ->
                 off(SANDBOX, "loop run does not start, ${refusal.substringBefore("; ")}", refusal.substringAfter("; ", "").ifEmpty { null })
@@ -301,7 +306,11 @@ internal class WorkflowParts(
                     CRITERIA,
                     "${untrusted.listed { "tracker ${it.id} ${it.trust.reason}" }}, so Loop runs no command from " +
                         if (untrusted.size == 1) "its issues" else "their issues",
-                    fix.takeIf { untrusted.all { it.kind == "github" } },
+                    if (untrusted.all { it.kind == "github" }) {
+                        fix
+                    } else {
+                        "take acceptance_commands out of kinds.code.verify.checks".takeIf { criteriaDeclared }
+                    },
                 )
             }
             criteriaDeclared && unverified -> dependent(CRITERIA, "Loop verifies no result", check)
@@ -336,8 +345,9 @@ internal class WorkflowParts(
             )
         }
         val counts = facts.counts
-        // A language with no test pattern has no test to count, but its lost files are refused.
-        val seen = counts.orEmpty().filter { it.tests > 0 || (it.language.test == null && it.files > 0) }
+        // A language with no test pattern has no test to count, but deleted_tests refuses its lost files.
+        val lostFiles = DenyGuard.DELETED_TESTS in deny
+        val seen = counts.orEmpty().filter { it.tests > 0 || (lostFiles && it.language.test == null && it.files > 0) }
         val partial = counts == null || counts.any { it.stoppedAfter != null || it.failure != null || it.unread.isNotEmpty() }
         if (seen.isEmpty() && partial) {
             return PartLine(PartState.UNKNOWN, GUARDS_PART, "the tests are not all counted, see the guards line")

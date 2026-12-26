@@ -235,6 +235,8 @@ class UnreadTestsTest {
                 "internal import Quick\n$swift",
                 "@preconcurrency public import class Quick.QuickSpec\n$swift",
                 "import Nimble\n${swift.replace("QuickSpec", "BaseSpec")}",
+                "import protocol Quick.Behavior\n$swift",
+                "import Nimble\n${swift.replace("override class func", "public final override class func")}",
             )
         workflow()
         for (spec in specs) {
@@ -244,25 +246,31 @@ class UnreadTestsTest {
         tracked(quick.first to "import XCTest\n")
 
         val body = "\n    test(\"adds\") {\n    }\n})\n"
-        for (spec in listOf("import io.kotest.core.*\n\nclass CalcTests : Base({$body", "class CalcSpec : BaseSpec({$body")) {
+        val heads = listOf("class CalcSpec : BaseSpec({", "internal object CalcSpec : com.acme.BaseSpec<Int>({")
+        for (spec in heads.map { it + body } + "import io.kotest.core.*\n\nclass CalcTests : Base({$body") {
             tracked(kotest.first to spec)
             assertContains(warnings().singleOrNull().orEmpty(), "has Kotest tests", message = spec)
         }
     }
 
     @Test
-    fun `a map that names a built in language in another case replaces it`() {
+    fun `a map named Kotlin does not hide the Kotest specs that the built in kotlin reads before it`() {
         workflow(kind(languages = """- { name: Kotlin, files: ["**/*.kt"], test: "test\\(" }"""))
         tracked(junit, kotest)
+        assertContains(warnings().singleOrNull().orEmpty(), "has Kotest tests, which the kotlin patterns of the guards miss")
 
-        val languages =
-            load()
-                .config.kinds!!
-                .code.guards!!
-                .languages
-        assertEquals(1, languages.count { it.name.equals("kotlin", ignoreCase = true) })
-        assertEquals("Kotlin", languages.first { it.name.equals("kotlin", ignoreCase = true) }.name)
+        // The built in globs leave this one to the map.
+        fixture.projectDir.resolve(kotest.first).writeText("")
+        tracked("app/test/unit/OtherSpec.kt" to kotest.second)
         assertEquals(emptyList(), warnings())
+    }
+
+    @Test
+    fun `a long file of Swift attributes does not stop the search`() {
+        workflow()
+        tracked(quick, "Tests/CalcTests/LongTests.swift" to "@a\n".repeat(200_000))
+
+        assertContains(warnings().singleOrNull().orEmpty(), "has Quick tests")
     }
 
     @Test

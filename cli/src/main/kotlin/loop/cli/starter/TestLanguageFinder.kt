@@ -128,14 +128,17 @@ internal class TestLanguageFinder(
         val better =
             replacing.filter { language ->
                 val replaced = read.first { it.name == language.replaces }
-                val taking = (read - replaced).map { it.taking() }
+                // The built in language reads its files before a map of its name in another case, such as Kotlin, does.
+                val (same, others) = (read - replaced).partition { it.name.equals(replaced.name, ignoreCase = true) }
+                val taking = others.map { it.taking() }
+                val other = if (same.isEmpty()) language else language.copy(files = replaced.files)
                 // First, since few projects have the framework, and each count reads all the files again.
-                if (!imported(language, taking, count)) return@filter false
+                if (!imported(other, taking, count)) return@filter false
                 val tests = count(taking + replaced).last()
                 // A count that did not end is too low to say that the other one finds more.
                 tests.stoppedAfter == null &&
                     tests.failure == null &&
-                    count(taking + language).last().tests > tests.tests
+                    count(taking + other).last().tests > tests.tests
             }
         return unread + better.map { UnreadLanguage(it.name, insteadOf = it.replaces) }
     }
@@ -190,10 +193,13 @@ internal class TestLanguageFinder(
         private val IMPORTS =
             mapOf(
                 "kotest" to
-                    """^[ \t]*+import\s++io\.kotest\.core\b|^[ \t]*+(?:\w++[ \t]++)?class[ \t]++\w++[ \t]*+:[ \t]*+\w*?Spec\(\{""",
+                    """^[ \t]*+import[ \t]++io\.kotest\.core\b|""" +
+                    """^[ \t]*+(?:(?:public|internal|private|abstract|open|final)[ \t]++)*+(?:class|object)[ \t]++\w++[ \t]*+:""" +
+                    """[ \t]*+[\w.]*?Spec(?:<[^>\n]*+>)?\(\{""",
                 "quick" to
-                    """^[ \t]*+(?:@\w++(?:\([^)\n]*+\))?\s++|(?:public|package|internal|fileprivate|private)\s++)*+""" +
-                    """import\s++(?:class\s++)?Quick\b|^[ \t]*+override[ \t]++(?:class[ \t]++)?func[ \t]++spec\(\)""",
+                    """^[ \t]*+(?:(?:@\w++(?:\([^)\n]*+\))?|public|package|internal|fileprivate|private)[ \t]++)*+import[ \t]++""" +
+                    """(?:(?:class|struct|enum|protocol|typealias|func|let|var)[ \t]++)?Quick\b|""" +
+                    """^(?=[^\n]*\boverride\b)[ \t]*+(?:(?:override|public|open|final|class)[ \t]++)++func[ \t]++spec\(\)""",
             )
 
         /** The file extensions of the globs of this language, which all end with one. */
