@@ -9,6 +9,8 @@ import kotlin.time.Duration
 internal class UnreadTests(
     val found: String,
     val fix: String,
+    /** The kinds whose guards do not read them. */
+    val kinds: Set<String>,
 ) {
     /** The startup warning of `loop run`. */
     val warning: String get() = "$found. ${fix.replaceFirstChar { it.uppercase() }}"
@@ -47,21 +49,22 @@ internal fun unreadTests(
             unread[config.languages].orEmpty().map { language ->
                 // Whether the kind names the language to replace, which it must then take out.
                 val named = language.insteadOf != null && language.insteadOf in config.namedLanguages
-                (language to named) to "kinds.$kind.verify.guards.languages"
+                (language to named) to kind
             }
         }.groupBy({ it.first }, { it.second })
-        .map { (language, keys) ->
+        .map { (language, kinds) ->
             val (unreadLanguage, named) = language
             val (name, insteadOf) = unreadLanguage
             val title = TITLES[name] ?: name.replaceFirstChar { it.uppercase() }
-            val lists = keys.joinToString(" and ")
+            val lists = kinds.joinToString(" and ") { "kinds.$it.verify.guards.languages" }
             when {
                 insteadOf == null ->
-                    UnreadTests("this project has $title tests, but the guards do not read them", "add $name to $lists")
+                    UnreadTests("this project has $title tests, but the guards do not read them", "add $name to $lists", kinds.toSet())
                 else ->
                     UnreadTests(
                         "this project has $title tests, which the $insteadOf patterns of the guards miss",
                         if (named) "name $name instead of $insteadOf in $lists" else "add $name to $lists, where it replaces $insteadOf",
+                        kinds.toSet(),
                     )
             }
         }

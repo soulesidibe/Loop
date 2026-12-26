@@ -17,6 +17,7 @@ import loop.core.secrets.KeychainReference
 import loop.core.template.TemplateEngine
 import loop.core.trackers.TrackerEntry
 import loop.core.verify.DenyGuards
+import loop.core.verify.Holdouts
 import loop.core.verify.TestCount
 import loop.core.verify.TestCounts
 import loop.core.verify.WorkspaceGit
@@ -24,6 +25,7 @@ import loop.core.workflow.CheckConfig
 import loop.core.workflow.ConfigValue
 import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.GuardsConfig
+import loop.core.workflow.KindsConfig
 import loop.core.workflow.NamedTestLanguages
 import loop.core.workflow.TestLanguage
 import loop.core.workflow.WorkflowFile
@@ -244,8 +246,9 @@ class DoctorCommand(
         }
         if (draft != null) lines += readerLines(draft)
         draft?.let { androidSdkLine(it) }?.let { lines += it }
-        val unread = draft?.let { unreadTestsLines(it) }.orEmpty()
-        if (draft != null) lines += guardsBaseLines(draft) + guardLines(draft) + unread
+        val unread = draft?.let { unreadTests(it, host.rawEnv) }.orEmpty()
+        if (draft != null) lines += guardsBaseLines(draft) + guardLines(draft)
+        lines += unread.map { DoctorLine(Status.WARN, GUARDS, it.found, it.fix) }
         lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
         if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
         // Lines name secrets, never their values; the redactor is a second guard over the values read.
@@ -264,7 +267,8 @@ class DoctorCommand(
         if (path != null) {
             val found =
                 try {
-                    draft?.let { WorkflowParts(it, partsFacts(it, unread.isNotEmpty(), values::learn)).lines() }
+                    val missed = unread.any { KindsConfig.CODE in it.kinds }
+                    draft?.let { WorkflowParts(it, partsFacts(it, missed, values::learn)).lines() }
                         ?: listOf(WorkflowParts.NOT_LOADED)
                 } catch (e: Exception) {
                     // The checks below still print. By its class alone, since a message could hold a value.
@@ -306,6 +310,7 @@ class DoctorCommand(
             mac = host.osName.startsWith("Mac"),
             counts = codeCounts,
             unread = unread,
+            sandboxRefusal = sandboxPreflight(host, Holdouts.dir(host.loopHome)).refusal(workflow),
             remotes = read(arrayOf("remote", "-v"))?.let(::remotesOf),
             reviewer = reviewerProblem(workflow),
             // The folder has the workflow files of the branch checked out, and a pull request runs those of its base.
@@ -457,10 +462,6 @@ class DoctorCommand(
         val names = shown.groupingBy { it.name }.eachCount()
         return shown.map { it.line(alone = names[it.name] == 1) }
     }
-
-    /** A warning per language whose tests the guards of [workflow] do not read, the one of `loop run` ([unreadTests]). */
-    private fun unreadTestsLines(workflow: WorkflowFile): List<DoctorLine> =
-        unreadTests(workflow, host.rawEnv).map { DoctorLine(Status.WARN, GUARDS, it.found, it.fix) }
 
     private fun javaLine(machine: DoctorMachine): DoctorLine {
         val source = javaSource(machine.javaHome, machine.installHome, host.env("JAVA_HOME"))

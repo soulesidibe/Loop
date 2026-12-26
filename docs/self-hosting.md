@@ -170,14 +170,14 @@ When a part is `off` because of another part, its line names the first line to f
 | Line | `off` when |
 |---|---|
 | `Issues` | Never. It names the tracker and the required labels |
-| `Sandbox` | `sandbox.kind` is `none`. Agents and checks then run with the access of your user. Also when an iOS check uses a simulator outside the sandbox. The sandbox is for macOS only |
-| `Checks` | The check is the placeholder of `loop init`, or no check builds or tests the project |
+| `Sandbox` | `sandbox.kind` is `none`. Agents and checks then run with the access of your user. Also when an iOS check uses a simulator outside the sandbox, or when `loop run` refuses the sandbox settings. The sandbox is for macOS only |
+| `Checks` | The check is the placeholder of `loop init`, or no check builds or tests the project. Also when the only check is `acceptance_commands` and `loop run` refuses it |
 | `Issue criteria` | The kind has no `acceptance_commands` check. Also when the check is the placeholder, or when the kind can take an issue from a tracker whose issue text is not trusted |
-| `Test guards` | `guards.deny` is not set, or Loop finds no test that it can read |
+| `Test guards` | `guards.deny` is not set, the list of checks is empty, or Loop finds no test that it can read |
 | `Pull request` | `pull_request` is not set, its git remote does not exist, or its `base` is not a branch name. Also when the kind attaches its result to the issue |
 | `Merge risk` | Auto merge is off, or the program of the reviewer is missing or not signed in |
 | `CI wait` | `ci` is `none`. Also when `ci_no_run` is `pass` and no workflow file runs for a pull request |
-| `Auto merge` | `policy` is `human`, there is no pull request to merge, or an auto merge condition can never pass. Also when a GitHub ruleset needs an approval |
+| `Auto merge` | `policy` is `human`, there is no pull request to merge, or an auto merge condition can never pass. Also when a GitHub ruleset needs an approval, or when `loop run` refuses the sandbox settings or the `acceptance_commands` check |
 | `Branch rules` | No GitHub ruleset protects the base branch. Loop does not read classic branch protection |
 
 Some states need an explanation:

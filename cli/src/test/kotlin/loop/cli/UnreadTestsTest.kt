@@ -2,6 +2,8 @@ package loop.cli
 
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
+import loop.cli.starter.TestLanguageFinder
+import loop.core.verify.WorkspaceGit
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -14,6 +16,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTimedValue
 
@@ -80,13 +83,12 @@ class UnreadTestsTest {
         Host(env, launcherProperty = null, userHome = fixture.homeDir.toString())
     }
 
+    private fun load() = host.workflowLoader().load(fixture.workflow).getOrThrow()
+
     private fun warnings(
         limit: Duration = UNREAD_TESTS_LIMIT,
         git: String = "git",
-    ): List<String> {
-        val workflow = host.workflowLoader().load(fixture.workflow).getOrThrow()
-        return unreadTests(workflow, host.rawEnv, limit, git).map { it.warning }
-    }
+    ): List<String> = unreadTests(load(), host.rawEnv, limit, git).map { it.warning }
 
     private fun unread(
         language: String,
@@ -225,6 +227,53 @@ class UnreadTestsTest {
     }
 
     @Test
+    fun `Quick and Kotest are found by each form of their import, and by a spec of a base class of the project`() {
+        val swift = quick.second.removePrefix("import Quick\n")
+        val specs =
+            listOf(
+                "@testable import Quick\n$swift",
+                "internal import Quick\n$swift",
+                "@preconcurrency public import class Quick.QuickSpec\n$swift",
+                "import Nimble\n${swift.replace("QuickSpec", "BaseSpec")}",
+                "import protocol Quick.Behavior\n$swift",
+                "import Nimble\n${swift.replace("override class func", "public final override class func")}",
+            )
+        workflow()
+        for (spec in specs) {
+            tracked(quick.first to spec)
+            assertContains(warnings().singleOrNull().orEmpty(), "has Quick tests", message = spec)
+        }
+        tracked(quick.first to "import XCTest\n")
+
+        val body = "\n    test(\"adds\") {\n    }\n})\n"
+        val heads = listOf("class CalcSpec : BaseSpec({", "internal object CalcSpec : com.acme.BaseSpec<Int>({")
+        for (spec in heads.map { it + body } + "import io.kotest.core.*\n\nclass CalcTests : Base({$body") {
+            tracked(kotest.first to spec)
+            assertContains(warnings().singleOrNull().orEmpty(), "has Kotest tests", message = spec)
+        }
+    }
+
+    @Test
+    fun `a map named Kotlin does not hide the Kotest specs that the built in kotlin reads before it`() {
+        workflow(kind(languages = """- { name: Kotlin, files: ["**/*.kt"], test: "test\\(" }"""))
+        tracked(junit, kotest)
+        assertContains(warnings().singleOrNull().orEmpty(), "has Kotest tests, which the kotlin patterns of the guards miss")
+
+        // The built in globs leave this one to the map.
+        fixture.projectDir.resolve(kotest.first).writeText("")
+        tracked("app/test/unit/OtherSpec.kt" to kotest.second)
+        assertEquals(emptyList(), warnings())
+    }
+
+    @Test
+    fun `a long file of Swift attributes does not stop the search`() {
+        workflow()
+        tracked(quick, "Tests/AttributeTests/LongTests.swift" to "@a\n".repeat(200_000))
+
+        assertContains(warnings().singleOrNull().orEmpty(), "has Quick tests")
+    }
+
+    @Test
     fun `Kotest specs in files that the globs of a map of the user match give no warning`() {
         workflow(kind(languages = """- { name: specs, files: ["**/*Spec.kt"], test: "test\\(" }"""))
         tracked(junit, kotest)
@@ -311,6 +360,20 @@ class UnreadTestsTest {
         tracked(python, kotest)
 
         assertEquals(emptyList(), warnings(limit = Duration.ZERO))
+    }
+
+    @Test
+    fun `a count that ends with no time left gives no language`() {
+        workflow()
+        tracked(python, kotest)
+        val languages =
+            load()
+                .config.kinds!!
+                .code.guards!!
+                .languages
+
+        val finder = TestLanguageFinder(WorkspaceGit(mapOf("PATH" to path)), total = 1.nanoseconds)
+        assertEquals(mapOf(languages to emptyList()), finder.unread(fixture.projectDir, setOf(languages)))
     }
 
     @Test

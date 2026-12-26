@@ -43,7 +43,7 @@ internal class StartupChecks(
                 path,
                 templates,
                 promptModel = ::promptModel,
-                sandbox = sandboxPreflight(holdoutDir),
+                sandbox = sandboxPreflight(host, holdoutDir),
             ) {
                 // m5-14: the token check reads the tokens as resolved, before the remote check runs git.
                 // m5-17: and, in clone mode, a project folder that is no usable repository.
@@ -66,23 +66,6 @@ internal class StartupChecks(
     }
 
     /**
-     * m5-20: the sandbox refusals of the preflight, with this machine's platform and the `sandbox` capability of the
-     * workflow's runner, which only the cli knows: it builds the runner as an attempt would, only under a sandbox kind.
-     * Unknown, so never refused here, when the runner plugins could not be found or the runner cannot be built: the
-     * startup then fails on that, naming it, rather than on a preflight error that hides it.
-     */
-    private fun sandboxPreflight(holdoutDir: Path): SandboxPreflight =
-        SandboxPreflight(osName = host.osName) { wf ->
-            host.runnerPlugins.getOrNull()?.let { plugins ->
-                runCatching {
-                    runnerFor(wf, plugins, hostEnv = host.rawEnv, allowedEnvNames = agentEnvAllowedNames(wf), holdoutDir = holdoutDir)
-                        .capabilities
-                        .sandbox
-                }.getOrNull()
-            }
-        }
-
-    /**
      * m3-13: the model of the runner [workflow] would build, whose window the preflight's prompt limit is a fraction of;
      * null when the plugins were not found or the runner cannot be built, so the smallest window applies.
      */
@@ -91,6 +74,26 @@ internal class StartupChecks(
         return runCatching { runnerFor(workflow, plugins, hostEnv = emptyMap(), allowedEnvNames = emptySet()).model }.getOrNull()
     }
 }
+
+/**
+ * m5-20: the sandbox refusals of the preflight on [host], with this machine's platform and the `sandbox` capability of the
+ * workflow's runner, which only the cli knows: it builds the runner as an attempt would, only under a sandbox kind.
+ * Unknown, so never refused here, when the runner plugins could not be found or the runner cannot be built: the
+ * startup then fails on that, naming it, rather than on a preflight error that hides it.
+ */
+internal fun sandboxPreflight(
+    host: Host,
+    holdoutDir: Path,
+): SandboxPreflight =
+    SandboxPreflight(osName = host.osName) { wf ->
+        host.runnerPlugins.getOrNull()?.let { plugins ->
+            runCatching {
+                runnerFor(wf, plugins, hostEnv = host.rawEnv, allowedEnvNames = agentEnvAllowedNames(wf), holdoutDir = holdoutDir)
+                    .capabilities
+                    .sandbox
+            }.getOrNull()
+        }
+    }
 
 /**
  * m4-42: the preflight problem of [workflow]'s `exporters:` sections, null when it has none or they are valid. A

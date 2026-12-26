@@ -135,7 +135,7 @@ A long lived branch, `release/<name>`, where the issues of one milestone land. S
 _Avoid_: Feature branch, milestone branch
 
 **Part**:
-One thing that Loop does in a project: the issues, the sandbox, the checks, the test guards, the pull request, the merge risk, the CI wait, the auto merge or the branch rules. `loop doctor` and `loop init` end with one line for each part, `on`, `off` or `unknown`. A line is not a check of the doctor, and it does not change the exit code.
+One thing that Loop does in a project, for example the sandbox or the auto merge. The parts for the work are the issues, the sandbox, the checks, the issue criteria and the test guards. The parts for the delivery are the pull request, the merge risk, the CI wait, the auto merge and the branch rules. `loop doctor` and `loop init` end with one line for each part, `on`, `off` or `unknown`. A line is not a check of the doctor, and it does not change the exit code.
 _Avoid_: Feature, module
 
 **Auto merge condition**:

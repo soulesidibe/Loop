@@ -128,19 +128,23 @@ internal class TestLanguageFinder(
         val better =
             replacing.filter { language ->
                 val replaced = read.first { it.name == language.replaces }
-                val taking = (read - replaced).map { it.taking() }
+                // The built in language reads its files before a map of its name in another case, such as Kotlin, does.
+                val (same, others) = (read - replaced).partition { it.name.equals(replaced.name, ignoreCase = true) }
+                val taking = others.map { it.taking() }
+                val other = if (same.isEmpty()) language else language.copy(files = replaced.files)
+                // First, since few projects have the framework, and each count reads all the files again.
+                if (!imported(other, taking, count)) return@filter false
                 val tests = count(taking + replaced).last()
                 // A count that did not end is too low to say that the other one finds more.
                 tests.stoppedAfter == null &&
                     tests.failure == null &&
-                    count(taking + language).last().tests > tests.tests &&
-                    imported(language, taking, count)
+                    count(taking + other).last().tests > tests.tests
             }
         return unread + better.map { UnreadLanguage(it.name, insteadOf = it.replaces) }
     }
 
     /**
-     * Whether a test file imports the framework of [language], for one that replaces another. Its patterns are loose, so
+     * Whether a test file uses the framework of [language], for one that replaces another. Its patterns are loose, so
      * they also match the JUnit tests of a file that only its globs cover, and a sample in a string of a JUnit test.
      */
     private fun imported(
@@ -182,11 +186,20 @@ internal class TestLanguageFinder(
 
         private fun extension(path: String): String = path.substringAfterLast('/').substringAfterLast('.', "")
 
-        /** The import that every spec file has, by the language that replaces a built in one. */
+        /**
+         * What a spec file has, by the language that replaces a built in one: the import of the framework, with any
+         * modifier that Swift takes, or the form of a spec whose base class is one of the project.
+         */
         private val IMPORTS =
             mapOf(
-                "kotest" to """^[ \t]*+import\s++io\.kotest\.core\.spec\b""",
-                "quick" to """^[ \t]*+import\s++Quick\b""",
+                "kotest" to
+                    """^[ \t]*+import[ \t]++io\.kotest\.core\b|""" +
+                    """^[ \t]*+(?:(?:public|internal|private|abstract|open|final)[ \t]++)*+(?:class|object)[ \t]++\w++[ \t]*+:""" +
+                    """[ \t]*+[\w.]*?Spec(?:<[^>\n]*+>)?\(\{""",
+                "quick" to
+                    """^[ \t]*+(?:(?:@\w++(?:\([^)\n]*+\))?|public|package|internal|fileprivate|private)[ \t]++)*+import[ \t]++""" +
+                    """(?:(?:class|struct|enum|protocol|typealias|func|let|var)[ \t]++)?Quick\b|""" +
+                    """^(?=[^\n]*\boverride\b)[ \t]*+(?:(?:override|public|open|final|class)[ \t]++)++func[ \t]++spec\(\)""",
             )
 
         /** The file extensions of the globs of this language, which all end with one. */
