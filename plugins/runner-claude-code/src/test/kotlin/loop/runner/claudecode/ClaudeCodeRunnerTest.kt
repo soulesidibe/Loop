@@ -1727,6 +1727,40 @@ class ClaudeCodeRunnerTest {
     }
 
     @Test
+    fun `the window of the session's model is reported once, after the first result line`() {
+        val (turn1, turn2, afterLast) = splitTurns(Fixtures.lines("real_two_turns_one_process"))
+        val claude = Scripted(listOf(listOf(turn1, turn2).map(::stdout)), atExit = stdout(afterLast))
+
+        val (first, second) = twoTurns(scriptedRunner(claude), "Say hi", "Run a command")
+
+        val started = assertIs<RunnerEvent.SessionStarted>(first.first())
+        val window = RunnerEvent.ContextWindow(started.sessionId, started.turnId, "anthropic/claude-haiku-5-5", 1_000_000L)
+        assertEquals(listOf(window), first.filterIsInstance<RunnerEvent.ContextWindow>())
+        val line = assertIs<RunnerEvent.Output>(first.subList(0, first.indexOf(window)).last { it is RunnerEvent.Output })
+        assertTrue("\"type\":\"result\"" in line.line, line.line)
+        assertTrue(second.none { it is RunnerEvent.ContextWindow }, "the same window is not reported again")
+    }
+
+    @Test
+    fun `the window is the one of the init line's model, never a subagent's`() {
+        val success = Fixtures.lines("success")
+
+        fun windows(modelUsage: String): List<Pair<String, Long>> {
+            val lines = success.dropLast(1) + success.last().replaceFirst("{", "{\"modelUsage\":{$modelUsage},")
+            return run(scriptedRunner(Scripted(listOf(listOf(stdout(lines))))))
+                .filterIsInstance<RunnerEvent.ContextWindow>()
+                .map { it.model to it.windowTokens }
+        }
+
+        val subagent = "\"claude-haiku\":{\"contextWindow\":200000}"
+        assertEquals(
+            listOf("anthropic/claude-sonnet" to 1_000_000L),
+            windows("$subagent,\"claude-sonnet\":{\"contextWindow\":1000000}"),
+        )
+        assertEquals(emptyList(), windows(subagent))
+    }
+
+    @Test
     fun `m3-08 a subagent message adds no occupancy`() {
         val events = run(runner(FakeClaude(bin, fixture = "estimate")))
 

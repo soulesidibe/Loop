@@ -2771,7 +2771,7 @@ class Orchestrator(
                     attemptCostUsd = ledger.costUsd,
                     wallMs = (now - startedAt).inWholeMilliseconds,
                     threadId = turn.threadId,
-                    peak = occupancy.peak(workflow.config.context.windows),
+                    peak = occupancy.peak(contextWindows.known),
                     rotations = rotations,
                     interrupted = turn.interrupted?.let { SessionRotated.HARD_LIMIT },
                     wake = turn.wake,
@@ -4009,7 +4009,7 @@ class Orchestrator(
                 recordRotation(newThreadId = null, runtimeSessionId = null)
                 session?.let { stopUsage.stop(it) }
                 session = null
-                val fraction = occupancy.fraction(workflow.config.context.windows)
+                val fraction = occupancy.fraction(contextWindows.known)
                 networkResume.sessionEnded(issue.id, attemptId, workflow.runner.kind, runtimeSessionId, fraction)
                 StopUsage.line(lastTurnLine, ledger, clock.now())?.let { line ->
                     ledgerWrite { withContext(io) { turnLedger.append(line) } }
@@ -4487,7 +4487,7 @@ class Orchestrator(
                 }
                 // m3-12: a turn interrupted at the hard limit rotates with that reason, else the soft limit is checked.
                 val hard = turn.interrupted
-                val crossing = hard ?: occupancy.crossing(workflow.config.context.windows, workflow.config.context.softLimit)
+                val crossing = hard ?: occupancy.crossing(contextWindows.known, workflow.config.context.softLimit)
                 if (crossing != null && runner.capabilities.occupancy) {
                     val limit = if (hard != null) SessionRotated.HARD_LIMIT else SessionRotated.SOFT_LIMIT
                     when (val rotation = rotate(ctx, crossing, limit, number, checkNotNull(refresh))) {
@@ -4835,7 +4835,7 @@ class Orchestrator(
             if (!turn.finished) turn.failure = "runner ended without a turn result"
             // m3-11: a new session whose first turn never started still records its rotation, without the new ids.
             recordRotation(newThreadId = null, runtimeSessionId = null)
-            occupancy.data(workflow.config.context.windows)?.let { record(ContextUsage, data = it) }
+            occupancy.data(contextWindows.known)?.let { record(ContextUsage, data = it) }
             val failure = turn.failure
             if (failure == null) {
                 record(TurnCompleted, data = turn.data())
@@ -4935,7 +4935,7 @@ class Orchestrator(
          * the session's latest occupancy and the latest usage known, and logs a warning.
          */
         private suspend fun interruptGraceExpired() {
-            val occupancyData = occupancy.data(workflow.config.context.windows).orEmpty()
+            val occupancyData = occupancy.data(contextWindows.known).orEmpty()
             val data =
                 mapOfNotNull(
                     InterruptGraceExpired.GRACE_MS to INTERRUPT_GRACE_MS.toString(),
@@ -5145,9 +5145,11 @@ class Orchestrator(
                     warnUnknownWindow(event.model)
                     // m3-12: a session that can be rotated is interrupted at once at the hard limit.
                     if (turn.interrupted == null && session != null && runner.capabilities.occupancy) {
-                        turn.interrupted = occupancy.crossing(workflow.config.context.windows, workflow.config.context.hardLimit)
+                        turn.interrupted = occupancy.crossing(contextWindows.known, workflow.config.context.hardLimit)
                     }
                 }
+                // Kept for the attempt: a model `context.windows` does not know gets its limits from here on.
+                is RunnerEvent.ContextWindow -> contextWindows.report(event.model, event.windowTokens)
                 is RunnerEvent.RateLimit -> {
                     // m3-21: recorded as it comes, a report that never stops the turn; the runner sends only changes.
                     record(RateLimit, data = rateLimitData(event))

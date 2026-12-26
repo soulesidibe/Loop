@@ -198,6 +198,9 @@ data class ClaudeCodeSettings(
  * counts, for the whole session; a line without a message id counts on its own. Subagent lines (with a
  * `parent_tool_use_id`) never count: a subagent's window is its own. Lines read while idle count in the turn that
  * reads them. The model is `anthropic/` and the newest `init` line's `model`, null while no `init` line named one.
+ * The window: a `result` line's `modelUsage` gives each model's `contextWindow`. The entry of that same model, by its
+ * exact name, is reported as a [RunnerEvent.ContextWindow] after the line, once until it changes; the entry of a
+ * subagent's model never is.
  *
  * Failures: `invalid_workspace_cwd` (the workspace is not a directory, nothing is spawned), `agent_not_found` (spawn
  * or exec failed), `response_timeout` (no stdout line within [ClaudeCodeSettings.readTimeout] after the input was
@@ -895,6 +898,7 @@ class ClaudeCodeRunner internal constructor(
                 var estimate: RunnerEvent.UsageEstimate? = null
                 var occupancy: RunnerEvent.ContextUsage? = null
                 var usage: RunnerEvent.Usage? = null
+                var window: RunnerEvent.ContextWindow? = null
                 var result: StreamLine.Result? = null
                 var woken: RunnerEvent.WakeTurn? = null
                 var rateLimit: RunnerEvent.RateLimit? = null
@@ -925,6 +929,7 @@ class ClaudeCodeRunner internal constructor(
                                 // bl-108: reported at once, so a stall or a stop that cancels the turn later keeps this spend.
                                 usage = StreamJsonMapper.usageEvent(total, sessionId, turnId)
                             }
+                            window = continuity.newWindow(line)?.let { (model, tokens) -> ids.window("$PROVIDER/$model", tokens) }
                             if (!idle && (!line.wake || synchronized(inputLock) { interrupted })) result = line
                         }
                         is StreamLine.TaskStarted -> continuity.runs.putIfAbsent(line.run, ids.turn)
@@ -955,13 +960,14 @@ class ClaudeCodeRunner internal constructor(
                 } else if (event.text.startsWith(EXEC_FAILED)) {
                     execFailure = event.text.removePrefix(LOOP_PREFIX)
                 }
-                // The estimate, the occupancy, the usage or the rate limit follows the line it came from.
+                // The estimate, the occupancy, the usage, the window or the rate limit follows the line it came from.
                 emit(RunnerEvent.Output(event.stream, event.text))
                 woken?.let { emit(it) }
                 rateLimit?.let { emit(it) }
                 estimate?.let { emit(it) }
                 occupancy?.let { emit(it) }
                 usage?.let { emit(it) }
+                window?.let { emit(it) }
                 return result
             }
 
@@ -1025,7 +1031,8 @@ class ClaudeCodeRunner internal constructor(
     /**
      * What a session carries across its turns and processes: Claude Code's newest session id, the usage so far, the
      * newest `init` line's model, the main session message ids whose occupancy was reported, the turn that read
-     * each background task run's `task_started` line (m4-03) and the rate limit snapshot (bl-209).
+     * each background task run's `task_started` line (m4-03), the rate limit snapshot (bl-209) and the last context
+     * window reported, with its model.
      */
     private class Continuity {
         var runtimeSessionId: String? = null
@@ -1034,6 +1041,14 @@ class ClaudeCodeRunner internal constructor(
         val countedMessages = mutableSetOf<String>()
         val runs = mutableMapOf<StreamLine.TaskRun, Int>()
         val rateLimits = ClaudeRateLimits()
+        private var window: Pair<String, Long>? = null
+
+        /** The session's model with the window [result] gives it, null when it gives none or the one reported last. */
+        fun newWindow(result: StreamLine.Result): Pair<String, Long>? {
+            val named = model ?: return null
+            val tokens = result.windows[named] ?: return null
+            return (named to tokens).takeIf { it != window }?.also { window = it }
+        }
     }
 
     /**
@@ -1178,6 +1193,12 @@ class ClaudeCodeRunner internal constructor(
                 occupancyTokens = usage.inputTokens + usage.cacheReadInputTokens + usage.cacheCreationInputTokens,
                 model = model,
             )
+
+        /** The window of [model], [tokens], as the runtime reports it. */
+        fun window(
+            model: String,
+            tokens: Long,
+        ): RunnerEvent.ContextWindow = RunnerEvent.ContextWindow(sessionId, turnId, model, tokens)
 
         /** Turn 1 starts the thread, later turns continue it. */
         fun started(runtimeSessionId: String?): RunnerEvent =

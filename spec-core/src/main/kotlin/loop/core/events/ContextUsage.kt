@@ -5,7 +5,7 @@ import loop.api.RecordedEvent
 /**
  * The context occupancy of the attempt's agent session at the end of a turn (plan 8.3, m3-08): the latest and the peak
  * input size of its main session requests, cached tokens included. [WINDOW] and [FRACTION], the latest over the
- * window, are written only when `context.windows` knows the [MODEL]. Distinct from spend: it is never summed.
+ * window, are written only when `context.windows` or the runner gives the [MODEL] a window. Distinct from spend: it is never summed.
  */
 object ContextUsage : EventDefinition("context_usage") {
     const val LATEST_TOKENS = "latest_tokens"
@@ -35,7 +35,8 @@ object ContextUsage : EventDefinition("context_usage") {
 /**
  * m4-02 (bl-125): the first `context_usage` report of a [MODEL] with no window in `context.windows` in the attempt, or
  * of a runner that named no model, in Loop mode with a runner that declares occupancy. The session's occupancy is then
- * recorded in tokens without a fraction, and no soft or hard limit holds for it. Once per attempt and model, at the
+ * recorded in tokens without a fraction, and no soft or hard limit holds for it until its runner reports the window, as
+ * claude-code does at the end of its first turn. Once per attempt and model, at the
  * report, so `loop trace` and `loop show` say why the fraction is missing.
  */
 object ContextWindowUnknown : EventDefinition("context_window_unknown") {
@@ -59,6 +60,6 @@ object ContextWindowUnknown : EventDefinition("context_window_unknown") {
         facts: HumanFacts,
     ): String {
         val model = data[MODEL]?.let { "runs $it, which has no window in context.windows" } ?: "runs a model its runner did not name"
-        return "$model, so no context limit holds for its session"
+        return "$model, so no context limit holds for its session until its runner reports one"
     }
 }

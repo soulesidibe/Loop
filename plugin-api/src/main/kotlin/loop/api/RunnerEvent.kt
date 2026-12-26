@@ -91,6 +91,19 @@ public sealed interface RunnerEvent {
     ) : RunnerEvent
 
     /**
+     * The context window of [model] in tokens, as the runtime itself reports it, during turn [turnId]. [model] is
+     * written as in [ContextUsage.model], `provider/model`. Loop uses it only for a model `context.windows` has no
+     * window for, from this report to the end of the attempt, so a model newer than Loop still gets its context
+     * limits. A runner whose runtime reports no window never emits it.
+     */
+    public data class ContextWindow(
+        public val sessionId: SessionId,
+        public val turnId: TurnId,
+        public val model: String,
+        public val windowTokens: Long,
+    ) : RunnerEvent
+
+    /**
      * The runtime's latest rate limit snapshot of its account during turn [turnId] (conformance 17.5 item 13, m3-21),
      * written `rate_limit`. It reports, it never stops: the runtime itself refuses a turn past its limit, and that
      * refusal is a [TurnFailed]. [limitId] and [limitName] name the limit when the runtime does, [primary] and

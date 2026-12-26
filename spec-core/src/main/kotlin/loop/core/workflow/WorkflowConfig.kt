@@ -945,13 +945,20 @@ data class ContextConfig(
         const val DEFAULT_HARD_LIMIT = 0.21
 
         /**
-         * The windows Loop ships: the plan's Claude window (8.2), the window of the pinned Codex model, the
+         * The windows Loop ships: the current Claude models with the window of Anthropic's models overview, the window of the pinned Codex model, the
          * `modelContextWindow` codex reported in the M3 exit run (m4-02), and the shipped Gemini models supported
-         * through the ACP runner.
+         * through the ACP runner. A model with a smaller window than the others, such as Claude Haiku 4.5, is left out on
+         * purpose: a runner with no known model takes the smallest window here for its prompt limit (m3-13). Its sessions
+         * get their limits from the window Claude Code reports.
          */
         val DEFAULT_WINDOWS: Map<String, Long> =
             mapOf(
+                "anthropic/claude-fable-5-2" to 1_000_000L,
+                "anthropic/claude-opus-5-6" to 1_000_000L,
                 "anthropic/claude-opus-5-5" to 1_000_000L,
+                "anthropic/claude-sonnet-5-6" to 1_000_000L,
+                "anthropic/claude-sonnet-5-5" to 1_000_000L,
+                "anthropic/claude-haiku-5-5" to 1_000_000L,
                 "openai/gpt-6.1-sol" to 475_000L,
                 "google/gemini-4-neon-high" to 1_048_576L,
                 "google/gemini-4-neon-medium" to 1_048_576L,

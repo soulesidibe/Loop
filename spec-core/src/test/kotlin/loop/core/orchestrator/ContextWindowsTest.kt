@@ -105,6 +105,21 @@ class ContextWindowsTest {
         assertEquals(false, windows.firstUnknown(UNKNOWN)?.recorded)
     }
 
+    @Test
+    fun `a window the runner reported fills only a model with none`() {
+        val windows = ContextWindows(mapOf(OPUS to 1_000_000L), runner = "claude-code", records = true)
+
+        windows.report(UNKNOWN, 200_000L)
+        windows.report(OPUS, 200_000L)
+        windows.report("openai/gpt-other", 0L)
+
+        assertEquals(200_000L, windows.windowOf(UNKNOWN))
+        assertNull(windows.firstUnknown(UNKNOWN))
+        assertEquals(1_000_000L, windows.windowOf(OPUS), "context.windows wins over the report")
+        assertNull(windows.windowOf("openai/gpt-other"))
+        assertEquals(mapOf(OPUS to 1_000_000L, UNKNOWN to 200_000L), windows.known)
+    }
+
     // The orchestrator, with the fake runner.
 
     private fun workflow(
@@ -163,19 +178,20 @@ class ContextWindowsTest {
 
     /**
      * A runner declaring [occupancy] whose sessions are numbered from 1 in the order they open: session `s`, turn `t`
-     * of it, reports the occupancies `reports(s, t)` with [model], runs [onTurn], then fails the turn when [fail] says so
+     * of it, reports the occupancies `reports(s, t)` with [model], then [window] on turn 1 when given, runs [onTurn], then fails the turn when [fail] says so
      * or completes it.
      */
     private fun runner(
         model: String?,
         occupancy: Boolean = true,
         fail: Boolean = false,
+        window: Long? = null,
         onTurn: suspend (Int, Int) -> Unit = { _, _ -> },
         reports: (Int, Int) -> List<Long>,
     ): FakeRunner =
         FakeRunner().also { runner ->
             runner.occupancy = occupancy
-            runner.sessionScript = { turn, _ -> turn(runner.sessionsOpened, turn, model, fail, onTurn, reports) }
+            runner.sessionScript = { turn, _ -> turn(runner.sessionsOpened, turn, model, fail, window, onTurn, reports) }
         }
 
     private fun turn(
@@ -183,6 +199,7 @@ class ContextWindowsTest {
         turn: Int,
         model: String?,
         fail: Boolean,
+        window: Long?,
         onTurn: suspend (Int, Int) -> Unit,
         reports: (Int, Int) -> List<Long>,
     ): Flow<RunnerEvent> =
@@ -196,6 +213,8 @@ class ContextWindowsTest {
                 emit(RunnerEvent.TurnStarted(sessionId, thread, turnId, turn))
             }
             reports(session, turn).forEach { emit(RunnerEvent.ContextUsage(sessionId, turnId, it, model)) }
+            // As claude-code does: the window comes with the result, at the end of the session's first turn.
+            if (window != null && model != null && turn == 1) emit(RunnerEvent.ContextWindow(sessionId, turnId, model, window))
             onTurn(session, turn)
             if (fail) {
                 emit(RunnerEvent.TurnFailed(sessionId, turnId, exitCode = 1, reason = "boom"))
@@ -330,6 +349,64 @@ class ContextWindowsTest {
 
             assertEquals("hard_limit", sink.ofKind("session_rotated").single().data["reason"])
             assertEquals(listOf(1), runner.interrupts)
+        }
+
+    @Test
+    fun `a model with no window rotates at the soft limit of the window its runner reported`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m4-02")))
+            // 41000 of 200000 is 0.205: at or above the soft limit of 0.20, below the hard limit of 0.21.
+            val runner =
+                runner(
+                    model = UNKNOWN,
+                    window = 200_000L,
+                    onTurn = { session, _ -> if (session == 2) tracker.moveIssue("id-m4-02", "review") },
+                ) { session, _ -> if (session == 1) listOf(41_000L) else listOf(10_000L) }
+
+            orchestrator(tracker, runner, workflow(loopMode = false, maxTurns = 5)).tick()
+
+            val usage = sink.ofKind("context_usage").first().data
+            assertEquals("200000", usage["window"])
+            assertEquals("0.2050", usage["fraction"])
+            val rotated = sink.ofKind("session_rotated").single().data
+            assertEquals("soft_limit", rotated["reason"])
+            assertEquals("200000", rotated["window"])
+            assertEquals(2, runner.sessionsOpened)
+        }
+
+    @Test
+    fun `a model with no window is interrupted at the hard limit from the turn after its runner reported one`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m4-02")))
+            val runner =
+                runner(
+                    model = UNKNOWN,
+                    window = 200_000L,
+                    onTurn = { session, _ -> if (session == 2) tracker.moveIssue("id-m4-02", "review") },
+                ) { session, turn -> if (session == 1 && turn == 2) listOf(42_000L) else listOf(10_000L) }
+
+            orchestrator(tracker, runner, workflow(maxTurns = 5)).tick()
+
+            val rotated = sink.ofKind("session_rotated").single().data
+            assertEquals("hard_limit", rotated["reason"])
+            // The occupancy of turn 2 of the first session.
+            assertEquals("42000", rotated["occupancy_tokens"])
+            assertEquals(listOf(1), runner.interrupts, "the session interrupted")
+            // Said once, at the first report: no limit held in that first turn.
+            assertEquals(1, sink.ofKind("context_window_unknown").size)
+        }
+
+    @Test
+    fun `a window of the workflow wins over the one the runner reported`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m4-02")))
+            val runner = runner(model = UNKNOWN, window = 200_000L) { _, _ -> listOf(41_000L) }
+            val context = ContextConfig(windows = ContextConfig.DEFAULT_WINDOWS + (UNKNOWN to 500_000L))
+
+            orchestrator(tracker, runner, workflow(context = context)).tick()
+
+            assertEquals("500000", sink.ofKind("context_usage").single().data["window"])
+            assertTrue(sink.ofKind("session_rotated").isEmpty())
         }
 
     private companion object {
