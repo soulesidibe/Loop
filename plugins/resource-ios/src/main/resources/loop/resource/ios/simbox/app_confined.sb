@@ -10,22 +10,29 @@
   (regex #"^/private/tmp/loop")
   (regex #"^/private/var/folders/[^/]+/[^/]+/T/loop"))
 (allow file-read-metadata (regex #"^/private/tmp/loop"))
+;__LOOP_HIDDEN_PATHS__
 (allow file-read*
   (subpath (param "DEVICE"))
   (subpath (param "LOGS"))
   (subpath (param "STAGE")))
-; Deny all writes except simulator device data, logs, user temp folders, and null/tty devices
+; The sockets of every simulator are in folders with a random name here: without the list no process finds another's
+(deny file-read-data (literal "/private/var/tmp"))
+; Deny all writes except simulator device data, logs, and null devices
 (deny file-write*)
 (allow file-write*
   (subpath (string-append (param "DEVICE") "/data"))
   (subpath (param "LOGS"))
   (literal "/dev/null")
   (literal "/dev/zero")
-  (regex #"^/dev/tty")
   (literal "/dev/ptmx")
-  (literal "/dev/dtracehelper")
-  (regex #"^/private/var/folders/"))
-(deny file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/loop"))
+  (literal "/dev/dtracehelper"))
+; Of the terminals only those made inside this sandbox, never a window of the user, to read or to write
+(deny file-read* file-write* (regex #"^/dev/tty"))
+(allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
+; Read no process but those of this simulator: the arguments and environment of the host's hold secrets
+(deny process-info*)
+(allow process-info* (target same-sandbox))
+(deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 ; Signal only processes of this simulator, never the host's
 (deny signal)
 (allow signal (target same-sandbox))

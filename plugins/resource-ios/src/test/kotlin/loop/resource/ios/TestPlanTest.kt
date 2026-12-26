@@ -180,18 +180,22 @@ class TestPlanTest {
                 it.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
             }
             val workspace = home.resolve("workspace").createDirectories()
-            ConfinedIosTestRunner(hostHome = home, hostEnv = xcrun.environment(), stageRoot = home.resolve("stage"))
-                .run(spec, workspace, emptyMap()) { _, _, _, _ ->
-                    val products = workspace.resolve(".build/DerivedData/Build/Products")
-                    val bundle = products.resolve("Debug-iphonesimulator/AppTests.xctest").createDirectories()
-                    bundle.resolve("AppTests").writeText("tests")
-                    bundle.resolve("Info.plist").writeText(plist("<key>CFBundleExecutable</key><string>AppTests</string>"))
-                    files.forEachIndexed { index, file ->
-                        val path = products.resolve("App_${file.name}.xctestrun").also { it.writeText(plist(file.entries)) }
-                        Files.setLastModifiedTime(path, FileTime.fromMillis(1_000_000L + index * 1_000L))
-                    }
-                    IosBuildOutcome(0, "")
+            ConfinedIosTestRunner(
+                hostHome = home,
+                hostEnv = xcrun.environment(),
+                stageRoot = home.resolve("stage"),
+                sandboxExec = testSandboxExec(home),
+            ).run(spec, workspace, emptyMap()) { _, _, _, _ ->
+                val products = workspace.resolve(".build/DerivedData/Build/Products")
+                val bundle = products.resolve("Debug-iphonesimulator/AppTests.xctest").createDirectories()
+                bundle.resolve("AppTests").writeText("tests")
+                bundle.resolve("Info.plist").writeText(plist("<key>CFBundleExecutable</key><string>AppTests</string>"))
+                files.forEachIndexed { index, file ->
+                    val path = products.resolve("App_${file.name}.xctestrun").also { it.writeText(plist(file.entries)) }
+                    Files.setLastModifiedTime(path, FileTime.fromMillis(1_000_000L + index * 1_000L))
                 }
+                IosBuildOutcome(0, "")
+            }
         }
 
     private fun plan(

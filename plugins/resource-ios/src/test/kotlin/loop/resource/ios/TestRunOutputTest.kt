@@ -82,7 +82,8 @@ class TestRunOutputTest {
             |
             """.trimMargin(),
         )
-        val runner = ConfinedIosTestRunner(hostHome = root, hostEnv = fake.environment(), stageRoot = stages)
+        val runner =
+            ConfinedIosTestRunner(hostHome = root, hostEnv = fake.environment(), stageRoot = stages, sandboxExec = testSandboxExec(root))
         val spec =
             IosTestSpec(
                 project = "App.xcodeproj",

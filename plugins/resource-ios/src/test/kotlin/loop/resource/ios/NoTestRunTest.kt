@@ -35,7 +35,13 @@ class NoTestRunTest {
                     deviceType = "iPhone 17",
                     timeoutMs = 60_000L,
                 )
-            val runner = ConfinedIosTestRunner(hostHome = root, hostEnv = xcrun.environment(), stageRoot = root.resolve("stage"))
+            val runner =
+                ConfinedIosTestRunner(
+                    hostHome = root,
+                    hostEnv = xcrun.environment(),
+                    stageRoot = root.resolve("stage"),
+                    sandboxExec = testSandboxExec(root),
+                )
 
             val outcome =
                 runner.run(spec, workspace, emptyMap()) { _, _, _, _ ->

@@ -25,8 +25,7 @@ class SimboxBuilderMacTest {
     @Test
     fun `launchd dylib confines launchd_sim and keeps itself out of the environment of the other processes`() {
         assumeMacWithSimulatorSdk()
-        // A process that is confined already, as in a check of Loop's own, cannot apply a second profile.
-        assumeTrue(exec("sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true").first == 0, "runs in a sandbox")
+        assumeTrue(canConfine, "runs in a sandbox")
         val stage = root.resolve("stage").createDirectories()
         val device = root.resolve("device").createDirectories()
         val home = root.resolve("home").createDirectories()
@@ -54,6 +53,39 @@ class SimboxBuilderMacTest {
         }
         assertEquals(entries.replace("DYLD_INSERT_LIBRARIES", "LOOP_INSERT_LIBRARIES"), bootFile.readText())
         assertEquals(entries, otherFile.readText())
+    }
+
+    @Test
+    fun `both profiles keep the processes, terminals and temporary files of the host from the simulator`() {
+        assumeMacWithSimulatorSdk()
+        assumeTrue(canConfine, "runs in a sandbox")
+        val stage = root.resolve("stage").createDirectories().toRealPath()
+        val hidden = root.resolve("hidden \"loop\"").createDirectories().toRealPath()
+        val folders = listOf("home", "device", "logs").map { root.resolve(it).createDirectories().toRealPath() }
+        val params =
+            SimboxBuilder.ProfileParams(folders[0], folders[1], folders[2], "11111111-2222-3333-4444-555555555555", hidden = listOf(hidden))
+        SimboxBuilder(cacheDir = root.resolve("cache").createDirectories()).build(stage, params)
+        val source = stage.resolve("probe.c").also { it.writeText(PROBE) }
+        val probe = stage.resolve("probe")
+        assertEquals(0, exec("xcrun", "clang", "$source", "-o", "$probe").first)
+        val files = listOf(hidden.resolve("file"), root.toRealPath().resolve("temporary")).onEach { it.writeText("x") }
+
+        // A process of the host with a secret in its environment and a terminal of its own, whose name it prints.
+        val host = ProcessBuilder("$probe").apply { environment()["SECRET"] = "s3cret" }.start()
+        try {
+            val terminal = host.inputStream.bufferedReader().readLine()
+            val attack = listOf("$probe", "${host.pid()}", terminal) + files.map { "$it" }
+            assertEquals("process terminal list hidden temporary", exec(*attack.toTypedArray()).second.trim(), "outside a sandbox")
+            for (name in listOf("sim_device.sb", "app_confined.sb")) {
+                // The profile of an app starts no process at all, so none could start the probe.
+                val profile = stage.resolve(name).readText().replace("(deny process-exec*)", "")
+                val values = listOf("HOME", "DEVICE", "LOGS").zip(folders) + ("STAGE" to stage) + ("UDID" to params.udid)
+                val sandbox = listOf("sandbox-exec", "-p", profile) + values.flatMap { (key, value) -> listOf("-D", "$key=$value") }
+                assertEquals(0 to "nothing", exec(*(sandbox + attack).toTypedArray()).let { it.first to it.second.trim() }, name)
+            }
+        } finally {
+            host.destroyForcibly()
+        }
     }
 
     @Test
@@ -130,6 +162,54 @@ class SimboxBuilderMacTest {
     }
 
     private companion object {
+        /**
+         * With no argument a process of the host: it prints the name of a terminal it made, then waits. With a process, a
+         * terminal, a hidden file and a file to write, it prints what it reached of them, and `list` for `/private/var/tmp`.
+         */
+        val PROBE =
+            """
+            #include <dirent.h>
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <sys/sysctl.h>
+            #include <unistd.h>
+            #include <util.h>
+            static char text[1 << 20];
+            static int reached;
+            static void print(const char *name, int found) {
+              if (found) printf("%s ", name);
+              reached |= found;
+            }
+            int main(int argc, char **argv) {
+              int parent, child;
+              char name[128];
+              if (openpty(&parent, &child, name, NULL, NULL) != 0) return 2;
+              if (argc < 2) {
+                printf("%s\n", name);
+                fflush(stdout);
+                sleep(60);
+                return 0;
+              }
+              // Its own terminal and arguments stay usable.
+              if (open(name, O_RDWR | O_NOCTTY) < 0) return 3;
+              int mib[3] = {CTL_KERN, KERN_PROCARGS2, getpid()};
+              size_t size = sizeof(text);
+              if (sysctl(mib, 3, text, &size, NULL, 0) != 0) return 4;
+              mib[2] = atoi(argv[1]);
+              size = sizeof(text);
+              memset(text, 0, sizeof(text));
+              print("process", sysctl(mib, 3, text, &size, NULL, 0) == 0 && memmem(text, sizeof(text), "SECRET=s3cret", 13) != NULL);
+              print("terminal", open(argv[2], O_WRONLY | O_NOCTTY) >= 0 || open(argv[2], O_RDONLY | O_NOCTTY | O_NONBLOCK) >= 0);
+              print("list", opendir("/private/var/tmp") != NULL);
+              print("hidden", open(argv[3], O_RDONLY) >= 0);
+              print("temporary", open(argv[4], O_WRONLY) >= 0);
+              if (!reached) printf("nothing");
+              return 0;
+            }
+            """.trimIndent()
+
         val FAKE_LAUNCHD =
             """
             #include <fcntl.h>
