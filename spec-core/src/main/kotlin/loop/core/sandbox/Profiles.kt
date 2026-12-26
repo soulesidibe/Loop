@@ -288,6 +288,7 @@ object Profiles {
     private const val CLANG_MODULE_CACHE = "CLANG_MODULE_CACHE_PATH"
     private const val GRADLE_BIND_ADDRESS = "GRADLE_DAEMON_BIND_ADDRESS"
     private const val IPV6_LOOPBACK = "::1"
+    private const val ZSH_TEMP_PREFIX = "TMPPREFIX"
     private const val DOT_GIT = ".git"
     private const val GITDIR = "gitdir:"
     private const val COMMONDIR = "commondir"
@@ -1233,6 +1234,9 @@ object Profiles {
      * process would inherit, and Loop's own apply on top of them as on top of [env]: a `GRADLE_OPTS` of `sandbox.env`
      * keeps the registry and the proxy options appended, a `GRADLE_DAEMON_BIND_ADDRESS` of it wins over `::1`.
      * A workflow that names Maven's variables there gets those of [MavenEnv] too, and with a proxy a settings file in [temp].
+     * `TMPPREFIX`, where zsh writes the text of a heredoc, a here string and a `=(...)`, is `zsh` in [temp] unless
+     * `sandbox.env` names one: zsh does not read `TMPDIR`, and its default, `/tmp/zsh`, is closed by every profile, so a
+     * command with a heredoc wrote an empty file. One of [env] is replaced, since it names a folder the profiles close too.
      * Unchanged without a sandbox or under `kind: none`. The agent's environment gets it in the first runner slice in the
      * sandbox (m5-19), every check's in m5-23, every sandboxed hook's in m5-24.
      */
@@ -1251,6 +1255,7 @@ object Profiles {
         return given + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
             (CLANG_MODULE_CACHE to (given[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString())) +
             (GRADLE_BIND_ADDRESS to (given[GRADLE_BIND_ADDRESS] ?: IPV6_LOOPBACK)) +
+            (ZSH_TEMP_PREFIX to (sandbox.env[ZSH_TEMP_PREFIX] ?: temp.resolve("zsh").toString())) +
             MavenEnv.of(sandbox.env.keys, given, temp)
     }
 

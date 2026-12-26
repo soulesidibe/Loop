@@ -283,6 +283,8 @@ A value is a string, kept as written, but a value that starts with `~/` is resol
 
 Loop's own variables still apply on top. A `GRADLE_OPTS` of `sandbox.env` keeps Loop's daemon registry and proxy options appended, and a `GRADLE_DAEMON_BIND_ADDRESS` of it wins over Loop's `::1`. The `daemon` folder of a `GRADLE_USER_HOME` of `sandbox.env` is denied in every profile, as `~/.gradle/daemon` is, so the sandboxed builds never meet a daemon of yours.
 
+Loop also sets `TMPPREFIX` to a path in the temporary folder of the process. The zsh shell writes the text of a heredoc to a file at this path. Without the variable, zsh uses `/tmp`, which the sandbox closes, and the command writes an empty file. A `TMPPREFIX` of `sandbox.env` wins over Loop's value. Its folder must then be in `sandbox.writable`. Loop replaces a `TMPPREFIX` from any other place, `agent.env` included.
+
 `sandbox.env` makes no folder writable: list every folder it names in `sandbox.writable` too, or the processes cannot write there. An attempt reads the key from the workflow it starts with, like the rest of the block.
 
 The trade-off is yours. A folder of `sandbox.writable` is shared between the sandboxed processes and your own tools. Sharing saves disk, but when your own tools run code from that folder, as Gradle does from `~/.gradle/caches` and `~/.gradle/wrapper`, an agent could plant code there that your next build runs outside the sandbox. A separate copy for the sandboxed processes, through the tool's own variable in `sandbox.env`, is safe, and it takes the disk twice: the first attempts download again what your own copy already holds.
