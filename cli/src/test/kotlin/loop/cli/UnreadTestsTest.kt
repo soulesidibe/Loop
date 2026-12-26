@@ -268,7 +268,7 @@ class UnreadTestsTest {
     @Test
     fun `a long file of Swift attributes does not stop the search`() {
         workflow()
-        tracked(quick, "Tests/CalcTests/LongTests.swift" to "@a\n".repeat(200_000))
+        tracked(quick, "Tests/AttributeTests/LongTests.swift" to "@a\n".repeat(200_000))
 
         assertContains(warnings().singleOrNull().orEmpty(), "has Quick tests")
     }
