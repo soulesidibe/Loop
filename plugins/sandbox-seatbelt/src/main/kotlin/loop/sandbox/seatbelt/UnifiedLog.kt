@@ -64,7 +64,9 @@ internal interface DenialReader {
  * The start is marked as the process starts, without a wait, the end once it ended; if either marker cannot start or
  * times out within [markTimeout], [DenialReader.finish] fails fast with [IncompleteDenialsException] and whatever a
  * single read finds. Otherwise the store is read again, each pause twice the last from half a second up to 8 seconds,
- * until both markers show within [readTimeout] (2 minutes by default). Once both markers show, a bounded settle re-read
+ * until both markers show within [readTimeout] (2 minutes by default). Once the end marker shows without the start
+ * marker, the reads continue for at most [missingStartGrace] (30 seconds by default, capped by [readTimeout]) before
+ * failing with [IncompleteDenialsException] (`missingStartMarker = true`). Once both markers show, a bounded settle re-read
  * runs once the read holds at least [settleMinDenials] denials, 0 by default since gh:334, so every read settles. It was
  * 16, measured on one arm64 Mac where every small read was complete on the first read, but once the silent rules took
  * away the noise that pushed nearly every run past 16, the macOS 26 CI runner lost 2 of a hook's 3 denials, then the one
@@ -84,6 +86,7 @@ internal class UnifiedLog(
     private val settleMaxPause: Duration = SETTLE_MAX_PAUSE,
     private val settleTimeout: Duration = SETTLE_TIMEOUT,
     private val settleMinDenials: Int = SETTLE_MIN_DENIALS,
+    private val missingStartGrace: Duration = MISSING_START_GRACE,
 ) : DenialLog {
     override fun open(
         tag: String,
@@ -96,7 +99,9 @@ internal class UnifiedLog(
         private val marker: Path,
         private val opened: Instant,
     ) : DenialReader {
-        @Volatile private var start: Process? = null
+        @Volatile private var start: StartedMarker? = null
+        private var startStatus: MarkerStatus? = null
+        private var endStatus: MarkerStatus? = null
 
         fun markStart() {
             start = mark(START)
@@ -105,23 +110,25 @@ internal class UnifiedLog(
         override fun finish(): List<SandboxDenial> {
             try {
                 // The start marker's own process first, so its line comes before the end's.
-                val startProcess = start
-                val startProblem =
-                    if (startProcess == null) {
-                        "cannot start $sandboxExec for marker $START"
+                val startMarker = start
+                val startResult =
+                    if (startMarker == null) {
+                        MarkerStatus(problem = "cannot start $sandboxExec for marker $START")
                     } else {
-                        waitForMarker(startProcess)
+                        waitForMarker(startMarker)
                     }
-                if (startProblem != null) {
+                startStatus = startResult
+                if (startResult.problem != null) {
                     throw IncompleteDenialsException(
-                        "could not mark the start of the process in the unified log: $startProblem",
+                        "could not mark the start of the process in the unified log: ${startResult.problem}",
                         singleRead(),
                     )
                 }
-                val endProblem = markAndWait(END)
-                if (endProblem != null) {
+                val endResult = markAndWait(END)
+                endStatus = endResult
+                if (endResult.problem != null) {
                     throw IncompleteDenialsException(
-                        "could not mark the end of the process in the unified log: $endProblem",
+                        "could not mark the end of the process in the unified log: ${endResult.problem}",
                         singleRead(),
                     )
                 }
@@ -139,26 +146,39 @@ internal class UnifiedLog(
             }
         }
 
-        private fun waitForMarker(process: Process): String? {
-            if (process.waitFor(markTimeout.inWholeMilliseconds.coerceAtLeast(1), TimeUnit.MILLISECONDS)) return null
-            process.destroyForcibly()
-            process.waitFor(1, TimeUnit.SECONDS)
-            return "marker did not end within $markTimeout"
+        private fun waitForMarker(marker: StartedMarker): MarkerStatus {
+            val process = marker.process
+            try {
+                if (!process.waitFor(markTimeout.inWholeMilliseconds.coerceAtLeast(1), TimeUnit.MILLISECONDS)) {
+                    process.destroyForcibly()
+                    process.waitFor(1, TimeUnit.SECONDS)
+                    return MarkerStatus(problem = "marker did not end within $markTimeout")
+                }
+                val said = readStderr(marker.stderr)
+                return MarkerStatus(exitCode = process.exitValue(), stderr = said)
+            } finally {
+                runCatching { Files.deleteIfExists(marker.stderr) }
+            }
         }
 
-        private fun markAndWait(name: String): String? {
-            val process = mark(name) ?: return "cannot start $sandboxExec for marker $name"
-            return waitForMarker(process)
+        private fun markAndWait(name: String): MarkerStatus {
+            val marker = mark(name) ?: return MarkerStatus(problem = "cannot start $sandboxExec for marker $name")
+            return waitForMarker(marker)
         }
+
+        private fun readStderr(path: Path): String = runCatching { Files.readString(path).trim().takeLast(MAX_SAID) }.getOrDefault("")
 
         private fun readUntilEnd(): List<SandboxDenial> {
             val deadline = System.nanoTime() + readTimeout.inWholeNanoseconds
+            var endWithoutStartDeadline: Long? = null
+            var cutShortByMissingStart = false
             var pause = RETRY
             var reads = 0
             var last: LogShowRead? = null
             var problem = ""
             while (true) {
-                val left = (deadline - System.nanoTime()).coerceAtLeast(MIN_CALL.inWholeNanoseconds)
+                val activeDeadline = endWithoutStartDeadline ?: deadline
+                val left = (activeDeadline - System.nanoTime()).coerceAtLeast(MIN_CALL.inWholeNanoseconds)
                 reads++
                 when (val result = show(minOf(left, MAX_CALL.inWholeNanoseconds))) {
                     is Shown.Read -> {
@@ -167,6 +187,15 @@ internal class UnifiedLog(
                         if (START in result.read.markers && END in result.read.markers) {
                             val denied = result.read.denials.size + result.read.overflow >= settleMinDenials
                             return complete(if (denied) settle(result.read, deadline) else result.read)
+                        }
+                        if (END in result.read.markers && START !in result.read.markers && endWithoutStartDeadline == null) {
+                            val graceDeadline = System.nanoTime() + missingStartGrace.inWholeNanoseconds
+                            if (graceDeadline < deadline) {
+                                endWithoutStartDeadline = graceDeadline
+                                cutShortByMissingStart = true
+                            } else {
+                                endWithoutStartDeadline = deadline
+                            }
                         }
                     }
                     is Shown.Failed -> problem = result.why
@@ -177,7 +206,8 @@ internal class UnifiedLog(
                         )
                     }
                 }
-                val wait = minOf(pause.inWholeNanoseconds, deadline - System.nanoTime())
+                val nextDeadline = endWithoutStartDeadline ?: deadline
+                val wait = minOf(pause.inWholeNanoseconds, nextDeadline - System.nanoTime())
                 if (wait <= 0) break
                 TimeUnit.NANOSECONDS.sleep(wait)
                 pause = minOf(pause * 2, MAX_RETRY)
@@ -185,14 +215,18 @@ internal class UnifiedLog(
             val read = last ?: LogShowRead(emptyList(), emptySet(), 0)
             val why = if (problem.isEmpty()) "" else ", the last one $problem"
             if (END in read.markers && START !in read.markers) {
+                val waitLabel = if (cutShortByMissingStart) "$missingStartGrace after the end marker" else "$readTimeout"
+                val detail = startStatus?.describe("start marker").orEmpty()
                 throw IncompleteDenialsException(
-                    "the unified log shows the end marker but not its start marker within $readTimeout, " +
-                        "after ${reads(reads)} of log show, so the read from ${format(opened - SLACK_JAVA)} missed the start$why",
+                    "the unified log shows the end marker but not its start marker within $waitLabel, " +
+                        "after ${reads(reads)} of log show, so the read from ${format(opened - SLACK_JAVA)} missed the start$detail$why",
                     read.denials,
+                    missingStartMarker = true,
                 )
             }
+            val detail = endStatus?.describe("end marker").orEmpty()
             throw IncompleteDenialsException(
-                "the unified log did not show its end marker within $readTimeout, after ${reads(reads)} of log show$why",
+                "the unified log did not show its end marker within $readTimeout, after ${reads(reads)} of log show$detail$why",
                 read.denials,
             )
         }
@@ -288,21 +322,45 @@ internal class UnifiedLog(
         }
 
         /** A denial of the [marker] file tagged `<tag>:<name>`, under a profile of its own, started and not waited for. */
-        private fun mark(name: String): Process? {
+        private fun mark(name: String): StartedMarker? {
             val profile =
                 "(version 1) (allow default) (deny file-read-data (literal ${SeatbeltRender.string(marker.toString())}) " +
                     "(with message ${SeatbeltRender.string("$tag:$name")}))"
+            val stderr = runCatching { Files.createTempFile("loop-seatbelt-marker-", ".err") }.getOrNull() ?: return null
             return runCatching {
-                ProcessBuilder(sandboxExec.toString(), "-p", profile, "/bin/cat", marker.toString())
-                    .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
-                    .start()
+                val process =
+                    ProcessBuilder(sandboxExec.toString(), "-p", profile, "/bin/cat", marker.toString())
+                        .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(stderr.toFile())
+                        .start()
+                StartedMarker(process, stderr)
+            }.onFailure {
+                runCatching { Files.deleteIfExists(stderr) }
             }.getOrNull()
         }
 
         override fun close() {
-            start?.takeIf { it.isAlive }?.destroyForcibly()
+            val marker = start ?: return
+            if (marker.process.isAlive) marker.process.destroyForcibly()
+            runCatching { Files.deleteIfExists(marker.stderr) }
+        }
+    }
+
+    private data class StartedMarker(
+        val process: Process,
+        val stderr: Path,
+    )
+
+    private data class MarkerStatus(
+        val problem: String? = null,
+        val exitCode: Int? = null,
+        val stderr: String = "",
+    ) {
+        fun describe(label: String): String {
+            val exit = exitCode ?: return ""
+            if (exit == 1 && "Operation not permitted" in stderr) return ", $label was denied as expected"
+            return if (stderr.isEmpty()) ", $label exited with $exit" else ", $label exited with $exit: $stderr"
         }
     }
 
@@ -324,6 +382,9 @@ internal class UnifiedLog(
     companion object {
         /** How long [DenialReader.finish] reads the stored log for the end marker by default. */
         val READ_TIMEOUT: Duration = 2.minutes
+
+        /** How long [DenialReader.finish] waits for the start marker once the end marker has already appeared. */
+        val MISSING_START_GRACE: Duration = 30.seconds
 
         /** How long a start or end marker process may take before being stopped. */
         val MARK_TIMEOUT: Duration = 20.seconds

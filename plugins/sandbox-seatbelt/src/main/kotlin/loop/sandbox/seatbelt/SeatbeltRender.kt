@@ -56,13 +56,18 @@ internal object SeatbeltRender {
     private const val LOCK_DENIED =
         "file-write-acl file-write-flags file-write-mode file-write-owner file-write-setugid file-write-xattr file-write-data"
 
-    /** [profile] in SBPL, each deny rule tagged with [tag]. Throws [SandboxException] on a text SBPL cannot hold. */
+    /**
+     * [profile] in SBPL, each deny rule tagged with [tag] when [report] is true, or carrying `(with no-report)` when
+     * [report] is false so Seatbelt enforces the exact same denials without writing to the unified log. Throws
+     * [SandboxException] on a text SBPL cannot hold.
+     */
     fun render(
         profile: SandboxProfile,
         tag: String,
+        report: Boolean = true,
     ): String {
-        if (!TAG.matches(tag)) throw SandboxException("the seatbelt sandbox cannot tag its rules with \"$tag\"")
-        val with = "(with message ${string(tag)})"
+        if (report && !TAG.matches(tag)) throw SandboxException("the seatbelt sandbox cannot tag its rules with \"$tag\"")
+        val with = if (report) "(with message ${string(tag)})" else "(with no-report)"
         val writable = filters(profile.writable)
         val rules =
             mutableListOf(

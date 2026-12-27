@@ -45,6 +45,45 @@ jobs:
 
       - run: ./gradlew build -x :cli:test
 
+  # Compile the JVM classes once on Linux ARM and share them with the slower macOS Intel seatbelt runners.
+  prepare:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      # Temporary fallback while api.adoptium.net is offline (HTTP 403). Revert to temurin once Adoptium recovers.
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: corretto
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+
+      - run: ./gradlew :plugins:sandbox-seatbelt:testClasses :cli:testClasses :plugins:sandbox-seatbelt:jar :cli:jar :plugins:export-otel:jar :plugins:resource-android:jar :plugins:resource-ios:jar --build-cache
+
+      - name: stage shared Gradle build cache
+        run: |
+          mkdir -p "$RUNNER_TEMP/loop-build-cache"
+          if [ -d "$HOME/.gradle/caches/build-cache-1" ]; then
+            find "$HOME/.gradle/caches/build-cache-1" -maxdepth 1 -type f ! -name 'gc.properties' ! -name '*.lock' -exec cp {} "$RUNNER_TEMP/loop-build-cache/" \;
+          fi
+          echo "Staged $(find "$RUNNER_TEMP/loop-build-cache" -maxdepth 1 -type f | wc -l | tr -d ' ') build cache entries ($(du -sh "$RUNNER_TEMP/loop-build-cache" | cut -f1))"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loop-shared-build-cache
+          path: ${{ runner.temp }}/loop-build-cache
+          retention-days: 14
+          if-no-files-found: ignore
+
   # m5-03 / m5-38: the real Seatbelt tests, which skip on the Linux jobs. Only the modules with real Seatbelt tests
   # run here, without building the cli distribution or CDS archive, to keep the per push run inside 3 to 7 minutes.
   # The cold iOS simulator boot case (5 to 11 minutes on x64) and the two Gradle probe cases are excluded per push
@@ -58,7 +97,8 @@ jobs:
   # a run on an arm64 Mac. GitHub ends x64 macOS runners in fall 2027. Move back to macos-26 before then, once arm64
   # capacity allows it.
   seatbelt:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: prepare
+    if: ${{ always() && !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: macos-26-intel
     timeout-minutes: 45
     strategy:
@@ -87,6 +127,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: ${{ github.event_name != 'push' || matrix.shard != 1 }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: loop-shared-build-cache
+          path: ${{ runner.temp }}/loop-build-cache
+
+      - name: merge shared Gradle build cache
+        run: |
+          if [ -d "$RUNNER_TEMP/loop-build-cache" ]; then
+            mkdir -p "$HOME/.gradle/caches/build-cache-1"
+            find "$RUNNER_TEMP/loop-build-cache" -maxdepth 1 -type f ! -name 'gc.properties' ! -name '*.lock' -exec cp -n {} "$HOME/.gradle/caches/build-cache-1/" \;
+          fi
 
       # sandbox-exec refuses a profile inside an outer sandbox, which would make every real test skip: fail loudly here.
       - name: sandbox-exec applies a profile

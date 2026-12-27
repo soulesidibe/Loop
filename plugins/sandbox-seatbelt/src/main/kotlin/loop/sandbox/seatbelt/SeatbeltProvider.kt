@@ -44,7 +44,7 @@ internal class SeatbeltSandbox(
     private val folder: () -> Path = ::defaultFolder,
     private val log: DenialLog = UnifiedLog(),
     private val sandboxExec: Path = SANDBOX_EXEC,
-    private val render: (SandboxProfile, String) -> String = SeatbeltRender::render,
+    private val render: (SandboxProfile, String, Boolean) -> String = SeatbeltRender::render,
 ) : Sandbox {
     override val kind: String = SeatbeltProvider.KIND
 
@@ -65,7 +65,7 @@ internal class SeatbeltSandbox(
             throw SandboxException("Seatbelt needs $sandboxExec, which only macOS ships")
         }
         val tag = newTag()
-        val text = render(profile, tag)
+        val text = render(profile, tag, recordDenials)
         val file =
             runCatching { profiles }
                 .getOrElse { throw SandboxException("cannot make the folder of its profiles: ${it.message}", it) }

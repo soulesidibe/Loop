@@ -8,6 +8,7 @@ import loop.api.SandboxException
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxProvider
+import loop.api.SandboxedCommand
 import loop.core.audit.DenyPaths
 import loop.core.sandbox.AttemptPaths
 import loop.core.sandbox.DenyList
@@ -1015,6 +1016,7 @@ class AgentProfileSeatbeltTest {
         script: String,
         timeoutSeconds: Long = 120,
         probeProfile: SandboxProfile = profile,
+        startMarkerRetriesLeft: Int = START_MARKER_RETRIES,
     ): Outcome {
         val wrapped =
             try {
@@ -1066,13 +1068,26 @@ class AgentProfileSeatbeltTest {
             output.get(10, TimeUnit.SECONDS)
             val printed = synchronized(read) { read.toByteArray().decodeToString() }
             val reading = System.nanoTime()
+            var missingStart: IncompleteDenialsException? = null
             val denials =
                 try {
                     wrapped.denials()
                 } catch (e: IncompleteDenialsException) {
-                    val outcome = Outcome(process.exitValue(), printed, e.denials)
-                    fail("the denials of the probe are incomplete, ${e.message}: $script\n  ${outcome.describe()}")
+                    if (startMarkerRetriesLeft > 0 && e.missingStartMarker) {
+                        missingStart = e
+                        emptyList()
+                    } else {
+                        val outcome = Outcome(process.exitValue(), printed, e.denials)
+                        fail("the denials of the probe are incomplete, ${e.message}: $script\n  ${outcome.describe()}")
+                    }
                 }
+            if (missingStart != null) {
+                wrapped.release()
+                RealSeatbelt.note(
+                    "AgentProfileSeatbeltTest probe missed the start marker, running again (${missingStart.message}): $script",
+                )
+                return probe(script, timeoutSeconds, probeProfile, startMarkerRetriesLeft - 1)
+            }
             val readMillis = (System.nanoTime() - reading) / 1_000_000
             val outcome = Outcome(process.exitValue(), printed, denials) { probe(script, timeoutSeconds, probeProfile) }
             // The report of the test keeps what each probe did and how long its denials took to read, for a CI run's record.
@@ -1147,6 +1162,9 @@ class AgentProfileSeatbeltTest {
 
         /** How many more times a probe whose expected denial is missing runs again, see `Outcome.withDenial`. */
         const val DENIAL_RETRIES = 2
+
+        /** How many more times a probe runs again when the unified log shows the end marker without its start marker. */
+        const val START_MARKER_RETRIES = 1
 
         const val KEYCHAIN_PASSWORD = "probe"
 
@@ -1282,6 +1300,51 @@ internal object RealSeatbelt {
     private val log = Semaphore(1, true)
 
     private val console = PrintStream(FileOutputStream(FileDescriptor.err), true)
+
+    /** Writes a diagnostic line directly to the test JVM's stderr so Gradle and CI logs always show it. */
+    fun note(line: String) {
+        console.println(line)
+    }
+
+    /**
+     * Real `seatbelt` plugin wrapped so every command runs with `recordDenials = false` (enforcing the exact same SBPL
+     * rules with `(with no-report)` and zero unified-log reads or writes). For real Seatbelt tests that assert only on
+     * exit codes, output and files and therefore do not need [holdLog].
+     */
+    fun noDenialsPlugins(): Result<SandboxPlugins> {
+        val delegate = ServiceLoader.load(SandboxProvider::class.java).first { it.kind == "seatbelt" }
+        val provider =
+            object : SandboxProvider {
+                override val kind: String = delegate.kind
+
+                override fun create(): Sandbox {
+                    val inner = delegate.create()
+                    return object : Sandbox {
+                        override val kind: String get() = inner.kind
+
+                        override fun wrap(
+                            command: SandboxCommand,
+                            profile: SandboxProfile,
+                        ): SandboxedCommand = wrap(command, profile, recordDenials = false)
+
+                        override fun wrap(
+                            command: SandboxCommand,
+                            profile: SandboxProfile,
+                            recordDenials: Boolean,
+                        ): SandboxedCommand {
+                            val wrapped = inner.wrap(command, profile, recordDenials = false)
+                            return object : SandboxedCommand by wrapped {
+                                override fun denials(): List<SandboxDenial> {
+                                    wrapped.release()
+                                    return emptyList()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        return SandboxPlugins.of(listOf(PluginFolder.Found(provider, "seatbelt-no-denials")))
+    }
 
     /**
      * Waits until no other real Seatbelt class of the cli holds the unified log, then holds it for [owner]. The wait is
