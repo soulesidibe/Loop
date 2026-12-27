@@ -52,9 +52,9 @@ class ProviderContractSeatbeltTest : SandboxProviderContract() {
 
             override fun create(): Sandbox =
                 SeatbeltSandbox(
-                    render = { profile, tag ->
+                    render = { profile, tag, report ->
                         seen += profile
-                        SeatbeltRender.render(profile, tag)
+                        SeatbeltRender.render(profile, tag, report)
                     },
                 )
         }

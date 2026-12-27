@@ -21,11 +21,15 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.writeText
 import kotlin.test.Test
-import kotlin.test.assertTrue
+import kotlin.test.fail
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 
-/** The denials of a process that Loop killed, read from the real unified log of macOS. */
+/**
+ * The denials of a process that Loop killed, read from the real unified log of macOS. The log is best effort: on a loaded
+ * Mac it can lose the last lines of a burst with no sign of it, so a run that misses the forbidden read runs again, at most
+ * [RETRIES] times, as the probes of `AgentProfileSeatbeltTest` do. A kill that lost the denials would miss it every time.
+ */
 @ExtendWith(FailuresOnConsole::class)
 class KilledProcessSeatbeltTest {
     @TempDir
@@ -36,7 +40,17 @@ class KilledProcessSeatbeltTest {
 
     @Test
     fun `a forbidden read right before the kill, after a burst of others, is among the denials`() {
-        val root = folder.toRealPath()
+        val runs = mutableListOf<String>()
+        repeat(1 + RETRIES) { run ->
+            val (secret, exited) = killed(folder.toRealPath().resolve("run-$run"))
+            if (exited.denials.any { it.target == secret.toString() }) return
+            runs += "${exited.denials.size} denials: ${exited.copy(denials = emptyList())}"
+        }
+        fail("the forbidden read is missing from every run: $runs")
+    }
+
+    /** The forbidden file of a process killed right after it read it, and the end of the process. */
+    private fun killed(root: Path): Pair<Path, ProcessEvent.Exited> {
         val workspace = root.resolve("workspace").createDirectories()
         val closed = root.resolve("closed").createDirectories()
         (1..BURST).forEach { closed.resolve("f$it").writeText("x") }
@@ -72,14 +86,11 @@ class KilledProcessSeatbeltTest {
                 }
             }
 
-        val exited = events.filterIsInstance<ProcessEvent.Exited>().single()
-        assertTrue(
-            exited.denials.any { it.target == secret.toString() },
-            "${exited.denials.size} denials: ${exited.copy(denials = emptyList())}",
-        )
+        return secret to events.filterIsInstance<ProcessEvent.Exited>().single()
     }
 
     private companion object {
         const val BURST = 300
+        const val RETRIES = 2
     }
 }

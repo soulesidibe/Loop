@@ -14,6 +14,9 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.api.parallel.Execution
+import org.junit.jupiter.api.parallel.ExecutionMode
+import org.junit.jupiter.api.parallel.ResourceLock
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.ExperimentalPathApi
@@ -35,16 +38,15 @@ import kotlin.test.assertTrue
  * inside an outer sandbox and, for a case, where its tool is missing.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Execution(ExecutionMode.CONCURRENT)
 @ExtendWith(FailuresOnConsole::class)
 class InitCheckSeatbeltTest {
     private lateinit var root: Path
     private lateinit var home: Path
-    private lateinit var logHold: RealSeatbelt.LogHold
 
     @BeforeAll
     fun setUp() {
         RealSeatbelt.require()
-        logHold = RealSeatbelt.holdLog(InitCheckSeatbeltTest::class.java)
         // Outside the user temporary folder, where every profile denies Loop's entries, and never named `loop`.
         root = Files.createTempDirectory(Path.of("/private/tmp"), "init-check-probe-").toRealPath()
         home = root.resolve("home").createDirectories()
@@ -53,14 +55,11 @@ class InitCheckSeatbeltTest {
 
     @AfterAll
     fun tearDown() {
-        try {
-            if (::root.isInitialized) root.toFile().deleteRecursively()
-        } finally {
-            if (::logHold.isInitialized) logHold.release()
-        }
+        if (::root.isInitialized) root.toFile().deleteRecursively()
     }
 
     @Test
+    @ResourceLock(NPM_CACHE_LOCK)
     fun `the npm check installs the dependencies in a fresh workspace and passes`() {
         assumeTrue(onPath("npm") != null, "no npm on the PATH")
         val result = initThenCheck("npm-app", NPM_INSTALL, *npmProject)
@@ -70,6 +69,7 @@ class InitCheckSeatbeltTest {
     }
 
     @Test
+    @ResourceLock(NPM_CACHE_LOCK)
     fun `the npm check of a project with a lock file installs what it locks and passes`() {
         assumeTrue(onPath("npm") != null, "no npm on the PATH")
         val lock =
@@ -210,6 +210,7 @@ class InitCheckSeatbeltTest {
                 userHome = home.toString(),
                 workingDir = project,
                 runnerPreflight = { PreflightResult() },
+                sandboxes = RealSeatbelt.noDenialsPlugins(),
             )
         val written = InitCommand(host, tool = ::onPath, doctor = { NoDoctor() }).test("--yes")
         assertEquals(0, written.statusCode, written.output)
@@ -269,6 +270,7 @@ class InitCheckSeatbeltTest {
     }
 
     private companion object {
+        const val NPM_CACHE_LOCK = "init-check-npm-cache"
         const val NPM_INSTALL = "npm install --no-package-lock --prefer-offline && npm test"
         const val NPM_CI = "npm ci --prefer-offline && npm test"
         const val UNITTEST =

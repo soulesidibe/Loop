@@ -182,7 +182,7 @@ object PluginJars {
                                     try {
                                         Thread.sleep($readMs);
                                     } catch (InterruptedException e) {
-                                        throw new IncompleteDenialsException("interrupted", List.of());
+                                        throw new IncompleteDenialsException("interrupted", List.of(), false);
                                     }
                                     return List.of(new SandboxDenial("file-read-data", "$target"));
                                 }

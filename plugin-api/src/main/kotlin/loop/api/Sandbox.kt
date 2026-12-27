@@ -343,13 +343,16 @@ public data class RunnerProcess(
 /**
  * The sandbox detected that its denial read for a process is incomplete (m5-38), for example a missing or failed
  * marker, an unreadable log, or denials past its cap: [denials] are those it read, in order, and the message says why
- * the read is incomplete, never a secret value. Thrown by [SandboxedCommand.denials]; the shared start keeps [denials]
- * and records the denials of the process as incomplete. Returning normally without this exception does not guarantee
- * a log backed provider saw every kernel denial under load.
+ * the read is incomplete, never a secret value. [missingStartMarker] is true when the end marker appeared without the
+ * start marker, so callers or tests can tell a dropped start marker from other incomplete reads without parsing the
+ * message. Thrown by [SandboxedCommand.denials]; the shared start keeps [denials] and records the denials of the
+ * process as incomplete. Returning normally without this exception does not guarantee a log backed provider saw every
+ * kernel denial under load.
  */
 public class IncompleteDenialsException(
     message: String,
     public val denials: List<SandboxDenial>,
+    public val missingStartMarker: Boolean = false,
 ) : RuntimeException(message)
 
 /** A sandbox that cannot apply its profile; the message names the kind and why, never a secret value. */
