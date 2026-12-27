@@ -2,6 +2,7 @@ package loop.cli
 
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
+import com.github.ajalt.mordant.rendering.AnsiLevel
 import loop.api.AgentEnvPolicy
 import loop.api.AgentRunner
 import loop.api.AttemptContext
@@ -129,6 +130,7 @@ class DoctorRunnerChecksTest {
         extraEnv: Map<String, String> = emptyMap(),
         launcher: Path? = null,
         sandboxOf: (WorkflowFile) -> Result<RunnerSandbox?> = { Result.success(runnerSandbox) },
+        atTerminal: Boolean = false,
     ): CliktCommandTestResult {
         val env =
             mapOf(
@@ -150,7 +152,7 @@ class DoctorRunnerChecksTest {
             )
         val command = DoctorCommand(host, { machine() }, sandboxOf)
         lastDoctor = command
-        return command.test(emptyList())
+        return command.test(emptyList(), ansiLevel = AnsiLevel.NONE, width = 200, outputInteractive = atTerminal)
     }
 
     /** The doctor the last [doctor] call ran, for what it reports to `loop init`. */
@@ -523,6 +525,60 @@ class DoctorRunnerChecksTest {
             "fail  agent tools: an agent cannot start $launcher in the sandbox, so it has none of Loop's tools: " +
                 "java: Operation not permitted. Fix: add the folder Loop is installed in and its Java, ",
         )
+    }
+
+    @Test
+    fun `Loop-645 the agent tools check ends before those of the runner start, and its line keeps its place after them`() {
+        workflow("codex-app-server", "codex: {}", sandbox = "seatbelt")
+        fakeCodex()
+        val launcher = root.resolve("install/bin").createDirectories().resolve("loop")
+        launcher.writeText("#!/bin/sh\necho loop 1.2.3\n")
+        launcher.toFile().setExecutable(true)
+        val sandbox = StubRunnerSandbox(fixture.loopHome, runs = true)
+
+        val piped = doctor(launcher = launcher, runnerSandbox = sandbox)
+        val shown = doctor(launcher = launcher, runnerSandbox = sandbox, extraEnv = mapOf("TERM" to "xterm"), atTerminal = true)
+
+        for (output in listOf(piped.stdout, shown.stdout)) {
+            val places =
+                listOf(" workflow", "runner codex-app-server cli", "runner codex-app-server sign in", "agent tools", " disk").map {
+                    output.indexOf(it)
+                }
+            assertEquals(places.sorted(), places, output)
+            assertFalse(-1 in places, output)
+        }
+        val steps =
+            listOf(
+                "Checking the workflow",
+                "Starting Loop in the sandbox",
+                "Checking the agent CLI",
+            ).map { shown.stdout.indexOf(it) }
+        assertEquals(steps.sorted(), steps, shown.stdout)
+        assertFalse(-1 in steps, shown.stdout)
+    }
+
+    @Test
+    fun `Loop-645 an error of the agent tools check stops the doctor as before, with the cursor back`() {
+        workflow("codex-app-server", "codex: {}", sandbox = "seatbelt")
+        fakeCodex()
+        val launcher = root.resolve("install/bin").createDirectories().resolve("loop")
+        launcher.writeText("#!/bin/sh\n")
+        launcher.toFile().setExecutable(true)
+
+        val result =
+            doctor(
+                launcher = launcher,
+                extraEnv = mapOf("TERM" to "xterm"),
+                atTerminal = true,
+                sandboxOf = {
+                    check(Thread.currentThread().name != "loop-doctor-agent") { "the check broke" }
+                    Result.success(StubRunnerSandbox(fixture.loopHome))
+                },
+            )
+
+        assertEquals(1, result.statusCode, result.output)
+        assertContains(result.stderr, "the check broke")
+        assertTrue(result.stdout.endsWith("\r\u001b[2K\u001b[?25h"), result.stdout.takeLast(80))
     }
 
     @Test

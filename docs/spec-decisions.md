@@ -5101,6 +5101,32 @@ Tests: the `Loop-640` tests of `AsksTest.kt`, `PullRequestDeliveryOrchestratorTe
 
 Tests: `InitGitHubAppTest.kt`, `SavedGitHubAppsTest.kt`, `GitHubAppCreateCommandTest.kt` and the `Loop-641` tests of `WorkflowPartsTest.kt` in `cli`.
 
+### The styles of the terminal output (extension, Loop-645)
+
+The output of Loop had no color and almost no space. A `fail` line looked the same as an `ok` line. Now a command can print its text with space and styles. `loop doctor` is the first command that does this.
+
+**One place.** `TerminalText.kt` in `cli` holds the styles, the symbols, the empty lines and the line breaks. No other file names a color.
+
+**Only at a terminal.** A script can read the output of `loop doctor`. So in a pipe or a file, the output is the same as before, byte for byte. The terminal library, mordant, adds color to a pipe when `FORCE_COLOR` is set. So Loop also checks that the output is a terminal. With `NO_COLOR`, or on a `dumb` terminal, the space and the symbols stay and the colors go.
+
+The error lines that Loop writes itself stay plain, because Loop cannot tell if stderr goes to a file. The command line library writes the usage errors and `--help`, and it has its own colors.
+
+**Fixed colors.** Loop uses numbered colors of the 256 color palette, and not the 16 colors of the terminal theme. Many terminals draw a bold theme color in a bright shade, which is hard to read on white. Each color of Loop has a contrast of about 3 to 1 or more on white and on black. A terminal with only 16 colors shows the nearest ones.
+
+**Symbols.** Each state has its own symbol, so nobody needs the colors to read the output. Java writes a question mark for a character that the encoding of the terminal does not have. So without UTF-8, Loop writes the words.
+
+**The live line.** Before, `loop doctor` printed all its lines at the end, and the terminal stayed empty for some seconds. Now each line prints when its check ends, and `LiveLine.kt` draws a line under them that says what Loop does. It draws only at a terminal that can move its cursor, and not in a CI job, since a CI log keeps each frame. It hides the cursor, and gives it back at the end and on Ctrl-C. Its texts are fixed, so it cannot show a value of the project.
+
+**One check runs beside the others.** The `agent tools` check starts Loop in the sandbox, and it is often the longest one. It now runs while Loop waits for the trackers. It ends before the checks of the runner start, because these can write in the agent home. The order of the lines does not change.
+
+**Secrets.** A line can only show a secret that Loop has read. Before the first line, the doctor learns each variable that the workflow names as a secret. Before each line, it learns what it read from the Keychain. In a pipe, the redactor reads each line once, as before.
+
+At a terminal, the redactor reads the whole line first. Then Loop removes the escape codes and the hidden characters of the values, and redacts the line again, before and after it changes the spaces. An escape code directly before a token can hide the token from the first pass. The styles and the line breaks come last. If the redactor changes the line, only its symbol gets a style.
+
+**The parts in `loop init`.** `loop init` asks the doctor to print the lines of the parts after the next steps. Only the doctor knows each secret that it read, so the lines do not go through `loop init`.
+
+The tests are in `TerminalTextTest.kt`, `LiveLineTest.kt` and `DoctorOutputTest.kt`.
+
 ## Spec changes log
 
 Each change of the pinned spec commit adds one entry, newest first: the date, the old and new commits, what changed upstream, and what Loop changed in response.

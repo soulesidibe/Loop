@@ -518,7 +518,7 @@ internal class InitCommandTest : InitCommandFixture() {
 
     /** A doctor that has [parts] to say, which it prints itself unless its caller asked it to hold them. */
     private class PartsDoctor(
-        override val parts: List<String>,
+        private val parts: List<String>,
     ) : CliktCommand(name = "doctor"),
         PartsReport {
         override var partsHeld = false
@@ -526,8 +526,10 @@ internal class InitCommandTest : InitCommandFixture() {
 
         override fun run() {
             echo("doctor checked $path")
-            if (!partsHeld) parts.forEach { echo(it) }
+            if (!partsHeld) printParts()
         }
+
+        override fun printParts() = parts.forEach { echo(it) }
     }
 
     @Test

@@ -273,19 +273,27 @@ internal class InitGitHubAppTest : InitCommandFixture() {
                     toolVersion = { "git version 2.50" },
                     freeBytes = { 100L * 1024 * 1024 * 1024 },
                 )
-            DoctorCommand(host, { machine }, { Result.success(null) }, { _, _, _ -> BranchRules.Unreadable("no request in this test") })
+            DoctorCommand(
+                host,
+                { machine },
+                { Result.success(null) },
+                { _, _, _ -> BranchRules.Unreadable("no request in this test") },
+                { true },
+            )
         }
 
         val app = ask("yes", "", osName = LINUX, doctor = doctor)
         val token = ask("no", osName = LINUX, doctor = doctor)
 
-        assertTrue(app.stdout.endsWith("\non       Notifications: Loop posts as a GitHub App and mentions @octocat\n"), app.output)
-        assertContains(
-            token.stdout
-                .trimEnd()
-                .lines()
-                .last(),
-            "off      Notifications: Loop posts with a token, and GitHub does not notify you",
+        assertTrue(app.stdout.endsWith("\n  ● Notifications  Loop posts as a GitHub App and mentions @octocat\n"), app.output)
+        // The terminal is 79 wide, and its fix is a line of its own.
+        assertTrue(
+            token.stdout.endsWith(
+                "\n  ○ Notifications  Loop posts with a token, and GitHub does not notify you of\n" +
+                    "    comments from your own account\n" +
+                    "    → run loop github-app create, then write the lines that it prints.\n",
+            ),
+            token.output,
         )
     }
 

@@ -167,6 +167,29 @@ The runner lines (r1-10) come from the runner plugin, through its `RunnerProvide
 
 A runner plugin built before r1-10 has no checks: `loop doctor` then prints one `warn` line, `runner <kind>: the runner plugin has no checks`.
 
+#### The output at a terminal and in a pipe
+
+At a terminal, `loop doctor` prints each result as soon as its check ends. The line under the results has a spinner and says what the doctor does now. It shows the seconds after 1 second, and what is slow after 5 seconds.
+
+Each line starts with a symbol in place of the word:
+
+| Symbol | Word |
+|---|---|
+| `✓` | `ok` |
+| `▲` | `warn` |
+| `✗` | `fail` |
+| `●` | `on` |
+| `○` | `off` |
+| `?` | `unknown` |
+
+The details of a check that passed, and of each part, are gray. A line that starts with `→` is a fix. When the work is done, the result line gives the number of checks that failed, warned and passed, and the time. In `loop init`, the result line comes before the next steps. A line where Loop hides a secret has no separate fix line.
+
+- To turn the colors off, set `NO_COLOR` to any value. The symbols and the spinner stay.
+- There is no spinner when `CI` has a value other than `false`, or when `TERM` is `dumb` or not set.
+- A terminal that does not use UTF-8 gets the words, and a spinner of ASCII characters.
+
+In a pipe or a file, each check and each part is one line with no style, also when `FORCE_COLOR` is set. The examples in these docs show this form. In a script, read this form.
+
 #### The parts that are on and off
 
 After its checks, `loop doctor` prints one line for each part of Loop. `loop init` ends with the same lines. They say what the workflow does in this project, not if a check passed. So they never change the summary or the exit code.

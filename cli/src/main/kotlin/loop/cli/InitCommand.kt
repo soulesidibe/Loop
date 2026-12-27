@@ -118,7 +118,7 @@ class InitCommand(
         val doctor = runDoctor(path)
         val signedIn = (doctor as? RunnerSignInReport)?.runnerSignedIn == true
         nextSteps(choices, found, signedIn).forEach { echo(it) }
-        (doctor as? PartsReport)?.parts?.forEach { echo(it) }
+        (doctor as? PartsReport)?.printParts()
     }
 
     /**
