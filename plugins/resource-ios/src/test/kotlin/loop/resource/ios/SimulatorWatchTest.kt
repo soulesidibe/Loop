@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import org.junit.jupiter.api.Assumptions.abort
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.function.ThrowingSupplier
 import org.junit.jupiter.api.io.TempDir
@@ -23,6 +24,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -157,7 +159,27 @@ class SimulatorWatchTest {
     @Test
     fun `no simulator runs a launchd_sim for an unknown UDID`() {
         assumeTrue(System.getProperty("os.name").startsWith("Mac"))
+        assumePs()
         assertEquals(emptyList(), LaunchdSim.running("00000000-0000-0000-0000-000000000000"))
+    }
+
+    /** Aborts the test where `ps` cannot start: it is setuid, so no process under `sandbox-exec`, as Loop's own check, starts it. */
+    private fun assumePs() {
+        try {
+            val ps =
+                ProcessBuilder("/bin/ps")
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            started += ps
+            ps.waitFor(5, TimeUnit.SECONDS)
+            return
+        } catch (e: IOException) {
+            if ("Operation not permitted" !in e.message.orEmpty()) throw e
+        }
+        val why = "this process cannot run ps, as inside Loop's check sandbox"
+        if (!System.getenv("CI").isNullOrBlank()) fail("$why, and CI is set: CI must run this test")
+        abort<Unit>(why)
     }
 
     @Test
