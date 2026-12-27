@@ -166,8 +166,8 @@ internal class DeliveryBlock(
     private val base: String?,
     /** The name of the git remote of [repo]. */
     private val remote: String?,
-    /** The reference to the token, and the comment on where Loop reads it. */
-    private val token: String,
+    /** The reference to the token, null when Loop posts as a GitHub App, and the comment on where Loop reads it. */
+    private val token: String?,
     private val tokenHelp: String,
 ) {
     /** The block of a yes: Loop merges. */
@@ -221,7 +221,7 @@ internal class DeliveryBlock(
             lines += "  # A fine grained token limited to this repository, with ${tokenPermissions(tracker)}."
             lines += "  # $tokenHelp"
         }
-        lines += "  token: $token"
+        if (token != null) lines += "  token: $token"
         if (base != null) {
             lines += "  # The branch the pull request targets$target."
             lines += "  base: ${yamlWord(base)}"

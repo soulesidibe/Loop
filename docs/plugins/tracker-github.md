@@ -414,6 +414,7 @@ With `app_client_id` and `app_private_key` in place of `token`, everything Loop 
 - **Approvers.** An App token has no user, so the default approver, the token's owner, does not exist: the preflight of `loop run` refuses an App with no `channel.approvers`, `channel.approvers is required when tracker.provider.app_client_id is set: ...`, and the comment channel refuses to read without them.
 - **Notifications.** With an App, a comment that waits for an approver ends with `For the approvers: @a, @b.` (`CommentThread.postsAsBot`); a comment posted with a token mentions no one, as before. Since Loop-640 the mention does not need `channel.comments`. It is on a question, a result that waits for approval, a merge that falls back, a failed delivery, a park and an issue that is not ready. A mid run request is on the issue only with `channel.comments`. Loop also asks the approvers to review each pull request it opens as an App (`POST /pulls/{n}/requested_reviewers`), except one that it goes on to merge by itself. A failed review request is a warning in the log, never a failed delivery.
 - **Workflow files.** An App with no Workflows permission cannot push a change under `.github/workflows`. GitHub refuses the push, and Loop's message ends with what to do: `give it Workflows read and write in its settings, Permissions and events, then accept the new permission on its installation`, and drops the token, so the next push gets one with the new permission. `loop github-app create` does not ask for that permission.
+- **`loop init`.** Since Loop-641, `loop init` asks about the App and writes these keys, see [the guide](../github-app.md#set-it-up-with-loop-init). It asks `GET /repos/{owner}/{repo}/installation` every 3 seconds until the App is installed, and makes no installation token. For an App that the user has, it checks the key, the owner and the permissions with `GET /app`.
 - **The keychain.** An App key on one line is about 1600 bytes, so since op-07 Loop's keychain file takes values up to 1800 bytes, 1024 before.
 
 ### loop github-app create
@@ -434,6 +435,7 @@ When the repository's owner is an organization (`GET /users/{owner}`), the App i
 - **The end.** Loop prints the App's page, where the key is, the install link and the lines to write, and warns when the workflow still sets `token` or has no `channel.approvers`.
 - **Over SSH** (`SSH_CONNECTION` set), it prints an `ssh -L` line to forward the port and the link to open. `--no-browser` prints the link only.
 - **No answer** within 10 minutes stops with the link to the App settings, to delete an App GitHub made anyway.
+- **The note.** Since Loop-641, Loop writes `<LOOP_HOME>/github-apps/<slug>.json`, mode 0600: the slug, the client id, the owner, and the keychain service or the path of the key. It holds no secret. `loop init` reads it to offer the App again.
 - **A key it cannot save** after GitHub gave it stops with the App's page, where a new private key can be generated or the App deleted.
 
 ## The ruleset line

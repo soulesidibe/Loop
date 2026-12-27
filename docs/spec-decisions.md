@@ -5086,6 +5086,20 @@ When Loop posts as a GitHub App, GitHub can notify the approvers. Before, Loop m
 
 Tests: the `Loop-640` tests of `AsksTest.kt`, `PullRequestDeliveryOrchestratorTest.kt`, `AutoMergeOrchestratorTest.kt`, `MergesTest.kt`, `ReadinessDispatchTest.kt`, `OrchestratorHardLimitTest.kt`, `OrchestratorRetryTest.kt`, `ChangesRequestedReactionTest.kt`, `ApprovedGreenReactionTest.kt` and `HumanLogTest.kt` in `spec-core`, of `GitHubBotIdentityTest.kt` in `plugins/tracker-github`, and of `AppApproversPreflightTest.kt` and `DoctorCommandTest.kt` in `cli`.
 
+### The GitHub App in loop init (extension, Loop-641)
+
+`loop init` asks, for the `github` tracker, if GitHub should notify the user. On yes, it makes the user's GitHub App with the flow of `loop github-app create` (`GitHubAppSetup`). The guide is [post as a GitHub App](github-app.md#set-it-up-with-loop-init). The decisions:
+
+- **The question comes last, and only at a terminal.** The answers to the other questions keep their order for a script. `--yes` does not agree, because a person must click on GitHub.
+- **No failure ends `loop init`.** The file is written once, after the question. The user can go on with the token at each failure.
+- **The wait for the installation stops after 2 minutes.** Return stops it before. The file gets the App in each case, and the last lines give the install link.
+- **The approver comes from GitHub or from the user.** For a personal App, it is the owner that GitHub gives. For an organization, Loop asks. Without a login, the file gets the token, because `loop run` refuses an App with no `channel.approvers`.
+- **`existing` is stricter on what is missing than on what is extra.** Loop refuses a missing permission and another owner. An extra write permission is only a warning, because the user gives the key. An App that comes from the browser flow with an extra write permission is still refused.
+- **`--force` keeps an App only as a reference.** The owner must be the same, on github.com. Loop does not copy a key that the file holds itself. On Linux, a `keychain:` reference is not kept.
+- **The `Notifications` line is not a check.** It never changes the exit code, and no other part depends on it.
+
+Tests: `InitGitHubAppTest.kt`, `SavedGitHubAppsTest.kt`, `GitHubAppCreateCommandTest.kt` and the `Loop-641` tests of `WorkflowPartsTest.kt` in `cli`.
+
 ## Spec changes log
 
 Each change of the pinned spec commit adds one entry, newest first: the date, the old and new commits, what changed upstream, and what Loop changed in response.

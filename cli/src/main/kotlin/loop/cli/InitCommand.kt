@@ -52,7 +52,8 @@ import kotlin.time.Duration.Companion.seconds
  * It asks for the tracker, the runner and the check command, each with a default read from the folder: the git remote, the
  * agent CLIs on the `PATH` and the build files. At a terminal, it asks two more questions about a tool that no project type
  * knows, see [CustomTool]. Then it asks who merges: on macOS whether Loop may merge low risk changes by itself, see
- * [AutoMergeQuestion], elsewhere for the delivery, with no auto merge. `--yes` takes every default and reads nothing. On
+ * [AutoMergeQuestion], elsewhere for the delivery, with no auto merge. With the `github` tracker, it asks last whether GitHub
+ * should notify the user, see [InitGitHubApp] (Loop-641). `--yes` takes every default and reads nothing. On
  * macOS the file also has the readiness section, the acceptance commands and the guards, with the languages of the tests it
  * finds. It refuses to replace an existing `WORKFLOW.md` unless given `--force`. Tokens are `keychain:` references on macOS
  * and `$NAME` references elsewhere, where the keychain does not exist; the sandbox is `seatbelt` on macOS and `none`
@@ -73,12 +74,21 @@ class InitCommand(
     private val iosRuntimes: () -> List<String>? = {
         if (isMac(host)) XcodeFiles.installedIosRuntimes(host.rawEnv)?.map { it.toString() } else null
     },
+    /** What the setup of a GitHub App reaches; tests give a fake GitHub and browser. */
+    private val gitHubApp: GitHubAppTools = GitHubAppTools(),
 ) : GuardedCommand("init", host) {
     private val yes by option("--yes", "-y", help = "Take every default, ask nothing. On macOS, this turns on auto merge").flag()
 
     private val force by option("--force", help = "Replace an existing WORKFLOW.md").flag()
 
     private val noAutoMerge by option("--no-auto-merge", help = "Keep auto merge off, with no question about it").flag()
+
+    private val noGitHubApp by option(
+        "--no-github-app",
+        help = "Post on GitHub with your token, with no question about a GitHub App",
+    ).flag()
+
+    private val noBrowser by option("--no-browser", help = "Print the links of the GitHub App instead of opening the browser").flag()
 
     override fun help(context: Context): String =
         "Write a starter WORKFLOW.md in this folder from what it finds there, then run loop doctor on it"
@@ -88,7 +98,8 @@ class InitCommand(
         val path = folder.resolve(WORKFLOW)
         if (Files.exists(path) && !force) fail("$path exists, give --force to replace it")
         val found = StarterFound.read(folder, host, tool, gitTimeout, ::parsedRuntimes)
-        val choices = ask(found)
+        val oldApps = if (Files.exists(path)) appsOf(path) else emptyList()
+        val choices = ask(found, oldApps, scope)
         val text = StarterWorkflow(choices, found, host).render()
         try {
             Files.writeString(path, text)
@@ -148,7 +159,26 @@ class InitCommand(
             else -> choices.delivery.summary
         }
 
-    private fun ask(found: StarterFound): StarterChoices {
+    /** The GitHub Apps of the file at [path], which init replaces, with a line when Loop cannot read them. */
+    private fun appsOf(path: Path): List<WorkflowGitHubApp> {
+        val text =
+            try {
+                Files.readString(path)
+            } catch (e: IOException) {
+                echo("Loop cannot read the $WORKFLOW before, so it takes no GitHub App from it: ${e.sentence()}.")
+                return emptyList()
+            }
+        return WorkflowGitHubApps.of(text).getOrElse {
+            echo("Loop cannot read the $WORKFLOW before, so it takes no GitHub App from it: ${it.sentence()}.")
+            emptyList()
+        }
+    }
+
+    private fun ask(
+        found: StarterFound,
+        oldApps: List<WorkflowGitHubApp>,
+        scope: RedactorScope,
+    ): StarterChoices {
         if (isMac(host)) {
             SANDBOX_TEXT.forEach { echo(it) }
             if (!yes) echo()
@@ -166,8 +196,51 @@ class InitCommand(
         val runner = choose("Runner, from the agent CLIs claude, codex and agy", StarterRunner.entries, defaultRunner) { it.kind }
         val check = askCheck(found)
         val delivery = if (isMac(host)) askAutoMerge(found, tracker, runner, check) else askDelivery(found)
-        return StarterChoices(tracker, runner, check, delivery)
+        return StarterChoices(tracker, runner, check, delivery, askGitHubApp(found, tracker, oldApps, scope))
     }
+
+    /**
+     * Loop-641: the GitHub App that Loop posts as, null for the token. An App of [oldApps] counts only for the same owner on
+     * github.com, since a private App installs only on the account that owns it.
+     */
+    private fun askGitHubApp(
+        found: StarterFound,
+        tracker: StarterTracker,
+        oldApps: List<WorkflowGitHubApp>,
+        scope: RedactorScope,
+    ): StarterApp? {
+        val repo = found.gitHubRepo.takeIf { tracker == StarterTracker.GITHUB }
+        val old =
+            oldApps.firstOrNull { app ->
+                !app.enterprise && repo != null && app.repo?.substringBefore('/').equals(repo.substringBefore('/'), ignoreCase = true)
+            }
+        if (old == null) {
+            oldApps.firstOrNull()?.let { echo("The new $WORKFLOW does not use the GitHub App ${it.clientId} of the file before.") }
+        }
+        if (repo == null) return null
+        val say = { line: String -> echo(redact(line)) }
+        val setup = GitHubAppSetup(host, gitHubApp.transport, gitHubApp.browse, gitHubApp.timeout, scope, say, say)
+        val lines =
+            object : InitGitHubApp.Terminal {
+                override fun say(line: String) = say(line)
+
+                override fun ask(question: String): String? {
+                    echo(question, trailingNewline = false)
+                    return readAnswer()
+                }
+
+                override fun dropTypedAhead() = this@InitCommand.dropTypedAhead()
+            }
+        val app = InitGitHubApp(host, gitHubApp, setup, noBrowser, repo, old, lines)
+        return when {
+            noGitHubApp -> app.refused()
+            yes || !typed() -> app.unasked()
+            else -> app.ask()
+        }
+    }
+
+    /** Whether a person reads the text and types the answers. With the output in a file, nobody saw the text. */
+    private fun typed(): Boolean = terminal.terminalInfo.inputInteractive && terminal.terminalInfo.outputInteractive
 
     /** The delivery with no sandbox, where init never offers auto merge. */
     private fun askDelivery(found: StarterFound): StarterDelivery {
@@ -220,8 +293,7 @@ class InitCommand(
             echo("Auto merge is on, because --yes agrees to it. To keep it off, run loop init --force --yes --no-auto-merge.")
             return true
         }
-        // With the output in a file, nobody saw the text, so Return agrees to nothing.
-        val typed = terminal.terminalInfo.inputInteractive && terminal.terminalInfo.outputInteractive
+        val typed = typed()
         // A Return that was typed ahead answers nothing the person read.
         if (typed) dropTypedAhead()
         while (true) {
@@ -402,6 +474,7 @@ class InitCommand(
         signedIn: Boolean,
     ): List<String> {
         val steps = mutableListOf<String>()
+        choices.app?.let { steps += appSteps(it, found) }
         if (choices.needsToken()) {
             if (isMac(host)) {
                 if (host.keychain.read(TOKEN_SERVICE).isFailure) {
@@ -448,6 +521,27 @@ class InitCommand(
                 listOf("Then label an issue ready-for-agent and run loop run --once.")
             }
         return steps
+    }
+
+    /** Loop-641: the key to give to Loop, when it is in a variable, and the App to install, when it is not installed. */
+    private fun appSteps(
+        app: StarterApp,
+        found: StarterFound,
+    ): List<String> {
+        val variable = app.privateKey.takeIf { it.startsWith("$") }?.removePrefix("$")
+        val key =
+            when {
+                variable == null -> emptyList()
+                app.keyFile != null ->
+                    listOf(
+                        "Give the key of the GitHub App to Loop: run this line in the shell that starts loop run.",
+                        "  ${GitHubAppSetup.exportLine(app.keyFile)}",
+                    )
+                host.env(variable) == null ->
+                    listOf("Export $variable, the private key of the GitHub App, in the shell that starts loop run.")
+                else -> emptyList()
+            }
+        return key + listOfNotNull(app.installUrl?.let { "Install the GitHub App on ${found.gitHubRepo} at $it" })
     }
 
     /** The first issue on macOS, where Loop works only one with acceptance criteria, then the run and who merges. */
@@ -535,8 +629,10 @@ internal class StarterChoices(
     val runner: StarterRunner,
     val check: StarterCheck,
     val delivery: StarterDelivery,
+    /** The GitHub App that Loop posts as, null with a token. Only the `github` tracker has one. */
+    val app: StarterApp? = null,
 ) {
-    fun needsToken(): Boolean = tracker == StarterTracker.GITHUB || delivery != StarterDelivery.HUMAN
+    fun needsToken(): Boolean = app == null && (tracker == StarterTracker.GITHUB || delivery != StarterDelivery.HUMAN)
 
     fun checkSummary(): String = check.displaySummary?.let { "the check $it" } ?: "a placeholder check that fails until you set it"
 }
@@ -689,6 +785,48 @@ internal class StarterFound(
     }
 }
 
+/**
+ * The trimmed standard output of [command], or null when it fails, cannot start or runs past [timeout]. The output goes to a
+ * file, not a pipe, so a process that never exits, or leaves a child holding its output, cannot block the read
+ * (Loop-511): the wait alone is bounded, and on expiry the process and its descendants are killed.
+ */
+internal fun outputOf(
+    command: List<String>,
+    folder: Path,
+    env: Map<String, String>,
+    timeout: Duration,
+): String? {
+    val output =
+        try {
+            Files.createTempFile("loop-output", ".txt")
+        } catch (e: IOException) {
+            return null
+        }
+    return try {
+        val process =
+            ProcessBuilder(command)
+                .directory(folder.toFile())
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                .redirectOutput(output.toFile())
+                .apply {
+                    environment().clear()
+                    environment().putAll(env)
+                }.start()
+        if (!process.waitFor(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)) {
+            process.descendants().forEach { it.destroyForcibly() }
+            process.destroyForcibly()
+            null
+        } else {
+            output.readText().trim().takeIf { process.exitValue() == 0 }
+        }
+    } catch (e: IOException) {
+        null
+    } finally {
+        output.deleteIfExists()
+    }
+}
+
 /** Read only git commands in a folder, with a few names of the host env, no prompt and a timeout. */
 private class GitReader(
     private val folder: Path,
@@ -710,43 +848,8 @@ private class GitReader(
             .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
             ?.toString() ?: "git"
 
-    /**
-     * The trimmed standard output, or null when git fails, cannot start or runs past [timeout]. The output goes to a
-     * file, not a pipe, so a git that never exits, or leaves a child holding its output, cannot block the read
-     * (Loop-511): the wait alone is bounded, and on expiry the process and its descendants are killed.
-     */
-    fun run(vararg args: String): String? {
-        val output =
-            try {
-                Files.createTempFile("git-output", ".txt")
-            } catch (e: IOException) {
-                return null
-            }
-        return try {
-            val process =
-                ProcessBuilder(listOf(executable) + args)
-                    .directory(folder.toFile())
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
-                    .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
-                    .redirectOutput(output.toFile())
-                    .apply {
-                        environment().clear()
-                        environment().putAll(env)
-                        environment()["GIT_TERMINAL_PROMPT"] = "0"
-                    }.start()
-            if (!process.waitFor(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)) {
-                process.descendants().forEach { it.destroyForcibly() }
-                process.destroyForcibly()
-                null
-            } else {
-                output.readText().trim().takeIf { process.exitValue() == 0 }
-            }
-        } catch (e: IOException) {
-            null
-        } finally {
-            output.deleteIfExists()
-        }
-    }
+    /** The trimmed standard output of git, or null when it fails, cannot start or runs past [timeout]. */
+    fun run(vararg args: String): String? = outputOf(listOf(executable) + args, folder, env + ("GIT_TERMINAL_PROMPT" to "0"), timeout)
 
     private companion object {
         val GIT_ENV = setOf("PATH", "HOME", "LANG", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")
@@ -760,6 +863,8 @@ internal class StarterWorkflow(
     private val host: Host,
 ) {
     private val mac = InitCommand.isMac(host)
+
+    private val app = choices.app
 
     private val token = if (mac) "keychain:${InitCommand.TOKEN_SERVICE}" else "\$${InitCommand.TOKEN_VARIABLE}"
 
@@ -780,6 +885,7 @@ internal class StarterWorkflow(
             append("---\n")
             append("# Written by loop init. The keys are explained in Loop's README and docs/. Check this file with loop doctor.\n")
             append(tracker())
+            append(channel())
             append(workspace())
             append(sandbox())
             append(agent())
@@ -798,9 +904,7 @@ internal class StarterWorkflow(
                 |  kind: github
                 |  provider:
                 |    repo: ${found.gitHubRepo}
-                |    # A fine grained token limited to this repository, with $permissions.
-                |    # $tokenHelp
-                |    token: $token
+                |${credential().joinToString("\n") { "    $it" }}
                 |  active_states: [open]
                 |  terminal_states: [closed]
                 |  required_labels: [ready-for-agent]
@@ -819,6 +923,34 @@ internal class StarterWorkflow(
                 |
                 """.trimMargin()
         }
+
+    /** The token, or the GitHub App that Loop posts as (Loop-641). */
+    private fun credential(): List<String> {
+        if (app == null) {
+            return listOf("# A fine grained token limited to this repository, with $permissions.", "# $tokenHelp", "token: $token")
+        }
+        val place =
+            if (app.privateKey.startsWith("$")) {
+                "the variable ${app.privateKey.drop(1)}, exported in the shell that starts loop run"
+            } else {
+                "Loop's keychain file"
+            }
+        val key = if (PLAIN_REFERENCE.matches(app.privateKey)) app.privateKey else yamlQuoted(app.privateKey)
+        return listOf(
+            "# The GitHub App that Loop posts as, so that GitHub notifies you. See Loop's docs/github-app.md.",
+            "app_client_id: ${yamlWord(app.clientId)}",
+            "# Read from $place.",
+            "app_private_key: $key",
+        )
+    }
+
+    /** The people that the GitHub App notifies, nothing with a token. */
+    private fun channel(): String {
+        if (app == null) return ""
+        return "channel:\n" +
+            "  # The GitHub logins that Loop mentions when an issue needs you. Loop trusts the issues and the comments that they write.\n" +
+            "  approvers: [${app.approvers.joinToString(", ") { yamlWord(it) }}]\n"
+    }
 
     private fun workspace(): String {
         val root = "../${host.workingDir.fileName}-workspaces"
@@ -973,7 +1105,7 @@ internal class StarterWorkflow(
                 repo = found.gitHubRepo,
                 base = found.baseBranch,
                 remote = found.remote,
-                token = token,
+                token = token.takeIf { app == null },
                 tokenHelp = tokenHelp,
             )
         return if (choices.delivery == StarterDelivery.AUTO_MERGE) block.auto() else block.human()
@@ -983,11 +1115,16 @@ internal class StarterWorkflow(
     private fun delivery(): String {
         val pullRequest =
             if (choices.delivery == StarterDelivery.PULL_REQUEST) {
-                "      # After your approval, Loop pushes the verified commit and opens a pull request. The token also needs\n" +
-                    "      # Contents read and write, Pull requests read and write, and Actions read.\n" +
+                val credential =
+                    if (app == null) {
+                        " The token also needs\n      # Contents read and write, Pull requests read and write, and Actions read.\n"
+                    } else {
+                        "\n"
+                    }
+                "      # After your approval, Loop pushes the verified commit and opens a pull request." + credential +
                     "      pull_request:\n" +
                     "        repo: ${found.gitHubRepo}\n" +
-                    "        token: $token\n" +
+                    (if (app == null) "        token: $token\n" else "") +
                     found.baseBranch
                         ?.let { "        # The branch the pull request targets.\n        base: ${yamlWord(it)}\n" }
                         .orEmpty() +
@@ -1130,6 +1267,7 @@ internal class StarterWorkflow(
     }
 
     private companion object {
+        val PLAIN_REFERENCE = Regex("""\$[A-Za-z_][A-Za-z0-9_]*|keychain:[A-Za-z0-9_.-]+""")
         val PLAIN_ROOT = Regex("""\.\./[A-Za-z0-9_./~+-]*""")
         val PROTECT =
             listOf(

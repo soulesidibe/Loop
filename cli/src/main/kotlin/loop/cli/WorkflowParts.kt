@@ -164,7 +164,8 @@ internal class WorkflowParts(
     fun lines(): List<PartLine> {
         val risk = riskLine()
         val ci = ciLine()
-        return listOf(issuesLine(), sandbox, check, criteria, guards, pull, risk, ci, autoMergeLine(risk, ci), rulesLine())
+        val parts = listOf(issuesLine(), sandbox, check, criteria, guards, pull, risk, ci, autoMergeLine(risk, ci), rulesLine())
+        return parts + listOfNotNull(notificationsLine())
     }
 
     private fun issuesLine(): PartLine =
@@ -568,6 +569,61 @@ internal class WorkflowParts(
         }
     }
 
+    /**
+     * Loop-641: whether GitHub notifies the user of what Loop writes, null with no GitHub tracker. GitHub notifies nobody of
+     * their own comments, so that needs a GitHub App. The merge does not depend on it, so no other line points here.
+     */
+    private fun notificationsLine(): PartLine? {
+        val trackers = workflow.trackers.all.filter { it.kind == "github" }
+        if (trackers.isEmpty()) return null
+        val withToken = trackers.filter { it.provider[GitHubTrackerSettings.APP_CLIENT_ID] == null }
+        val approvers = workflow.config.channel.approvers
+        val ownToken = pullRequest != null && (pullRequest.tokenEnvName != null || pullRequest.tokenKeychainService != null)
+        return when {
+            withToken.isNotEmpty() -> {
+                val who =
+                    if (trackers.size == 1) {
+                        "Loop posts with a token"
+                    } else {
+                        "the ${if (withToken.size == 1) "tracker" else "trackers"} ${withToken.listed { it.id }} " +
+                            "${if (withToken.size == 1) "posts" else "post"} with a token"
+                    }
+                // From the file, since the settings are not there while the token is missing.
+                val enterprise =
+                    withToken.any { entry ->
+                        (entry.provider["api_url"] as? ConfigValue.Str)?.value?.let(WorkflowGitHubApps::enterprise) ?: false
+                    }
+                off(
+                    NOTIFICATIONS,
+                    "$who, and GitHub does not notify you of comments from your own account",
+                    if (enterprise) {
+                        "make a GitHub App by hand, see docs/github-app.md"
+                    } else {
+                        "run loop github-app create, then write the lines that it prints"
+                    },
+                )
+            }
+            approvers == null ->
+                off(
+                    NOTIFICATIONS,
+                    "channel.approvers is not set, so loop run does not start",
+                    "list your GitHub login in channel.approvers",
+                )
+            ownToken ->
+                off(
+                    NOTIFICATIONS,
+                    "the pull requests still come from the account of $PULL_REQUEST_KEY.token",
+                    // The loader wants this token when the first tracker is of issue files.
+                    "remove this token, so that they come from the GitHub App".takeIf {
+                        workflow.trackers.all
+                            .first()
+                            .kind == "github"
+                    },
+                )
+            else -> on(NOTIFICATIONS, "Loop posts as a GitHub App and mentions ${approvers.listed { "@$it" }}")
+        }
+    }
+
     private fun on(
         name: String,
         found: String,
@@ -620,6 +676,7 @@ internal class WorkflowParts(
         private const val CI = "CI wait"
         private const val AUTO_MERGE = "Auto merge"
         private const val RULES = "Branch rules"
+        private const val NOTIFICATIONS = "Notifications"
 
         private const val MAC_ONLY = "The sandbox is macOS only for now"
         private const val APPROVE = "loop approve <issue>"

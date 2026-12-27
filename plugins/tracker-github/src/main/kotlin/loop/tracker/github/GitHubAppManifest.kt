@@ -131,11 +131,7 @@ object GitHubAppManifest {
                     ?: throw TrackerError.Malformed("the client id of the new App"),
             owner = owner?.string("login") ?: throw TrackerError.Malformed("the owner of the new App"),
             htmlUrl = json.string("html_url") ?: "$WEB/apps/$slug",
-            permissions =
-                (json["permissions"] as? JsonObject)
-                    ?.mapNotNull { (name, level) -> (level as? JsonPrimitive)?.takeIf { it.isString }?.let { name to it.content } }
-                    ?.toMap()
-                    .orEmpty(),
+            permissions = permissionsOf(json),
             key = key,
             pem = GitHubAppKey.oneLine(pem) ?: throw TrackerError.Malformed("the private key of the new App"),
         )
@@ -155,9 +151,7 @@ object GitHubAppManifest {
             if (owner != null && !app.owner.equals(owner, ignoreCase = true)) {
                 add("it belongs to ${app.owner}, not to $owner, so it cannot be installed on the repository of the workflow")
             }
-            val missing = PERMISSIONS.filter { (name, level) -> rank(app.permissions[name]) < rank(level) }
-            val extra = app.permissions.filter { (name, level) -> name !in PERMISSIONS && rank(level) > rank(READ) }
-            if (missing.isNotEmpty() || extra.isNotEmpty()) {
+            if (missing(app.permissions).isNotEmpty() || extra(app.permissions).isNotEmpty()) {
                 val given =
                     app.permissions.entries
                         .joinToString(", ") { "${it.key} ${it.value}" }
@@ -165,6 +159,21 @@ object GitHubAppManifest {
                 add("its permissions are $given, not the ones Loop asked for")
             }
         }
+
+    /** The [PERMISSIONS] that [granted] lacks, or holds at a lower level. */
+    fun missing(granted: Map<String, String>): Map<String, String> =
+        PERMISSIONS.filter { (name, level) -> rank(granted[name]) < rank(level) }
+
+    /** The write and admin permissions of [granted] that Loop does not ask for. */
+    fun extra(granted: Map<String, String>): Map<String, String> =
+        granted.filter { (name, level) -> name !in PERMISSIONS && rank(level) > rank(READ) }
+
+    /** The `permissions` of the App [json], by name. */
+    internal fun permissionsOf(json: JsonObject): Map<String, String> =
+        (json["permissions"] as? JsonObject)
+            ?.mapNotNull { (name, level) -> (level as? JsonPrimitive)?.takeIf { it.isString }?.let { name to it.content } }
+            ?.toMap()
+            .orEmpty()
 
     private suspend fun send(
         transport: GitHubTransport,
@@ -203,14 +212,14 @@ object GitHubAppManifest {
     private const val OK = 200
     private const val CREATED = 201
     private const val NOT_FOUND = 404
-    private const val ORGANIZATION = "Organization"
+    internal const val ORGANIZATION = "Organization"
     private const val READ = "read"
 
     /** A manifest code as GitHub gives it, which goes in a path. */
     private val CODE = Regex("[A-Za-z0-9_-]{1,200}")
 
     /** An App slug, which goes in a keychain service, a file name and URLs. */
-    private val SLUG = Regex("[a-z0-9][a-z0-9-]{0,99}")
+    internal val SLUG = Regex("[a-z0-9][a-z0-9-]{0,99}")
 }
 
 /** op-07: the App GitHub made from Loop's manifest. [toString] never shows the private key. */

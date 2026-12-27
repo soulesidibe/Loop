@@ -154,7 +154,7 @@ Loop delivers a verified result with the delivery policy of its kind.
 - **`loop trace`** and **`loop show`** print every attempt and event of an issue, with the output of each check. `loop log` follows the plain sentence log.
 - **`loop report`** prints what the project delivered and spent over a window.
 - **`loop operator mcp`** serves a read only view of the project to Claude Code, Codex, Cursor or any MCP host. The view has the status, the waits, an issue's timeline and the spend today. See [`docs/operator-mcp.md`](docs/operator-mcp.md).
-- **Notifications.** When Loop needs you, it prints a line on the `loop run` terminal and runs `hooks.on_human_needed`. Loop can post as a [GitHub App of your own](docs/github-app.md) (`loop github-app create`). Then Loop's comments mention you, so GitHub notifies you on the web, by mail and in GitHub Mobile.
+- **Notifications.** When Loop needs you, it prints a line on the `loop run` terminal and runs `hooks.on_human_needed`. Loop can post as a [GitHub App of your own](docs/github-app.md), made by `loop init` or `loop github-app create`. Then Loop's comments mention you, so GitHub notifies you on the web, by mail and in GitHub Mobile.
 - **Budgets** are opt in limits in tokens or dollars, per attempt, per issue, or for the project over 24 hours (`budgets:`). At 80 percent, Loop warns. Past the limit, Loop parks the issue.
 
 ## Status
@@ -287,7 +287,7 @@ In a git repository with at least one commit, run:
 loop init
 ```
 
-`loop init` asks four questions. The first three have a default that `loop init` reads from the folder. `--yes` takes every default. On macOS, `--yes` also turns on auto merge. To keep auto merge off, use `loop init --yes --no-auto-merge`.
+`loop init` asks four questions, and a fifth one with the `github` tracker. The first three have a default that `loop init` reads from the folder. `--yes` takes every default. On macOS, `--yes` also turns on auto merge. To keep auto merge off, use `loop init --yes --no-auto-merge`.
 
 - **The tracker:** `github`, the issues of the repository, when the git remote is on GitHub. Otherwise `files`, one Markdown file per issue under `.loop/issues/`.
 - **The runner:** from the agent CLIs on your `PATH`, `claude` (`claude-code`), then `codex` (`codex-app-server`), then `agy` (`acp` with `preset: agy`).
@@ -315,6 +315,8 @@ loop init
 - **Who merges:** on macOS, `loop init` asks if Loop can merge low risk changes by itself, see [the auto merge question](#the-auto-merge-question). On Linux, it asks for the delivery: human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. On Linux, `loop init` never turns on auto merge.
 
   The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch. When the GitHub remote is not named `origin`, `loop init` also writes its name in `delivery.pull_request.remote`.
+
+- **GitHub notifications:** with the `github` tracker and at a terminal, `loop init` asks last if GitHub should notify you when Loop needs you. On yes, `loop init` makes a [GitHub App of your own](docs/github-app.md) and writes its settings. You click **Create GitHub App** and **Install** on GitHub. On no, Loop posts with your token, and GitHub does not notify you. With `--yes`, `loop init` does not ask, and uses the token.
 
 `loop init` writes a commented `WORKFLOW.md`. The front matter of this file configures Loop, and its body is the prompt.
 
@@ -388,6 +390,7 @@ At the end, `loop init` runs `loop doctor` on the new file. Then it prints what 
 
 - On macOS, when the token is not stored yet: `loop keychain set github-token` (after `loop keychain init` the first time).
 - On Linux: the variable to export.
+- With a GitHub App: the key to export on Linux, and the install link when the App is not installed yet. There is no token to store.
 - When the check is the placeholder: the check command to set.
 - When `loop init` does not know the tool: the parts that are not set up yet.
 - When the check does not build an Xcode project: the iOS code to test yourself. With auto merge, a change there waits for you.
@@ -738,7 +741,7 @@ Agent processes use `loop tool` (`move`, `comment`, `mcp`, `run-ui-tests`) inter
 - [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md): setting up Seatbelt sandboxing, `loop sign-in`, `loop keychain`, network allow lists, and mid-run approvals.
 - [`docs/ios.md`](docs/ios.md): setting up iOS Xcode projects with `loop init`, the three UI test modes (`sandboxed`, `unconfined`, `none`), `run_ui_tests`, and pinned GitHub Swift packages.
 - [`docs/custom-language.md`](docs/custom-language.md): setting up a language or a build tool that Loop does not know.
-- [`docs/github-app.md`](docs/github-app.md): Loop posting as a GitHub App of your own, made with `loop github-app create`. GitHub then notifies you of its comments and pull requests.
+- [`docs/github-app.md`](docs/github-app.md): Loop posting as a GitHub App of your own, made with `loop init` or `loop github-app create`. GitHub then notifies you of its comments and pull requests.
 - [`docs/plugins/`](docs/plugins/README.md): index and configuration profiles for every tracker, runner, sandbox provider, resource provider, and exporter.
 - [`docs/operator-mcp.md`](docs/operator-mcp.md): seeing what Loop is doing from Claude Code, Codex or Cursor with `loop operator mcp`, on the Mac that runs Loop.
 - [`docs/status-line.md`](docs/status-line.md): Loop in the Claude Code status line with `loop status --line`, on the Mac that runs Loop.
