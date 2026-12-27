@@ -247,7 +247,8 @@ class CheckBuildSeatbeltTest {
          * Representative targets across all three modules that failed inside the check profile. Each entry declares the
          * class and optional method once; both the Gradle `--tests` filter and the `PASSED` check derive from it so a
          * rename fails explicitly without repeating test names. `ProtectedRootsCheckTest` runs as a whole class so its
-         * default-env cases exercise the closed Seatbelt `HOME` directly.
+         * default-env cases exercise the closed Seatbelt `HOME` directly. The Swift package classes run whole for the same
+         * reason, each with one method that calls git, since any passing test of a class satisfies its class target.
          */
         val SLICE_TARGETS: List<SliceTarget> =
             listOf(
@@ -265,6 +266,24 @@ class CheckBuildSeatbeltTest {
                     task = ":spec-core:test",
                     className = "loop.core.broker.BrokerSocketTest",
                     methodName = "a base whose socket path would not fit creates no folder there",
+                ),
+                SliceTarget(
+                    task = ":spec-core:test",
+                    className = "loop.core.workspace.SwiftPackageCopiesTest",
+                ),
+                SliceTarget(
+                    task = ":spec-core:test",
+                    className = "loop.core.workspace.SwiftPackageCopiesTest",
+                    methodName = "two pins give two bare copies and a gitconfig, and a second prepare downloads nothing",
+                ),
+                SliceTarget(
+                    task = ":spec-core:test",
+                    className = "loop.core.orchestrator.SwiftPackageCopiesOrchestratorTest",
+                ),
+                SliceTarget(
+                    task = ":spec-core:test",
+                    className = "loop.core.orchestrator.SwiftPackageCopiesOrchestratorTest",
+                    methodName = "mirrors base-branch Package resolved pins and records swift_package_copy event",
                 ),
                 SliceTarget(
                     task = ":plugins:runner-acp:test",
@@ -295,6 +314,15 @@ class CheckBuildSeatbeltTest {
                     className = "loop.cli.ClaudeCodeRunCommandTest",
                     methodName =
                         "m3-12 two hard limit rotations in a row without a new commit park the issue with split_issue and say so",
+                ),
+                SliceTarget(
+                    task = ":cli:test",
+                    className = "loop.cli.RunCommandSwiftPackageCopiesTest",
+                ),
+                SliceTarget(
+                    task = ":cli:test",
+                    className = "loop.cli.RunCommandSwiftPackageCopiesTest",
+                    methodName = "swiftPackageCopiesOf mirrors into home loop-tools packages with the host fetch",
                 ),
             )
     }
