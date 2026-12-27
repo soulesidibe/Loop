@@ -770,6 +770,7 @@ class DoctorCommandTest {
     private fun withRecordedGitHubTracker(
         github: RecordedGitHubIssue,
         app: Boolean = false,
+        approver: String = "octocat",
     ) {
         val auth =
             if (app) {
@@ -787,7 +788,7 @@ class DoctorCommandTest {
                     "      api_url: ${github.apiUrl}\n" +
                     auth +
                     "    required_labels: [gh-ready]\n" +
-                    (if (app) "channel:\n  approvers: [octocat]\n" else ""),
+                    (if (app) "channel:\n  approvers: [$approver]\n" else ""),
         )
     }
 
@@ -840,9 +841,25 @@ class DoctorCommandTest {
                 tracker,
                 "untrusted_author (CONTRIBUTOR), GitHub giving their authors the association CONTRIBUTOR. " +
                     "This tracker posts as a GitHub App, which cannot see a private organization membership, so GitHub " +
-                    "reports such a member as CONTRIBUTOR. Fix: ",
+                    "reports such a member as CONTRIBUTOR. Fix: add the authors to channel.approvers, which also lets them " +
+                    "approve results, make the authors' organization membership public",
             )
-            assertContains(tracker, "add CONTRIBUTOR to trackers[0].provider.trusted_associations, then restart loop run")
+            assertContains(
+                tracker,
+                "add CONTRIBUTOR to trackers[0].provider.trusted_associations, then restart loop run, since these changes wait for a restart.",
+            )
+        }
+    }
+
+    @Test
+    fun `Loop-640 the issue of an approver is trusted once Loop posts as a GitHub App, so nothing warns`() {
+        RecordedGitHubIssue(association = "CONTRIBUTOR").use { github ->
+            withRecordedGitHubTracker(github, app = true, approver = "nprasath002")
+
+            val result = doctor(env = mapOf("APP_KEY" to appKey()))
+
+            assertEquals(0, result.statusCode, result.output)
+            assertTrue(result.line("tracker gh").startsWith("ok"), result.output)
         }
     }
 

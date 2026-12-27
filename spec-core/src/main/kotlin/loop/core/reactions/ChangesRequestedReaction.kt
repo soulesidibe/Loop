@@ -71,6 +71,8 @@ class ChangesRequestedReaction(
     private val redactor: SecretRedactor,
     private val clock: Clock,
     private val io: CoroutineContext,
+    /** Loop-640: the logins, lower case, whose reviews of an issue's pull request count whatever their association. */
+    private val trustedLogins: (String) -> Set<String> = { emptySet() },
 ) {
     /** The reviews this process sent, by issue id, each with when it was sent: a store write that failed still counts. */
     private val sent = mutableMapOf<String, MutableMap<Long, Instant>>()
@@ -94,7 +96,8 @@ class ChangesRequestedReaction(
     ): Boolean {
         val read = read(one, "reviews") { reviews() } ?: return false
         val trusted = (reaction.trustedAssociations ?: ReactionsConfig.DEFAULT_TRUSTED_ASSOCIATIONS).toSet()
-        val standing = standing(read, trusted)
+        val logins = trustedLogins(one.wait.issueId)
+        val standing = standing(read, trusted, logins)
         if (standing.isEmpty()) return false
         val stored =
             reactionsBefore().getOrElse { error ->
@@ -128,10 +131,14 @@ class ChangesRequestedReaction(
             return false
         }
         val comments = read(one, "review comments") { executor.pullRequestReviewComments(one.number) } ?: return false
-        val findings =
-            findings(one.number.toString(), read.headSha, unsent, comments.filter { it.association.trusted(trusted) }) {
-                redactor.redact(it)
-            }
+        // Loop-640: a review comment has no login here, so it takes the trust its review got from its author's login.
+        val byLogin =
+            read.reviews
+                .filter { it.reviewer.trim().lowercase() in logins }
+                .map { it.id }
+                .toSet()
+        val shown = comments.filter { it.association.trusted(trusted) || it.reviewId in byLogin }
+        val findings = findings(one.number.toString(), read.headSha, unsent, shown) { redactor.redact(it) }
         val retry = used + 1
         log.log(
             LogLevel.WARN,
@@ -293,23 +300,27 @@ class ChangesRequestedReaction(
         fun standing(
             read: PullRequestReviews,
             trusted: Set<String>,
+            logins: Set<String> = emptySet(),
         ): List<PullRequestReview> =
-            latestDecisive(read, trusted)
+            latestDecisive(read, trusted, logins)
                 .filter { it.state.uppercase() == CHANGES_REQUESTED && it.commitId == read.headSha }
                 .sortedBy { it.id }
 
         /**
          * Among the reviews of [read] whose author's association is in [trusted], the latest decisive review of each
          * reviewer, `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED`, by submission time then id, on any head. A review of
-         * any other author, one with no association included, is dropped first. Shared with `approved_green` (m4-37)
+         * any other author, one with no association included, is dropped first, unless the author's login, lower case, is
+         * in [logins] (Loop-640). Shared with `approved_green` (m4-37)
          * and the auto merge gate's `no_change_request` condition (bl-265).
          */
         fun latestDecisive(
             read: PullRequestReviews,
             trusted: Set<String>,
+            logins: Set<String> = emptySet(),
         ): List<PullRequestReview> =
             read.reviews
-                .filter { it.association.trusted(trusted) && it.state.uppercase() in DECISIVE }
+                .filter { it.association.trusted(trusted) || it.reviewer.trim().lowercase() in logins }
+                .filter { it.state.uppercase() in DECISIVE }
                 .groupBy { it.reviewer }
                 .values
                 .map { reviews ->

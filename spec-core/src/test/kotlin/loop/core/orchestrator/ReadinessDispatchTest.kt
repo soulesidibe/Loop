@@ -10,6 +10,7 @@ import loop.api.SecretRedactor
 import loop.api.TrackerError
 import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
@@ -80,6 +81,26 @@ class ReadinessDispatchTest {
     }
 
     private fun FakeSink.ofKind(kind: String) = events.filter { it.kind == kind }
+
+    @Test
+    fun `Loop-640 the comment of an issue that is not ready mentions the approvers only as a GitHub App`() =
+        runTest {
+            val comments =
+                listOf(false, true).map { app ->
+                    val tracker = FakeTracker(listOf(issue("m2-11", description = withoutCriteria))).apply { thread = EmptyThread(app) }
+                    val base = workflow()
+                    val channel = ChannelConfig(approvers = listOf("alice"))
+
+                    orchestrator(tracker, FakeRunner(), FakeSink(), base.copy(config = base.config.copy(channel = channel))).tick()
+
+                    tracker.comments
+                        .single()
+                        .second.text
+                }
+
+            assertTrue("For the approvers" !in comments[0], comments[0])
+            assertEquals(comments[0] + "\n\nFor the approvers: @alice.", comments[1])
+        }
 
     @Test
     fun `an issue without the section is not dispatched, commented and labeled needs-info once`() =

@@ -19,6 +19,7 @@ import loop.api.RunId
 import loop.api.SecretRedactor
 import loop.api.TrackerAdapter
 import loop.api.WaitReason
+import loop.core.channel.ApproverMentions
 import loop.core.channel.CommentApprovals
 import loop.core.channel.FallbackAnchor
 import loop.core.channel.HumanNotices
@@ -1394,13 +1395,15 @@ internal class Merges(
     ) {
         val refused = wait.refused(clock.now(), reason)
         val channel = workflow().config.channel
-        val thread = tracker.commentThread(wait.issueId)?.takeIf { channel.comments }
+        val issueThread = tracker.commentThread(wait.issueId)
+        val approvers = channel.approvers?.takeIf { issueThread?.postsAsBot == true }
+        val thread = issueThread?.takeIf { channel.comments }
         val approval =
             if (thread == null) {
-                commentMerge(wait, text, commentReason)
+                // Loop-640: with the comment channel off, the comment still mentions the approvers.
+                commentMerge(wait, ApproverMentions.appended(text.trim(), approvers), commentReason)
                 refused
             } else {
-                val approvers = channel.approvers?.takeIf { thread.postsAsBot }
                 val anchorText = redactor.redact(CommentApprovals.fallbackText(text, refused, approvers))
                 FallbackAnchor.post(
                     refused,

@@ -63,7 +63,9 @@ class GitHubTrackerProvider : TrackerProvider {
      * m5-00: trusted only when `trusted_associations` holds nothing broader than `OWNER`, `MEMBER` and `COLLABORATOR`.
      * An issue by another author is never dispatched (bl-157), and only its author or someone with triage access can
      * edit its title and body, so every human who can edit a dispatched issue holds triage access or more. The limits of
-     * that rule are in `docs/plugins/tracker-github.md`, "Acceptance commands". Untrusted without settings.
+     * that rule are in `docs/plugins/tracker-github.md`, "Acceptance commands". Loop-640: a tracker that posts as a GitHub
+     * App also dispatches the issues of `channel.approvers`, whom the operator names one by one, so they stay trusted.
+     * Untrusted without settings.
      */
     override fun issueTextTrust(settings: Any?): IssueTextTrust {
         if (settings !is GitHubTrackerSettings) return IssueTextTrust.UNDECLARED
@@ -95,6 +97,7 @@ class GitHubTrackerProvider : TrackerProvider {
             requiredLabels = context.requiredLabels,
             clients = clients,
             onWarning = context.onWarning,
+            approvers = context.approvers,
         )
     }
 

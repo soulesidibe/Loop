@@ -12,6 +12,7 @@ import loop.api.WaitReason
 import loop.core.audit.AttemptAudit
 import loop.core.audit.AuditReport
 import loop.core.channel.AnchorAdoption
+import loop.core.channel.ApproverMentions
 import loop.core.channel.CommentApprovals
 import loop.core.delivery.AttachDelivery
 import loop.core.delivery.AutoMerge
@@ -1041,19 +1042,17 @@ class Verification(
             EvidenceSummary.approveAs(workflow.config.sandbox, IssueIdDisplay.of(workflow.trackers), issueId, identifier)
         val summary =
             EvidenceSummary.text(identifier, attempt, to, verifiedFingerprint, passed.toList(), notes, policy, location, approveAs)
+        // op-07: mentioned only when the tracker posts as a GitHub App, so GitHub notifies them.
+        val approvers =
+            workflow.config.channel.approvers
+                ?.takeIf { tracker.commentThread(issue.id)?.postsAsBot == true }
         val anchored =
             if (anchor != null) {
                 summary + "\n\n" +
-                    CommentApprovals.answerLines(
-                        Wait.commitOf(verifiedFingerprint),
-                        pullRequest,
-                        // op-07: mentioned only when the tracker posts as a GitHub App, so GitHub notifies them.
-                        workflow.config.channel.approvers
-                            ?.takeIf { tracker.commentThread(issue.id)?.postsAsBot == true },
-                        facts,
-                    )
+                    CommentApprovals.answerLines(Wait.commitOf(verifiedFingerprint), pullRequest, approvers, facts)
             } else {
-                summary
+                // Loop-640: with the comment channel off, the mention alone, no word on how to answer with a comment.
+                ApproverMentions.appended(summary.trim(), approvers)
             }
         val text = redactor.redact(anchored).trim().let { shown -> anchor?.let { AnchorAdoption.text(shown, it) } ?: shown }
         val comment = IssueComment(LOOP_AUTHOR, clock.now(), text)

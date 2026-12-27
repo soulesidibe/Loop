@@ -436,7 +436,7 @@ Notes:
 
 Loop tells you it needs you through the human channel: one line on the `loop run` terminal, and `hooks.on_human_needed`, run once per notice with the notice in `LOOP_NOTICE_*` variables and as JSON on its stdin. Loop's own `WORKFLOW.md` shows a `terminal-notifier` popup, which you only see at that Mac.
 
-To hear about a notice away from the Mac, let Loop post as a GitHub App: see [post as a GitHub App](github-app.md). By default Loop writes on GitHub with your token, and GitHub never notifies you of your own comments. Posting as the App, each comment that waits for you, a question, a result waiting for approval or a mid-run request, ends with `For the approvers: @you`, and GitHub notifies you on the web, by mail and in GitHub Mobile. Reply on the issue with a `loop:` comment, or with `loop approve` and the other commands on the Mac.
+To hear about a notice away from the Mac, let Loop post as a GitHub App: see [post as a GitHub App](github-app.md). By default Loop writes on GitHub with your token, and GitHub never notifies you of your own comments. Posting as the App, Loop comments on the issue when it needs you: a question, a result waiting for approval, a delivery that failed, a parked issue or an issue that is not ready. The comment ends with `For the approvers: @you`, and GitHub notifies you on the web, by mail and in GitHub Mobile. Answer with `loop approve` and the other commands on the Mac. With `channel.comments: true`, Loop also posts a mid-run request on the issue, and you can reply there with a `loop:` comment.
 
 Loop never asks you to install another app to be notified (decided 2026-12-18). Channels in the tools you already use, such as Slack, Discord, Telegram or WhatsApp, belong to later milestones.
 

@@ -259,6 +259,22 @@ class HumanLogTest {
     }
 
     @Test
+    fun `the comments of a park and of a failed delivery read as sentences (Loop-640)`() {
+        val log = humanLog()
+
+        log.recorded(event("issue_commented", mapOf("chars" to "300", "by" to "host", "reason" to "parked")))
+        log.recorded(event("issue_commented", mapOf("chars" to "300", "by" to "host", "reason" to "delivery_failed")))
+
+        assertEquals(
+            listOf(
+                "17:02:11  m1-13  commented why it is parked",
+                "17:02:11  m1-13  commented why its delivery failed",
+            ),
+            lines,
+        )
+    }
+
+    @Test
     fun `a turn interrupted at the hard limit, its rotation and the split_issue park read as sentences (m3-12)`() {
         val log = humanLog()
 

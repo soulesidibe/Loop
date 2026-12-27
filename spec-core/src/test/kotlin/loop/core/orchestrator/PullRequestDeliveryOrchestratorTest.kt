@@ -163,6 +163,17 @@ class PullRequestDeliveryOrchestratorTest {
             bodies += body
             return Result.success(open.values.single { it.number == number }.copy(created = false))
         }
+
+        /** The logins each review request named (Loop-640). */
+        val reviewers = mutableListOf<List<String>>()
+
+        override suspend fun requestReviewers(
+            number: Long,
+            logins: List<String>,
+        ): Result<Boolean> {
+            reviewers += logins
+            return Result.success(true)
+        }
     }
 
     private fun approvedWait(
@@ -713,6 +724,118 @@ class PullRequestDeliveryOrchestratorTest {
                     .second.text
             assertFalse(summary.contains(CommentApprovals.HOW_TO_ANSWER), summary)
             assertNull((Wait.of(waiting.records.values.single()) as Wait.Approval).anchor)
+        }
+
+    /** Loop-640: the approvers, with the comment channel off as `loop init` leaves it. */
+    private val approvers = ChannelConfig(approvers = listOf("alice", "bob"))
+
+    @Test
+    fun `Loop-640 with the comment channel off the evidence summary mentions the approvers only as a GitHub App`() =
+        runTest {
+            val summaries =
+                listOf(false, true).map { app ->
+                    val tracker = FakeTracker(listOf(issue("t-1"))).apply { thread = EmptyThread(app) }
+                    val waiting = FakeWaitingIssues()
+                    val workflow = workflow(pullRequest = null, channel = approvers)
+
+                    orchestrator(tracker, null, waiting, FakeSink(), workflow, submitting()).tick()
+                    testScheduler.advanceUntilIdle()
+
+                    assertNull((Wait.of(waiting.records.values.single()) as Wait.Approval).anchor)
+                    tracker.comments
+                        .single()
+                        .second.text
+                }
+
+            assertFalse("For the approvers" in summaries[0], summaries[0])
+            assertEquals(summaries[0] + "\n\nFor the approvers: @alice, @bob.", summaries[1])
+            assertFalse(CommentApprovals.HOW_TO_ANSWER in summaries[1], summaries[1])
+        }
+
+    @Test
+    fun `Loop-640 as a GitHub App a failed delivery comments once why the result waits again, with the approvers`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("t-1"))).apply { thread = EmptyThread(true) }
+            val remote = FakeRemote().apply { pullRequestFailure = DeliveryError.Rejected("GitHub answered 403: Resource not accessible") }
+            val waiting = FakeWaitingIssues(approvedWait())
+            val sink = FakeSink()
+            val orchestrator = orchestrator(tracker, remote, waiting, sink, workflow(channel = approvers))
+
+            orchestrator.tick()
+            orchestrator.tick()
+
+            val text =
+                tracker.comments
+                    .single()
+                    .second.text
+            assertEquals(
+                "Loop could not deliver the approved result, so it waits for approval again to move to review. " +
+                    "Loop could not open or update its pull request.\n\n" +
+                    "Run `loop trace t-1` in the project folder on the machine where Loop runs to see the error.\n\n" +
+                    "For the approvers: @alice, @bob.",
+                text,
+                "neither the error, which can hold a path, nor how to answer with a comment",
+            )
+            assertEquals("delivery_failed", sink.data("issue_commented")["reason"])
+            val kept = Wait.of(waiting.records.values.single()) as Wait.Approval
+            assertFalse(kept.approved)
+            assertNull(kept.anchor, "a plain comment is no anchor")
+        }
+
+    @Test
+    fun `Loop-640 a failed delivery comments nothing with a token, and a failed comment changes nothing`() =
+        runTest {
+            for (app in listOf(false, true)) {
+                val tracker = FakeTracker(listOf(issue("t-1"))).apply { thread = EmptyThread(app) }
+                if (app) tracker.commentFailure = TrackerError.Unavailable(IOException("connection reset"))
+                val remote = FakeRemote().apply { pushFailure = DeliveryError.Rejected("the push was rejected, not a fast forward") }
+                val waiting = FakeWaitingIssues(approvedWait())
+                val sink = FakeSink()
+
+                orchestrator(tracker, remote, waiting, sink, workflow(channel = approvers)).tick()
+
+                assertEquals(emptyList(), tracker.comments)
+                assertEquals(listOf("delivery_failed"), sink.kinds())
+                assertFalse(
+                    waiting.records.values
+                        .single()
+                        .approved,
+                )
+            }
+        }
+
+    @Test
+    fun `Loop-640 a failed delivery whose wait the store did not take comments nothing`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("t-1"))).apply { thread = EmptyThread(true) }
+            val remote = FakeRemote().apply { pushFailure = DeliveryError.Rejected("the push was rejected, not a fast forward") }
+            val waiting = FakeWaitingIssues(approvedWait()).apply { writeFailure = IOException("database is locked") }
+            val sink = FakeSink()
+
+            orchestrator(tracker, remote, waiting, sink, workflow(channel = approvers)).tick()
+
+            assertEquals(listOf("delivery_failed"), sink.kinds())
+            assertEquals(emptyList(), tracker.comments, "after a restart the delivery fails again and comments then")
+        }
+
+    @Test
+    fun `Loop-640 the comment of an opened pull request mentions nobody, its review request tells the approvers`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("t-1"))).apply { thread = EmptyThread(true) }
+            val remote = FakeRemote()
+            val waiting = FakeWaitingIssues()
+
+            // Under auto without a merge a person still merges the pull request, so they are asked for a review.
+            orchestrator(tracker, remote, waiting, FakeSink(), workflow(DeliveryPolicy.Auto, channel = approvers), submitting()).tick()
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(
+                "Loop opened pull request #7 for this issue: https://github.com/acme/widgets/pull/7",
+                tracker.comments
+                    .single()
+                    .second.text,
+            )
+            assertEquals(listOf(listOf("alice", "bob")), remote.reviewers)
         }
 
     @Test

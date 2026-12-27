@@ -21,6 +21,7 @@ import loop.core.verify.Holdouts
 import loop.core.verify.TestCount
 import loop.core.verify.TestCounts
 import loop.core.verify.WorkspaceGit
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.ConfigValue
 import loop.core.workflow.DeliveryPolicy
@@ -827,13 +828,21 @@ class DoctorCommand(
                 ""
             }
         val section = if (index == 0) "tracker.provider" else "trackers[${index - 1}].provider"
+        // Loop-640: only a tracker that posts as a GitHub App trusts the approvers by login.
+        val approvers =
+            if (app.isEmpty()) {
+                ""
+            } else {
+                "add the authors to channel.${ChannelConfig.APPROVERS}, which also lets them approve results, "
+            }
+        val restart = if (app.isEmpty()) "a change under $section waits" else "these changes wait"
         return DoctorLine(
             Status.WARN,
             name,
             "$answered, and loop run skips ${associations.size} of them as $reasons, GitHub giving their authors the " +
                 "association${if (listed.size == 1) "" else "s"} $shown$app",
-            "make the authors' organization membership public on the organization's People page, or add $shown to " +
-                "$section.trusted_associations, then restart loop run, since a change under $section waits for a restart",
+            "${approvers}make the authors' organization membership public on the organization's People page, or add $shown to " +
+                "$section.trusted_associations, then restart loop run, since $restart for a restart",
         )
     }
 

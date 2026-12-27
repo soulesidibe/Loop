@@ -62,6 +62,8 @@ class ApprovedGreenReaction(
     private val redactor: SecretRedactor,
     private val clock: Clock,
     private val io: CoroutineContext,
+    /** Loop-640: the logins, lower case, whose reviews of an issue's pull request count whatever their association. */
+    private val trustedLogins: (String) -> Set<String> = { emptySet() },
 ) {
     /** The heads this process told the human about, by issue id and head, lower case. */
     private val told = mutableSetOf<Pair<String, String>>()
@@ -83,7 +85,7 @@ class ApprovedGreenReaction(
             workflow.config.reactions.changesRequested
                 ?.trustedAssociations
         val trusted = (written ?: ReactionsConfig.DEFAULT_TRUSTED_ASSOCIATIONS).toSet()
-        val approvers = approvers(read, trusted)
+        val approvers = approvers(read, trusted, trustedLogins(one.wait.issueId))
         if (approvers.isEmpty()) return false
         val head = read.headSha
         val key = one.wait.issueId to head.lowercase()
@@ -194,13 +196,14 @@ class ApprovedGreenReaction(
 
         /**
          * The reviewers who approved the current head of [read], sorted, among the latest decisive review of each
-         * reviewer whose association is in [trusted]; none when such a review requests changes, on any head.
+         * reviewer whose association is in [trusted] or whose login is in [logins]; none when such a review requests changes, on any head.
          */
         fun approvers(
             read: PullRequestReviews,
             trusted: Set<String>,
+            logins: Set<String> = emptySet(),
         ): List<String> {
-            val latest = ChangesRequestedReaction.latestDecisive(read, trusted)
+            val latest = ChangesRequestedReaction.latestDecisive(read, trusted, logins)
             if (latest.any { it.state.uppercase() == CHANGES_REQUESTED }) return emptyList()
             return latest
                 .filter { it.state.uppercase() == APPROVED && it.commitId.equals(read.headSha, ignoreCase = true) }

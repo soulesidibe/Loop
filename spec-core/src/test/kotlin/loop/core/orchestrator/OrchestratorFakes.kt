@@ -28,6 +28,7 @@ import loop.api.RetryStates
 import loop.api.RunnerCapabilities
 import loop.api.RunnerEvent
 import loop.api.SessionId
+import loop.api.ThreadComment
 import loop.api.TrackerAdapter
 import loop.api.TrackerError
 import loop.api.TurnId
@@ -789,4 +790,13 @@ class FakeMachine(
 
     override suspend fun attemptRowsSince(since: Instant): Result<List<LedgerRow>> =
         rowsFailure?.let { Result.failure(it) } ?: Result.success(rows.filter { it.attempt.finishedAt > since })
+}
+
+/** Loop-640: an issue thread with no comment in it, whose tracker posts as a GitHub App when [postsAsBot]. */
+class EmptyThread(
+    override val postsAsBot: Boolean,
+) : CommentThread {
+    override suspend fun comments(): Result<List<ThreadComment>> = Result.success(emptyList())
+
+    override suspend fun tokenOwner(): Result<String> = Result.success("octocat")
 }
