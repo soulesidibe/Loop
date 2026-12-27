@@ -196,7 +196,7 @@ internal class SandboxSetup(
     val readOnly: List<String> = emptyList(),
     /** The folders of the tool under the home folder, as `~/...`, added to those of the agent CLI. */
     val readHome: List<String> = emptyList(),
-    /** What [readHome] holds, as its comment names it after "the agent CLI", such as "the JDKs". */
+    /** What [readHome] holds, as its comment names it, after "the agent CLI" when that has a folder there, such as "the JDKs". */
     val readHomeNames: List<String> = emptyList(),
     /** The hosts to open. */
     val hosts: List<SandboxHost> = emptyList(),

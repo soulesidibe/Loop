@@ -102,7 +102,7 @@ internal class DartProjectTest : ProjectTypeFixture() {
         // Its small files name what the user's own flutter downloads, and from where: an agent writes none of them.
         assertEquals(listOf("    - ~/.pub-cache-loop"), writable())
         assertContains(sandbox, "    - ~/development/flutter\n")
-        assertContains(sandbox, "may read: the agent CLI and Flutter.")
+        assertContains(sandbox, "may read: Flutter.")
 
         assertEquals(command, check(LINUX))
     }
@@ -151,7 +151,7 @@ internal class DartProjectTest : ProjectTypeFixture() {
         home.resolve(".pub-cache/hosted").createDirectories()
         check(toolPaths = mapOf("flutter" to link))
         assertContains(sandboxBlock(), "  read_home:\n    - ~/.pub-cache/hosted\n")
-        assertContains(sandboxBlock(), "may read: the agent CLI and Flutter.")
+        assertContains(sandboxBlock(), "may read: Flutter.")
     }
 
     @Test

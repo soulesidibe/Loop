@@ -28,7 +28,8 @@ internal sealed interface StreamLine {
      * The final `result` event of the turn; [text] is its `result` field. [wake] is true for the result of a wake,
      * a run Claude Code started on its own for a background task's notification: its `origin.kind` is
      * `task-notification` (m4-03). [apiError] is the result's `api_error`, such as `connection_failed` for a lost
-     * network (m4-08).
+     * network (m4-08). [windows] holds the context window in tokens of each model its `modelUsage` names, subagents'
+     * models included.
      */
     data class Result(
         val subtype: String?,
@@ -39,6 +40,7 @@ internal sealed interface StreamLine {
         val sessionId: String? = null,
         val wake: Boolean = false,
         val apiError: String? = null,
+        val windows: Map<String, Long> = emptyMap(),
     ) : StreamLine
 
     /** A background task run (a subagent, a background command) started: the `system` `task_started` line (m4-03). */
@@ -216,6 +218,7 @@ internal object StreamJsonMapper {
                     sessionId = event.string("session_id"),
                     wake = (event["origin"] as? JsonObject)?.string("kind") == WAKE_ORIGIN,
                     apiError = event.string("api_error"),
+                    windows = windowsOf(event),
                 )
             type == RATE_LIMIT_EVENT -> rateLimitOf(event)
             type == "system" && subtype == "task_started" -> StreamLine.TaskStarted(taskRun(event))
@@ -381,6 +384,14 @@ internal object StreamJsonMapper {
         val usage = result["usage"] as? JsonObject ?: return null
         return totalsOf(usage, totalCostUsd = cost)
     }
+
+    /** The `contextWindow` of each model of the result's `modelUsage`; a model without a positive one is left out. */
+    private fun windowsOf(result: JsonObject): Map<String, Long> =
+        (result["modelUsage"] as? JsonObject)
+            .orEmpty()
+            .mapNotNull { (model, usage) ->
+                (usage as? JsonObject)?.long("contextWindow")?.takeIf { it > 0 }?.let { model to it }
+            }.toMap()
 
     private fun totalsOf(
         usage: JsonObject,

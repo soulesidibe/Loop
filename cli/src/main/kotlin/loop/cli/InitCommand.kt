@@ -23,9 +23,11 @@ import loop.cli.starter.StarterCheck
 import loop.cli.starter.TestLanguageFinder
 import loop.cli.starter.XcodeFiles
 import loop.cli.starter.XcodeProject
+import loop.cli.starter.isMachO
 import loop.cli.starter.joinedWith
 import loop.cli.starter.tokenPermissions
 import loop.cli.starter.toolFolders
+import loop.cli.starter.underHome
 import loop.cli.starter.yamlComment
 import loop.cli.starter.yamlEscaped
 import loop.cli.starter.yamlQuoted
@@ -857,9 +859,10 @@ internal class StarterWorkflow(
         lines += block("env", setup.env.flatMap { commented(it.comment, "${it.name}: ${yamlValue(it.value)}") } + identity)
         lines += block("writable", setup.writable.map { "- $it" })
         lines += block("read_only", setup.readOnly.map { "- $it" })
-        val readHome = (cliFolders() + setup.readHome).distinct()
+        val cli = cliFolders()
+        val readHome = (cli + setup.readHome).distinct()
         if (readHome.isNotEmpty()) {
-            val what = (listOf("the agent CLI") + setup.readHomeNames).joinedWith("and")
+            val what = (listOf("the agent CLI").filter { cli.isNotEmpty() } + setup.readHomeNames).joinedWith("and")
             lines += "  # Folders of your home the sandboxed processes may read: $what."
             lines += block("read_home", readHome.map { "- $it" })
         }
@@ -913,12 +916,18 @@ internal class StarterWorkflow(
         line: String,
     ): List<String> = listOfNotNull(comment?.let { "# ${yamlComment(it)}" }, line)
 
-    /** The folders of the chosen agent CLI under the home folder, as `~/...` in YAML. */
-    private fun cliFolders(): List<String> =
-        found.cli[choices.runner]
-            ?.let(host::toolFolders)
-            .orEmpty()
-            .map(::yamlValue)
+    /**
+     * The folders of the chosen agent CLI under the home folder, as `~/...` in YAML. Of a native Claude Code, not the
+     * folder of its real file: the name of that folder has the version, so an update would leave a dead entry, and the
+     * runner and the risk reviewer open the file itself at each launch. A Claude Code that is a script keeps it, for the
+     * files beside the script, and so do Codex and agy, whose real file is not opened by every process that runs them.
+     */
+    private fun cliFolders(): List<String> {
+        val cli = found.cli[choices.runner] ?: return emptyList()
+        val native = choices.runner == StarterRunner.CLAUDE_CODE && isMachO(cli)
+        val folders = if (native) listOfNotNull(cli.parent?.let(host::underHome)) else host.toolFolders(cli)
+        return folders.map(::yamlValue)
+    }
 
     private fun agent(): String =
         """

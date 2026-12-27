@@ -76,6 +76,7 @@ import loop.core.audit.AuditedSession
 import loop.core.broker.AttemptBroker
 import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
+import loop.core.broker.TurnIds
 import loop.core.channel.ApprovalReading
 import loop.core.channel.CommentAnswers
 import loop.core.channel.CommentApprovals
@@ -2554,8 +2555,19 @@ class Orchestrator(
                 records = workflow.config.kinds != null && runner.capabilities.occupancy,
             )
 
-        var sessionId: SessionId? = null
-        var turnId: TurnId? = null
+        /**
+         * The turn the runner started last, null before the first one. Written whole, and volatile: the broker reads it
+         * on its own threads for the calls of the attempt ([AttemptGrant.activeTurn]).
+         */
+        @Volatile
+        private var activeTurn: TurnIds? = null
+
+        /** The last turn of the session a rotation stopped: a call of the next session never gets its ids. */
+        @Volatile
+        private var rotatedTurn: TurnIds? = null
+
+        val sessionId: SessionId? get() = activeTurn?.sessionId
+        val turnId: TurnId? get() = activeTurn?.turnId
 
         /** The runtime's own session id, when the runner reports one, for the stored claim (m2-02). */
         private var runtimeSessionId: String? = null
@@ -2773,7 +2785,7 @@ class Orchestrator(
                     attemptCostUsd = ledger.costUsd,
                     wallMs = (now - startedAt).inWholeMilliseconds,
                     threadId = turn.threadId,
-                    peak = occupancy.peak(workflow.config.context.windows),
+                    peak = occupancy.peak(contextWindows.known),
                     rotations = rotations,
                     interrupted = turn.interrupted?.let { SessionRotated.HARD_LIMIT },
                     wake = turn.wake,
@@ -2908,6 +2920,7 @@ class Orchestrator(
                                 ?.checks
                                 ?.filterIsInstance<CheckConfig.IosUiTest>()
                                 ?.firstOrNull(),
+                        activeTurn = { activeTurn.takeUnless { it === rotatedTurn } },
                     )
                 brokerEnv = broker?.grant(grant).orEmpty()
                 // Loop-160: an agent that prints its env puts no live token in the attempt's records.
@@ -4012,7 +4025,7 @@ class Orchestrator(
                 recordRotation(newThreadId = null, runtimeSessionId = null)
                 session?.let { stopUsage.stop(it) }
                 session = null
-                val fraction = occupancy.fraction(workflow.config.context.windows)
+                val fraction = occupancy.fraction(contextWindows.known)
                 networkResume.sessionEnded(issue.id, attemptId, workflow.runner.kind, runtimeSessionId, fraction)
                 StopUsage.line(lastTurnLine, ledger, clock.now())?.let { line ->
                     ledgerWrite { withContext(io) { turnLedger.append(line) } }
@@ -4490,7 +4503,7 @@ class Orchestrator(
                 }
                 // m3-12: a turn interrupted at the hard limit rotates with that reason, else the soft limit is checked.
                 val hard = turn.interrupted
-                val crossing = hard ?: occupancy.crossing(workflow.config.context.windows, workflow.config.context.softLimit)
+                val crossing = hard ?: occupancy.crossing(contextWindows.known, workflow.config.context.softLimit)
                 if (crossing != null && runner.capabilities.occupancy) {
                     val limit = if (hard != null) SessionRotated.HARD_LIMIT else SessionRotated.SOFT_LIMIT
                     when (val rotation = rotate(ctx, crossing, limit, number, checkNotNull(refresh))) {
@@ -4591,6 +4604,7 @@ class Orchestrator(
                 StopUsage.End.Next -> Unit
             }
             rotations++
+            rotatedTurn = activeTurn
             spend.closeSession()
             occupancy = OccupancyMeter()
             pendingRotation =
@@ -4838,7 +4852,7 @@ class Orchestrator(
             if (!turn.finished) turn.failure = "runner ended without a turn result"
             // m3-11: a new session whose first turn never started still records its rotation, without the new ids.
             recordRotation(newThreadId = null, runtimeSessionId = null)
-            occupancy.data(workflow.config.context.windows)?.let { record(ContextUsage, data = it) }
+            occupancy.data(contextWindows.known)?.let { record(ContextUsage, data = it) }
             val failure = turn.failure
             if (failure == null) {
                 record(TurnCompleted, data = turn.data())
@@ -4938,7 +4952,7 @@ class Orchestrator(
          * the session's latest occupancy and the latest usage known, and logs a warning.
          */
         private suspend fun interruptGraceExpired() {
-            val occupancyData = occupancy.data(workflow.config.context.windows).orEmpty()
+            val occupancyData = occupancy.data(contextWindows.known).orEmpty()
             val data =
                 mapOfNotNull(
                     InterruptGraceExpired.GRACE_MS to INTERRUPT_GRACE_MS.toString(),
@@ -5077,8 +5091,7 @@ class Orchestrator(
                 is RunnerEvent.SessionStarted -> {
                     // The runner mints the session and turn ids before it spawns the
                     // process (plan D4), so the launch phase is recorded here with them.
-                    sessionId = event.sessionId
-                    turnId = event.turnId
+                    activeTurn = TurnIds(event.sessionId, event.turnId)
                     turn.threadId = event.threadId
                     turn.turnId = event.turnId
                     turn.launched = true
@@ -5098,8 +5111,7 @@ class Orchestrator(
                     if (!rotated) recordPhase(AttemptPhase.StreamingTurn)
                 }
                 is RunnerEvent.TurnStarted -> {
-                    sessionId = event.sessionId
-                    turnId = event.turnId
+                    activeTurn = TurnIds(event.sessionId, event.turnId)
                     turn.threadId = event.threadId
                     turn.turnId = event.turnId
                     turn.launched = true
@@ -5148,9 +5160,11 @@ class Orchestrator(
                     warnUnknownWindow(event.model)
                     // m3-12: a session that can be rotated is interrupted at once at the hard limit.
                     if (turn.interrupted == null && session != null && runner.capabilities.occupancy) {
-                        turn.interrupted = occupancy.crossing(workflow.config.context.windows, workflow.config.context.hardLimit)
+                        turn.interrupted = occupancy.crossing(contextWindows.known, workflow.config.context.hardLimit)
                     }
                 }
+                // Kept for the attempt: a model `context.windows` does not know gets its limits from here on.
+                is RunnerEvent.ContextWindow -> contextWindows.report(event.model, event.windowTokens)
                 is RunnerEvent.RateLimit -> {
                     // m3-21: recorded as it comes, a report that never stops the turn; the runner sends only changes.
                     record(RateLimit, data = rateLimitData(event))
@@ -5166,16 +5180,14 @@ class Orchestrator(
                 // m4-04: reported only by a stop, which StopUsage reads.
                 is RunnerEvent.StopGraceExpired -> Unit
                 is RunnerEvent.TurnCompleted -> {
-                    sessionId = event.sessionId
-                    turnId = event.turnId
+                    activeTurn = TurnIds(event.sessionId, event.turnId)
                     turn.turnId = event.turnId
                     turn.finished = true
                     turn.exitCode = event.exitCode
                     turn.deniedCommands = event.deniedCommands.map(redactor::redact)
                 }
                 is RunnerEvent.TurnFailed -> {
-                    sessionId = event.sessionId
-                    turnId = event.turnId
+                    activeTurn = TurnIds(event.sessionId, event.turnId)
                     turn.turnId = event.turnId
                     turn.finished = true
                     turn.exitCode = event.exitCode
@@ -5189,8 +5201,7 @@ class Orchestrator(
                     }
                 }
                 is RunnerEvent.TurnInputRequired -> {
-                    sessionId = event.sessionId
-                    turnId = event.turnId
+                    activeTurn = TurnIds(event.sessionId, event.turnId)
                     turn.turnId = event.turnId
                     // Finished, so the reason is not replaced by "runner ended without a turn result".
                     turn.finished = true

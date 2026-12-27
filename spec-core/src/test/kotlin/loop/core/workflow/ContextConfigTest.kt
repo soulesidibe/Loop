@@ -85,7 +85,19 @@ class ContextConfigTest {
         for (model in geminiModels) {
             assertEquals(1_048_576L, ContextConfig.DEFAULT_WINDOWS[model], model)
         }
-        assertEquals(2 + geminiModels.size, ContextConfig.DEFAULT_WINDOWS.size)
+        assertEquals(1 + CLAUDE_MODELS.size + geminiModels.size, ContextConfig.DEFAULT_WINDOWS.size)
+    }
+
+    @Test
+    fun `the current Claude models ship their window of 1_000_000 tokens`() {
+        for (model in CLAUDE_MODELS) {
+            assertEquals(1_000_000L, ContextConfig.DEFAULT_WINDOWS[model], model)
+        }
+    }
+
+    @Test
+    fun `no shipped window is below the pinned Codex model's, so a runner with no known model keeps its prompt limit`() {
+        assertEquals(475_000L, ContextConfig.DEFAULT_WINDOWS.values.min())
     }
 
     @Test
@@ -278,5 +290,17 @@ class ContextConfigTest {
             ),
             assertIs<PreflightResult.Failed>(result).copy(source = null),
         )
+    }
+
+    private companion object {
+        val CLAUDE_MODELS =
+            listOf(
+                "anthropic/claude-fable-5-2",
+                "anthropic/claude-opus-5-6",
+                "anthropic/claude-opus-5-5",
+                "anthropic/claude-sonnet-5-6",
+                "anthropic/claude-sonnet-5-5",
+                "anthropic/claude-haiku-5-5",
+            )
     }
 }

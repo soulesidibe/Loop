@@ -9,7 +9,9 @@ import kotlinx.serialization.json.Json
  * the attempt, and through it the issue: no field of a request ever does. Since m5-16 every request is hostile
  * ([BrokerRules]): a key the protocol does not know, an `issue` or an `attempt_id` for example, is refused, and so is
  * a field that does not belong to the [tool]. [requestId] is required, and a replay of it changes nothing.
- * [expectIssueIds] can only refuse a request. [sessionId] and [turnId] are labels of the recorded event only.
+ * [expectIssueIds] can only refuse a request. [sessionId] and [turnId] are labels of the recorded event only, and only
+ * until the attempt's first turn started: from then on the broker records the turn it knows ([AttemptGrant.activeTurn]),
+ * since a tool process that lives across turns keeps the ids of the turn that spawned it.
  */
 @Serializable
 data class BrokerRequest(

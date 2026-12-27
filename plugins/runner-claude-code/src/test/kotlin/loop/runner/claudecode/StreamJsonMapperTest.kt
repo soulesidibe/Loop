@@ -630,6 +630,28 @@ class StreamJsonMapperTest {
     }
 
     @Test
+    fun `a result gives the window of each model its modelUsage names`() {
+        val real = lines("wake_turns_10c2f759").filterIsInstance<StreamLine.Result>().last()
+
+        assertEquals(mapOf("claude-haiku-5-5" to 1_000_000L, "claude-opus-5-5" to 1_000_000L), real.windows)
+    }
+
+    @Test
+    fun `a result without modelUsage, or with no usable window in it, gives no window`() {
+        listOf(
+            "",
+            ""","modelUsage":null""",
+            ""","modelUsage":{}""",
+            ""","modelUsage":{"m":{"inputTokens":1}}""",
+            ""","modelUsage":{"m":{"contextWindow":0},"n":3}""",
+        ).forEach { extra ->
+            val line = """{"type":"result","subtype":"success","is_error":false$extra}"""
+
+            assertEquals(emptyMap(), assertIs<StreamLine.Result>(StreamJsonMapper.parse(line)).windows, extra)
+        }
+    }
+
+    @Test
     fun `the real transcript holds a tool result line longer than 2000 characters, which Loop stores in full`() {
         val long = Fixtures.lines(REAL)[2]
 

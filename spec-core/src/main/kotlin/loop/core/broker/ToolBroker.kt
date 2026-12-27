@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import loop.api.AttemptId
 import loop.api.EventSink
+import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.SessionId
 import loop.api.TurnId
@@ -134,7 +135,10 @@ class ToolBroker(
         json: JsonObject,
         bytes: Int,
     ): BrokerReply {
-        val grant = json.string("token")?.let { grantOf(it) } ?: return BrokerReply.refused(NOT_LIVE, BrokerReply.EXIT_NOT_LIVE)
+        val live = json.string("token")?.let { grantOf(it) } ?: return BrokerReply.refused(NOT_LIVE, BrokerReply.EXIT_NOT_LIVE)
+        // Read once: a call that is still answered when the next turn starts belongs to the turn it came in.
+        val turn = live.activeTurn()
+        val grant = live.copy(activeTurn = { turn })
         // Loop-160: a token revoked while this request was on its way has no ledger any more.
         val ledger = ledgers.of(grant.attemptId) ?: return BrokerReply.refused(NOT_LIVE, BrokerReply.EXIT_NOT_LIVE)
         val call = Call(grant, json, BrokerRules.label(json.string("tool").orEmpty()), json.string("request_id"))
@@ -675,26 +679,30 @@ class ToolBroker(
         record(event(call.grant, call.json.string("session_id"), call.json.string("turn_id"), BrokerCall, data))
     }
 
+    /** An event of [grant]'s active turn; [sessionId] and [turnId], the client's, count only when no turn started yet. */
     private fun event(
         grant: AttemptGrant,
         sessionId: String?,
         turnId: String?,
         definition: EventDefinition,
         data: Map<String, String>,
-    ) = definition.event(
-        ts = clock.now(),
-        projectId = grant.projectId,
-        data = data,
-        runId = grant.runId,
-        issueId = grant.issueId,
-        issueIdentifier = grant.issueIdentifier,
-        attemptId = grant.attemptId,
-        sessionId = sessionId?.takeIf(::isLabel)?.let(::SessionId),
-        turnId = turnId?.takeIf(::isLabel)?.let(::TurnId),
-    )
+    ): RecordedEvent {
+        val turn = grant.activeTurn()
+        return definition.event(
+            ts = clock.now(),
+            projectId = grant.projectId,
+            data = data,
+            runId = grant.runId,
+            issueId = grant.issueId,
+            issueIdentifier = grant.issueIdentifier,
+            attemptId = grant.attemptId,
+            sessionId = if (turn != null) turn.sessionId else sessionId?.takeIf(::isLabel)?.let(::SessionId),
+            turnId = if (turn != null) turn.turnId else turnId?.takeIf(::isLabel)?.let(::TurnId),
+        )
+    }
 
     /** Records [event]; the failure, null when it was recorded. */
-    private suspend fun record(event: loop.api.RecordedEvent): Throwable? =
+    private suspend fun record(event: RecordedEvent): Throwable? =
         try {
             sink.record(event).exceptionOrNull()
         } catch (e: CancellationException) {

@@ -12,6 +12,8 @@ import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
 import loop.api.RunId
+import loop.api.SessionId
+import loop.api.TurnId
 import loop.core.approvals.ApprovalRequests
 import loop.core.approvals.DeniedAction
 import loop.core.orchestrator.QueuedRequest
@@ -61,6 +63,9 @@ class ToolBrokerTest {
 
     private val tokens = AttemptTokens()
 
+    /** The turn `loop run` runs now, as the grant reads it; null before the attempt's first turn started. */
+    private var activeTurn: TurnIds? = null
+
     private fun grant(): String {
         val attemptDir = dir.resolve("attempt").also { it.resolve(REQUESTS_DIR).createDirectories() }
         return tokens.grant(
@@ -74,9 +79,17 @@ class ToolBrokerTest {
                 definedStates = listOf("todo", "review", "needs_info"),
                 runner = "claude-code",
                 deny = listOf(DenyEntry("push_base", DenyClass.Violation, listOf("git push"))),
+                activeTurn = { activeTurn },
             ),
         )
     }
+
+    private fun turnIds(
+        thread: String,
+        turn: String,
+    ) = TurnIds(SessionId("$thread-$turn"), TurnId(turn))
+
+    private fun RecordedEvent.ids(): Pair<String?, String?> = sessionId?.value to turnId?.value
 
     /** What the approvals' deny list check was given, the action as the broker passed it on. */
     private val checked = mutableListOf<String>()
@@ -130,6 +143,53 @@ class ToolBrokerTest {
             assertEquals("default:t-1", event.issueId)
             assertEquals("s-1", event.sessionId?.value)
             assertEquals("t_1", event.turnId?.value)
+        }
+
+    @Test
+    fun `a call is recorded with the turn that runs, not with the ids its process got when it started`() =
+        runTest {
+            val token = grant()
+            val broker = broker()
+
+            // The tool process of a session that lives across turns keeps the ids of the turn that spawned it.
+            suspend fun comment(text: String) =
+                broker.send(BrokerRequest(token, BrokerTools.COMMENT, text = text, sessionId = "th1-t1", turnId = "t1"))
+
+            activeTurn = turnIds("th1", "t1")
+            comment("in turn 1")
+            activeTurn = turnIds("th1", "t2")
+            comment("in turn 2")
+            broker.send(BrokerRequest(token, BrokerTools.MOVE, state = "todo", sessionId = "th1-t1", turnId = "t1"))
+            // A rotation: a new thread, whose turn count starts again.
+            activeTurn = turnIds("th2", "t3")
+            comment("after the rotation")
+
+            assertEquals(listOf("th1-t1" to "t1", "th1-t2" to "t2", "th2-t3" to "t3"), recorded.map { it.ids() })
+            assertEquals(
+                listOf("th1-t1" to "t1", "th1-t2" to "t2", "th1-t2" to "t2", "th2-t3" to "t3"),
+                all.filter { it.kind == "broker_call" }.map { it.ids() },
+                "a refused call is recorded with its turn too",
+            )
+        }
+
+    @Test
+    fun `a call that ends after its turn did is recorded with the turn it came in`() =
+        runTest {
+            val token = grant()
+            activeTurn = turnIds("th1", "t1")
+            val approvals =
+                approvals(
+                    history = { project ->
+                        activeTurn = turnIds("th1", "t2")
+                        Result.success(all.filter { it.projectId == project })
+                    },
+                )
+
+            approvalBroker(approvals)
+                .send(BrokerRequest(token, BrokerTools.REQUEST_APPROVAL, action = "registry.npmjs.org", reason = "npm"))
+
+            assertEquals(turnIds("th1", "t2"), activeTurn, "the turn changed while the call ran")
+            assertEquals("th1-t1" to "t1", all.single { it.kind == "broker_call" }.ids())
         }
 
     @Test

@@ -8,11 +8,13 @@ import loop.api.Issue
 import loop.core.template.TemplateEngine
 import loop.core.workflow.PromptVariables
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
 import kotlin.io.path.createDirectories
 import kotlin.io.path.isDirectory
 import kotlin.io.path.setPosixFilePermissions
+import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -126,6 +128,83 @@ internal class InitCommandTest : InitCommandFixture() {
         assertContains(text, "    preset: agy\n")
         assertLoads(MAC)
     }
+
+    @Test
+    fun `read_home leaves out the folder of a native claude, whose name changes at each update`() {
+        gitRepository()
+        val claude = linked(home.resolve(".local/bin/claude"), home.resolve(".local/share/claude/versions/2.1.330"), MACH_O)
+
+        init("--yes", toolPaths = mapOf("claude" to claude))
+
+        assertEquals(listOf("~/.local/bin"), readHome())
+        assertContains(sandboxBlock(), "may read: the agent CLI.\n")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `a universal binary of claude is native too`() {
+        val claude = linked(home.resolve(".local/bin/claude"), home.resolve("apps/2.1.358/claude"), UNIVERSAL)
+
+        init("--yes", toolPaths = mapOf("claude" to claude))
+
+        assertEquals(listOf("~/.local/bin"), readHome())
+    }
+
+    @Test
+    fun `with no folder of the agent CLI, the comment of read_home names only the folders of the project`() {
+        gitRepository()
+        files("build.gradle.kts" to "")
+        val claude = linked(root.resolve("opt/bin/claude"), home.resolve("apps/2.1.358/claude"), MACH_O)
+
+        init("--yes", toolPaths = mapOf("claude" to claude))
+
+        assertEquals(listOf("~/Library/Java/JavaVirtualMachines"), readHome())
+        assertContains(sandboxBlock(), "  # Folders of your home the sandboxed processes may read: the JDKs.\n")
+        assertLoads(MAC)
+    }
+
+    @Test
+    fun `read_home keeps the folder of a claude that is a script, which reads the files beside it`() {
+        val script = "#!/usr/bin/env node\n".toByteArray()
+        val claude = linked(home.resolve(".npm/bin/claude"), home.resolve(".npm/lib/node_modules/claude-code/cli.js"), script)
+
+        init("--yes", toolPaths = mapOf("claude" to claude))
+
+        assertEquals(listOf("~/.npm/bin", "~/.npm/lib/node_modules/claude-code"), readHome())
+        files("build.gradle.kts" to "")
+        init("--force", "--yes", toolPaths = mapOf("claude" to claude))
+        assertContains(sandboxBlock(), "may read: the agent CLI and the JDKs.\n")
+    }
+
+    @Test
+    fun `read_home keeps the folder of a native codex and of a native agy`() {
+        listOf("codex", "agy").forEach { name ->
+            val cli = linked(home.resolve(".local/bin/$name"), home.resolve("apps/$name/1.5.26/$name"), MACH_O)
+
+            init("--force", "--yes", tools = emptySet(), toolPaths = mapOf(name to cli))
+
+            assertEquals(listOf("~/.local/bin", "~/apps/$name/1.5.26"), readHome(), name)
+        }
+    }
+
+    /** The file [real] with [content], and [link] to it, as an installer leaves an agent CLI. */
+    private fun linked(
+        link: Path,
+        real: Path,
+        content: ByteArray,
+    ): Path {
+        real.parent.createDirectories()
+        real.writeBytes(content)
+        link.parent.createDirectories()
+        return Files.createSymbolicLink(link, real)
+    }
+
+    /** The folders of `read_home` in the written workflow, in its order. */
+    private fun readHome(): List<String> =
+        Regex("""(?m)^    - (.+)$""")
+            .findAll(sandboxBlock().substringAfter("  read_home:\n", "").substringBefore("\n  #"))
+            .map { it.groupValues[1] }
+            .toList()
 
     @Test
     fun `no agent CLI on the PATH names claude code with a comment to install it`() {
@@ -613,5 +692,11 @@ internal class InitCommandTest : InitCommandFixture() {
         assertEquals(0, result.statusCode, result.output)
         assertContains(written(), "  git: clone\n")
         assertFalse("Clone workspaces need git" in result.stdout, result.output)
+    }
+
+    private companion object {
+        /** The first bytes of a 64 bit Mach-O file, and of a universal one, as macOS writes them. */
+        val MACH_O = byteArrayOf(0xCF.toByte(), 0xFA.toByte(), 0xED.toByte(), 0xFE.toByte(), 0x0C)
+        val UNIVERSAL = byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte(), 0x00)
     }
 }

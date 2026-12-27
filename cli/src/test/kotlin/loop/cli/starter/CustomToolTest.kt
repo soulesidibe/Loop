@@ -230,7 +230,7 @@ internal class CustomToolTest : InitCommandFixture() {
         assertContains(
             sandboxBlock(),
             """
-            |  # Folders of your home the sandboxed processes may read: the agent CLI and mix.
+            |  # Folders of your home the sandboxed processes may read: mix.
             |  read_home:
             |    - ~/shims
             |    - ~/installs/elixir/1.19/bin

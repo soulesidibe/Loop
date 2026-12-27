@@ -140,7 +140,7 @@ internal class GoProjectTest : InitCommandFixture() {
 
         init("--yes", toolPaths = mapOf("go" to go))
         assertContains(sandboxBlock(), "    - ~/sdk/go1.27.5\n")
-        assertContains(sandboxBlock(), "the agent CLI and Go.")
+        assertContains(sandboxBlock(), "may read: Go.")
 
         val link = home.resolve("bin").createDirectories().resolve("go")
         Files.createSymbolicLink(link, go)

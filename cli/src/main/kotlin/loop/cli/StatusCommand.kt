@@ -686,7 +686,7 @@ class StatusCommand(
 
         /** m4-02: the note of a running session whose [model] has no window, null for a runner that named none. */
         fun noWindow(model: String?): String =
-            (model?.let { "no window for $it in context.windows" } ?: "the runner named no model") +
+            (model?.let { "no window for $it in context.windows or from its runner" } ?: "the runner named no model") +
                 ", so the soft and hard limits do not hold for this session"
 
         const val STATE_WIDTH = 10

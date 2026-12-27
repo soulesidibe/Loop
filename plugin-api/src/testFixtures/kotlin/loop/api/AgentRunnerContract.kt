@@ -173,6 +173,7 @@ public abstract class AgentRunnerContract {
                         is RunnerEvent.Usage -> event.sessionId to event.turnId
                         is RunnerEvent.UsageEstimate -> event.sessionId to event.turnId
                         is RunnerEvent.ContextUsage -> event.sessionId to event.turnId
+                        is RunnerEvent.ContextWindow -> event.sessionId to event.turnId
                         is RunnerEvent.RateLimit -> event.sessionId to event.turnId
                         is RunnerEvent.WakeTurn -> event.sessionId to event.turnId
                         is RunnerEvent.PolicyDenied -> event.sessionId to event.turnId
