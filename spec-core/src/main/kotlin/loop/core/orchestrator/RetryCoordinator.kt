@@ -14,6 +14,7 @@ import loop.api.RecordedEvent
 import loop.api.RetryState
 import loop.api.RetryStates
 import loop.api.RunId
+import loop.core.channel.ApproverMentions
 import loop.core.events.EventDefinition
 import loop.core.events.HumanTouched
 import loop.core.events.IssueCommented
@@ -85,6 +86,13 @@ internal class RetryCoordinator(
     private val retryEventsBefore: suspend () -> Result<List<RecordedEvent>> = { Result.success(emptyList()) },
     /** m4-30: runs once per park, with the park and why, to tell a human; a restart reads parks and never calls it. */
     private val onParked: suspend (ParkedIssue, String) -> Unit = { _, _ -> },
+    /**
+     * Loop-640: the approvers the comment of a park mentions, by issue id, null when the tracker does not post as a bot of
+     * its own: then only a `split_issue` park comments, as before.
+     */
+    private val mentioned: (String) -> List<String>? = { null },
+    /** How the issue of an id and an identifier is named in a command of a comment. */
+    private val shownAs: (String, String) -> String = { _, identifier -> identifier },
 ) {
     private val queue = RetryQueue()
 
@@ -697,26 +705,41 @@ internal class RetryCoordinator(
             fields = mapOf<String, Any?>("park_reason" to reason.wire) + (data - "error"),
             reason = data["error"] ?: reason.wire,
         )
-        if (reason == ParkReason.SplitIssue) commentSplit(issue, data, attemptId, now)
+        commentPark(issue, reason, data, attemptId, now)
         reacted -= issue.id
         onParked(record, data["error"]?.let { "${reason.wire}: $it" } ?: reason.wire)
     }
 
     /**
-     * m3-12: a `split_issue` park tells a human on the issue, as `loop`, with the finding "split this issue". A failed
-     * comment is logged at warn; the issue stays parked.
+     * Tells a human on the issue, as `loop`, that it is parked for [reason]: a `split_issue` park always, with the finding
+     * "split this issue" (m3-12), any other one only when the comment can mention an approver (Loop-640). A failed comment
+     * is logged at warn; the issue stays parked.
      */
-    private suspend fun commentSplit(
+    private suspend fun commentPark(
         issue: Issue,
+        reason: ParkReason,
         data: Map<String, String>,
         attemptId: AttemptId?,
         now: Instant,
     ) {
-        val text = splitComment(issue.identifier, data[IssueParked.WITHOUT_PROGRESS]?.toIntOrNull() ?: SPLIT_AFTER)
+        val approvers = mentioned(issue.id)
+        val split = reason == ParkReason.SplitIssue
+        if (!split && ApproverMentions.line(approvers) == null) return
+        val said =
+            if (split) {
+                splitComment(issue.identifier, data[IssueParked.WITHOUT_PROGRESS]?.toIntOrNull() ?: SPLIT_AFTER)
+            } else {
+                ParkComment.text(reason, data, shownAs(issue.id, issue.identifier))
+            }
+        val text = ApproverMentions.appended(said, approvers)
         val failure = safely { tracker.addComment(issue, IssueComment(LOOP_AUTHOR, now, text)) }.exceptionOrNull()
         if (failure == null) {
             val event =
-                mapOf(Tracker.CHARS to text.length.toString(), Tracker.BY to Tracker.BY_HOST, Tracker.REASON to IssueCommented.SPLIT_ISSUE)
+                mapOf(
+                    Tracker.CHARS to text.length.toString(),
+                    Tracker.BY to Tracker.BY_HOST,
+                    Tracker.REASON to if (split) IssueCommented.SPLIT_ISSUE else IssueCommented.PARKED,
+                )
             record(issue.id, issue.identifier, IssueCommented, event, attemptId)
         } else {
             log.log(
@@ -724,7 +747,7 @@ internal class RetryCoordinator(
                 "issue",
                 LogOutcome.FAILED,
                 context(issue.id, issue.identifier, attemptId),
-                reason = "cannot comment the split_issue park: ${failure.describe()}",
+                reason = "cannot comment the ${reason.wire} park: ${failure.describe()}",
             )
         }
     }

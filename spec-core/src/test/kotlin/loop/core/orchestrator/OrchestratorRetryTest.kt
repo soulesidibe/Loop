@@ -23,6 +23,7 @@ import loop.api.TrackerError
 import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.workflow.AgentConfig
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.PreflightCheck
 import loop.core.workflow.PreflightResult
@@ -365,6 +366,94 @@ class OrchestratorRetryTest {
                 ),
                 parked.records.values.single(),
             )
+        }
+
+    @Test
+    fun `Loop-640 as a GitHub App a park comments its reason with the approvers and no error text, with a token nothing`() =
+        runTest {
+            for (app in listOf(false, true)) {
+                val sink = FakeSink()
+                val tracker = FakeTracker(listOf(issue("m1-02"))).apply { thread = EmptyThread(app) }
+                val base = workflow(maxAttempts = 1)
+                val workflow = base.copy(config = base.config.copy(channel = ChannelConfig(approvers = listOf("alice", "bob"))))
+                val orchestrator = orchestrator(tracker, sink = sink, workflow = workflow)
+
+                orchestrator.tick()
+                advanceTimeBy(1000)
+                orchestrator.tick()
+
+                assertEquals(
+                    "exit_code=1",
+                    sink
+                        .ofKind("issue_parked")
+                        .single()
+                        .data["error"],
+                )
+                if (!app) {
+                    assertEquals(emptyList(), tracker.comments)
+                    continue
+                }
+                val (issueId, comment) = tracker.comments.single()
+                assertEquals(ISSUE_ID, issueId)
+                assertEquals(
+                    ParkComment.text(ParkReason.MaxAttempts, mapOf("failures" to "1"), "m1-02") +
+                        "\n\nFor the approvers: @alice, @bob.",
+                    comment.text,
+                )
+                assertFalse("exit_code" in comment.text, comment.text)
+                val commented = sink.ofKind("issue_commented").single()
+                assertEquals(mapOf("chars" to comment.text.length.toString(), "by" to "host", "reason" to "parked"), commented.data)
+            }
+        }
+
+    @Test
+    fun `Loop-640 the comment of each park says its reason in plain words, how to resume, and never the error`() {
+        val data =
+            mapOf(
+                "error" to "cannot read /Users/me/secret.txt",
+                "failures" to "5",
+                "budget" to "per_day_usd",
+                "no_progress" to "3",
+                "rotations" to "1",
+            )
+        val reasons =
+            mapOf(
+                ParkReason.MaxAttempts to "5 attempts in a row failed",
+                ParkReason.Budget to "it passed a spend budget, `per_day_usd`",
+                ParkReason.MaxContinuations to "3 attempts in a row ended without progress on the issue",
+                ParkReason.Unverified to "Loop could not verify its result, so it delivered nothing",
+                ParkReason.MaxRotations to "the agent's session was full again after 1 rotation",
+                ParkReason.BaseChanged to "its base branch changed after its work started from another one",
+                ParkReason.Audit to "the audit found an action no agent may take, so look at it before you resume",
+            )
+        for ((reason, words) in reasons) {
+            val text = ParkComment.text(reason, data, "gh:12")
+            assertTrue(text.startsWith("Loop parked this issue: $words.\n\n"), text)
+            assertTrue("`loop trace gh:12`" in text && "`loop resume gh:12`" in text, text)
+            assertFalse("secret.txt" in text, text)
+        }
+        assertTrue("acceptance commands" in ParkComment.text(ParkReason.Unverified, data, "gh:12"))
+        assertTrue("Retarget or close its open pull request" in ParkComment.text(ParkReason.BaseChanged, data, "gh:12"))
+    }
+
+    @Test
+    fun `Loop-640 a park whose comment fails stays parked`() =
+        runTest {
+            val sink = FakeSink()
+            val parked = FakeParkedIssues()
+            val tracker =
+                FakeTracker(listOf(issue("m1-02"))).apply {
+                    thread = EmptyThread(true)
+                    commentFailure = TrackerError.Unavailable(IOException("connection reset"))
+                }
+            val base = workflow(maxAttempts = 1)
+            val workflow = base.copy(config = base.config.copy(channel = ChannelConfig(approvers = listOf("alice"))))
+
+            orchestrator(tracker, sink = sink, parked = parked, workflow = workflow).tick()
+
+            assertEquals(1, parked.records.size)
+            assertEquals(emptyList(), sink.ofKind("issue_commented"))
+            assertTrue(logLines.any { "cannot comment the max_attempts park" in it }, logLines.toString())
         }
 
     @Test

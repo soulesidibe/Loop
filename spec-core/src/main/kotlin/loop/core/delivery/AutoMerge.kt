@@ -250,7 +250,7 @@ object AutoMerge {
 
     /**
      * The [AutoMergeCondition.NO_CHANGE_REQUEST] condition on the [reviews] of pull request [number] (bl-265), null when
-     * it holds. Among the reviews of an author whose association is in [trusted], the latest decisive review of each
+     * it holds. Among the reviews of an author whose association is in [trusted] or whose login is in [logins], the latest decisive review of each
      * reviewer counts, as the `changes_requested` reaction reads it: one that requests changes, on any head, fails the
      * condition, naming the reviewer, the commit and the review. A later approval or a dismissal clears it, a comment
      * does not, as on GitHub. Reviews that cannot be read fail it, closed.
@@ -259,6 +259,7 @@ object AutoMerge {
         number: Long,
         reviews: Result<PullRequestReviews>,
         trusted: Set<String>,
+        logins: Set<String> = emptySet(),
     ): FailedCondition? {
         val read =
             reviews.getOrElse { error ->
@@ -269,7 +270,7 @@ object AutoMerge {
             }
         val standing =
             ChangesRequestedReaction
-                .latestDecisive(read, trusted)
+                .latestDecisive(read, trusted, logins)
                 .filter { it.state.uppercase() == CHANGES_REQUESTED }
                 .sortedBy { it.id }
         if (standing.isEmpty()) return null

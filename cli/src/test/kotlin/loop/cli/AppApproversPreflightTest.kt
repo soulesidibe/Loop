@@ -130,4 +130,20 @@ class AppApproversPreflightTest {
         val later = (passed.exceptionOrNull() as? StartupFailure)?.sentence.orEmpty()
         assertTrue("channel.approvers" !in later, later)
     }
+
+    @Test
+    fun `Loop-640 a reload that changes the approvers of an App warns that author trust waits for a restart`() {
+        fun channel(logins: String) = "channel:\n  kind: terminal\n  approvers: [$logins]\n"
+        val previous = load(app, channel("octocat"))
+
+        assertEquals(
+            listOf(
+                "channel.approvers changed, Loop mentions and obeys the new approvers now, but it keeps trusting the issues and " +
+                    "comments of the approvers it started with until loop run is restarted",
+            ),
+            reloadWarnings(previous, load(app, channel("octocat, hubot")), env),
+        )
+        assertEquals(emptyList(), reloadWarnings(previous, load(app, channel("Octocat")), env), "the same login in another case")
+        assertEquals(emptyList(), reloadWarnings(load(token, channel("octocat")), load(token, channel("hubot")), env), "a token")
+    }
 }

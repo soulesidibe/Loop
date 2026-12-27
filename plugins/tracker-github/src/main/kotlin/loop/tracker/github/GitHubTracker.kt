@@ -51,6 +51,8 @@ class GitHubTracker(
     clients: GitHubClients = GitHubClients(transport, clock),
     /** Gets one operator warning for a malformed `Area:` line of an issue (m4-17), the first time it is read, see [GitHubArea]. */
     private val onWarning: (String) -> Unit = {},
+    /** `channel.approvers` (Loop-640): trusted by login, whatever their association, when Loop posts as a GitHub App. */
+    approvers: List<String> = emptyList(),
 ) : TrackerAdapter {
     init {
         require(pageSize in 1..MAX_PAGE_SIZE) { "pageSize must be 1 to $MAX_PAGE_SIZE, got $pageSize" }
@@ -70,6 +72,17 @@ class GitHubTracker(
     private val scope = settings.scopeLabels.map { it.lowercase() }
 
     private val trusted = settings.trustedAssociations.map { it.uppercase() }.toSet()
+
+    /**
+     * The logins trusted beside [trusted], lower case (Loop-640): the approvers when Loop posts as a GitHub App, to which
+     * GitHub tells a private organization membership as `CONTRIBUTOR` or `NONE`. None with a token.
+     */
+    private val trustedLogins =
+        if (settings.app == null) {
+            emptySet()
+        } else {
+            approvers.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        }
 
     /**
      * The malformed `Area:` line each issue was last warned about, by issue number, as its line number and fingerprint
@@ -144,7 +157,8 @@ class GitHubTracker(
      * read is asked for anyway. Blank comments are left out, and an issue with no other comment is returned as is.
      * A comment whose `author_association` is missing or outside `trusted_associations` is left out too (bl-157):
      * the section then opens with one line that counts them, and shows nothing of their text or author. A comment by
-     * the bot login of the tracker's GitHub App is Loop's own and always kept (op-07).
+     * the bot login of the tracker's GitHub App is Loop's own and always kept (op-07), and so is one of an approver when
+     * Loop posts as the App (Loop-640).
      */
     override suspend fun completeIssue(issue: Issue): Result<Issue> =
         catching {
@@ -163,7 +177,7 @@ class GitHubTracker(
             val (kept, untrusted) =
                 items
                     .mapIndexed { index, element -> comment(element) ?: throw TrackerError.Malformed("$url, comment $index") }
-                    .partition { isTrusted(it.association) || isBot(it.comment.author, bot) }
+                    .partition { isTrusted(it.association) || isTrustedLogin(it.comment.author, bot) }
             val blocks = kept.map { it.comment }.sortedBy { it.at }.mapNotNull(::formatComment)
             if (blocks.isEmpty() && untrusted.isEmpty()) return@catching issue
             val hidden =
@@ -480,7 +494,7 @@ class GitHubTracker(
     /**
      * The issue [item] as Loop reads it, null when it has no number, title or state. Its author is trusted when its
      * `author_association` is in `trusted_associations` (bl-157) or when it is [bot], the login of the tracker's GitHub
-     * App, whose follow-up issues are Loop's own (op-07).
+     * App, whose follow-up issues are Loop's own (op-07), or an approver of a Loop that posts as the App (Loop-640).
      */
     private fun normalize(
         item: JsonObject,
@@ -525,7 +539,7 @@ class GitHubTracker(
             blockedBy = emptyList(),
             blockedReason =
                 if (isTrusted(association) ||
-                    isBot(item.author(), bot)
+                    isTrustedLogin(item.author(), bot)
                 ) {
                     null
                 } else {
@@ -601,11 +615,14 @@ class GitHubTracker(
     /** True when [association] is in `trusted_associations`; a missing one never is (bl-157). */
     private fun isTrusted(association: String?): Boolean = association != null && association in trusted
 
-    /** True when [login] is [bot], the login of the tracker's GitHub App (op-07); never when there is no App. */
-    private fun isBot(
+    /**
+     * True when [login] is [bot], the login of the tracker's GitHub App (op-07), or one of [trustedLogins] (Loop-640);
+     * never when there is no App.
+     */
+    private fun isTrustedLogin(
         login: String?,
         bot: String?,
-    ): Boolean = bot != null && login != null && login.equals(bot, ignoreCase = true)
+    ): Boolean = login != null && ((bot != null && login.equals(bot, ignoreCase = true)) || login.lowercase() in trustedLogins)
 
     /** The login of the issue's author, null when GitHub gives none. */
     private fun JsonObject.author(): String? = (this["user"] as? JsonObject)?.string("login")?.trim()?.takeIf { it.isNotEmpty() }

@@ -369,7 +369,8 @@ fun trackerFor(
     requiredLabels: () -> List<String> = { workflow.requiredLabels },
     plugins: TrackerPlugins = TrackerPlugins.classpath,
     gitHub: GitHubClients = GitHubClients(),
-): TrackerAdapter = adapterFor(workflow.trackers.primary, loopHome, onWarning, onMalformed, requiredLabels, plugins, gitHub)
+): TrackerAdapter =
+    adapterFor(workflow.trackers.primary, loopHome, onWarning, onMalformed, requiredLabels, plugins, gitHub, approversOf(workflow))
 
 /**
  * m4-11: the [TrackerRegistry] of [workflow], each tracker built by its plugin like [trackerFor] builds the primary
@@ -393,8 +394,13 @@ fun trackerRegistryFor(
     gitHub: GitHubClients = GitHubClients(),
 ): TrackerRegistry =
     TrackerRegistry.build(workflow.trackers) { entry ->
-        adapterFor(entry, loopHome, onWarning, onMalformed, { requiredLabels(entry.id) }, plugins, gitHub)
+        adapterFor(entry, loopHome, onWarning, onMalformed, { requiredLabels(entry.id) }, plugins, gitHub, approversOf(workflow))
     }
+
+/** The logins of `channel.approvers` of [workflow], which a tracker that posts as a GitHub App trusts (Loop-640). */
+private fun approversOf(workflow: WorkflowFile): List<String> =
+    workflow.config.channel.approvers
+        .orEmpty()
 
 /** The adapter of [entry] by its plugin; the GitHub plugin builds it over [gitHub], the run's clients (m4-48). */
 private fun adapterFor(
@@ -405,9 +411,11 @@ private fun adapterFor(
     requiredLabels: () -> List<String>,
     plugins: TrackerPlugins,
     gitHub: GitHubClients,
+    approvers: List<String>,
 ): TrackerAdapter {
     val provider = plugins.provider(entry.kind) ?: throw IllegalStateException(plugins.unsupported(entry.kind))
-    val context = TrackerContext(entry.dir, loopHome.resolve("locks"), onMalformed, onWarning, requiredLabels, entry.activeStates)
+    val locks = loopHome.resolve("locks")
+    val context = TrackerContext(entry.dir, locks, onMalformed, onWarning, requiredLabels, entry.activeStates, approvers)
     return if (provider is GitHubTrackerProvider) {
         provider.create(
             entry.settings,
@@ -1115,7 +1123,23 @@ fun reloadWarnings(
     val guard = guardWarning(reloaded, env)?.takeIf { it != guardWarning(previous, env) }
     // Loop-469: so is a comment reader that cannot run.
     val reader = commentReaderWarning(reloaded, env)?.takeIf { it != commentReaderWarning(previous, env) }
-    return tracker + unknown + short + listOfNotNull(guard, reader)
+    return tracker + listOfNotNull(approversWarning(previous, reloaded)) + unknown + short + listOfNotNull(guard, reader)
+}
+
+/**
+ * Loop-640: the warning of a reload that changes `channel.approvers` while a tracker posts as a GitHub App. Mentions and
+ * approvals read the new list at once, but the tracker trusts the authors it was built with. Null when nothing changes.
+ */
+private fun approversWarning(
+    previous: WorkflowFile,
+    reloaded: WorkflowFile,
+): String? {
+    if (previous.trackers.all.none { (it.settings as? GitHubTrackerSettings)?.app != null }) return null
+
+    fun logins(workflow: WorkflowFile) = approversOf(workflow).map { it.trim().lowercase() }.toSet()
+    if (logins(previous) == logins(reloaded)) return null
+    return "channel.${ChannelConfig.APPROVERS} changed, Loop mentions and obeys the new approvers now, but it keeps trusting the " +
+        "issues and comments of the approvers it started with until loop run is restarted"
 }
 
 private fun secretRefs(

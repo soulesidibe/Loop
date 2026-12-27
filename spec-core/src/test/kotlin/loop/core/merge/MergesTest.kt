@@ -46,6 +46,7 @@ import loop.core.events.MergeCheckStarted
 import loop.core.events.MergeRiskAssessed
 import loop.core.events.PullRequestMerged
 import loop.core.log.KeyValueLog
+import loop.core.orchestrator.EmptyThread
 import loop.core.orchestrator.FIXED_NOW
 import loop.core.orchestrator.FakeSink
 import loop.core.orchestrator.FakeTracker
@@ -67,6 +68,7 @@ import loop.core.waiting.WaitKeys
 import loop.core.waiting.Waits
 import loop.core.workflow.AgentConfig
 import loop.core.workflow.AutoMergeConfig
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
 import loop.core.workflow.DeliveryConfig
@@ -462,6 +464,9 @@ class MergesTest {
         var reviewerOf: RiskReviewer? = reviewer
         var woken = 0
 
+        /** Loop-640: the logins whose reviews the gate trusts whatever their association. */
+        var trustedLogins: Set<String> = emptySet()
+
         /** The verdict of the verification the approval rests on, for the gate's `verified` condition. */
         val verdict =
             RecordedEvent(
@@ -495,6 +500,7 @@ class MergesTest {
                     newId = { "r${++next}" },
                     projectId = PROJECT,
                     runId = RunId("r1"),
+                    trustedLogins = { trustedLogins },
                 )
             return Merges(
                 waits = waits,
@@ -1171,6 +1177,42 @@ class MergesTest {
             assertEquals("low", data[AutoMergeFallback.BAND], "the review still ran, so the fallback carries a band")
             assertContains(comment, "- no_change_request: $reason")
             assertEquals(1, setup.remote.reviewReads)
+        }
+
+    @Test
+    fun `Loop-640 a change request of a trusted login vetoes the auto merge whatever its association`() =
+        runTest {
+            val request = reviewed(review(11, "Ada", "CHANGES_REQUESTED", MERGED, association = "CONTRIBUTOR"))
+            val stranger = autoSetup().apply { remote.reviews = request }
+            assertEquals(MergeWait.Ended, runOnce(stranger), "an untrusted change request stops nothing")
+
+            val setup =
+                autoSetup().apply {
+                    remote.reviews = request
+                    trustedLogins = setOf("ada")
+                }
+
+            val (data, _) = fallBack(setup)
+
+            assertEquals("no_change_request", data[AutoMergeFallback.CONDITIONS])
+        }
+
+    @Test
+    fun `Loop-640 with the comment channel off a fall back mentions the approvers only as a GitHub App`() =
+        runTest {
+            val comments =
+                listOf(false, true).map { app ->
+                    val setup = autoSetup()
+                    val config = setup.workflow.config
+                    setup.workflow = setup.workflow.copy(config = config.copy(channel = ChannelConfig(approvers = listOf("alice", "bob"))))
+                    setup.tracker.thread = EmptyThread(app)
+                    setup.recheck.during = { setup.located = Result.success(null) }
+                    fallBack(setup).second
+                }
+
+            assertFalse("For the approvers" in comments[0], comments[0])
+            assertEquals(comments[0].trim() + "\n\nFor the approvers: @alice, @bob.", comments[1])
+            assertFalse("loop:" in comments[1], comments[1])
         }
 
     @Test

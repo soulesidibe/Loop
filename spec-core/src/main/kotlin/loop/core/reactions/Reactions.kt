@@ -70,14 +70,27 @@ class Reactions(
     mergeChecksBefore: suspend () -> Result<List<RecordedEvent>> = { Result.success(emptyList()) },
     /** m4-37: tells the human that a pull request is approved and green. */
     approvedGreen: suspend (Wait.Approval, String, String?, Instant) -> Unit = { _, _, _, _ -> },
+    /** Loop-640: the logins, lower case, whose reviews of an issue's pull request count whatever their association. */
+    trustedLogins: (String) -> Set<String> = { emptySet() },
 ) {
     /** m4-36: the `changes_requested` reaction, polled with the same floor and the same client. */
     private val changesRequested =
-        ChangesRequestedReaction(reactionsBefore, record, sendBack, escalate, contextOf, log, redactor, clock, io)
+        ChangesRequestedReaction(reactionsBefore, record, sendBack, escalate, contextOf, log, redactor, clock, io, trustedLogins)
 
     /** m4-37: the `approved_green` reaction, polled with the same floor and the same client. */
     private val approvedGreenReaction =
-        ApprovedGreenReaction(reactionsBefore, mergeChecksBefore, record, approvedGreen, contextOf, log, redactor, clock, io)
+        ApprovedGreenReaction(
+            reactionsBefore,
+            mergeChecksBefore,
+            record,
+            approvedGreen,
+            contextOf,
+            log,
+            redactor,
+            clock,
+            io,
+            trustedLogins,
+        )
 
     /** When each watched pull request was last polled in this process, by issue id. */
     private val polls = mutableMapOf<String, Instant>()

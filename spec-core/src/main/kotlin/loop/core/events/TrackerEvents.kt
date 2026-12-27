@@ -100,6 +100,12 @@ object IssueCommented : EventDefinition("issue_commented") {
     /** m3-12: the comment of a `split_issue` park. */
     const val SPLIT_ISSUE = IssueParked.SPLIT_ISSUE
 
+    /** Loop-640: the comment of any other park, which mentions the approvers when Loop posts as a GitHub App. */
+    const val PARKED = "parked"
+
+    /** Loop-640: the comment that says a delivery failed and its result waits for approval again. */
+    const val DELIVERY_FAILED = "delivery_failed"
+
     /** m4-31: the comment of an agent's `ask`, its question for a human. */
     const val QUESTION = "question"
 
@@ -124,6 +130,8 @@ object IssueCommented : EventDefinition("issue_commented") {
         CI -> "commented why CI did not let it merge"
         DELIVERABLE -> "commented the deliverable files of its verified result"
         SPLIT_ISSUE -> "commented that it should be split"
+        PARKED -> "commented why it is parked"
+        DELIVERY_FAILED -> "commented why its delivery failed"
         QUESTION -> "commented the agent's question for a human"
         else -> "commented${Tracker.humanBy(data)}"
     }

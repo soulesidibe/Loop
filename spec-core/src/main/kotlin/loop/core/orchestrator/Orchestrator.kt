@@ -78,6 +78,7 @@ import loop.core.broker.AttemptGrant
 import loop.core.broker.BrokerEnv
 import loop.core.broker.TurnIds
 import loop.core.channel.ApprovalReading
+import loop.core.channel.ApproverMentions
 import loop.core.channel.CommentAnswers
 import loop.core.channel.CommentApprovals
 import loop.core.channel.CommentReader
@@ -94,6 +95,7 @@ import loop.core.delivery.AutoMerge
 import loop.core.delivery.CloneDelivery
 import loop.core.delivery.DeliveryFacts
 import loop.core.delivery.DeliveryOutcome
+import loop.core.delivery.EvidenceSummary
 import loop.core.delivery.IssueBase
 import loop.core.delivery.MergeCheck
 import loop.core.delivery.PullRequestDelivery
@@ -621,6 +623,7 @@ class Orchestrator(
                     newId = newId,
                     projectId = projectId,
                     runId = runId,
+                    trustedLogins = ::trustedLogins,
                 ),
             workflow = { effective },
             rejected = { rejected },
@@ -665,6 +668,7 @@ class Orchestrator(
             escalate = notices::changesRequested,
             mergeChecksBefore = mergeChecksBefore,
             approvedGreen = notices::approvedGreen,
+            trustedLogins = ::trustedLogins,
         )
     }
 
@@ -807,9 +811,10 @@ class Orchestrator(
             ::onTerminalRetryDropped,
             retryStates,
             retryEventsBefore,
-        ) { park, reason ->
-            notices.parked(park, reason)
-        }
+            onParked = { park, reason -> notices.parked(park, reason) },
+            mentioned = { issueId -> mentioned(issueId, effective.config.channel.approvers) },
+            shownAs = { issueId, identifier -> IssueIdDisplay.of(effective.trackers).name(issueId, identifier) },
+        )
 
     /**
      * m4-30: the notices to a human of a park and of an approval wait, through [channel] and `hooks.on_human_needed`, as
@@ -918,6 +923,13 @@ class Orchestrator(
         issueId: String,
         approvers: List<String>?,
     ): List<String>? = approvers?.takeIf { tracker.commentThread(issueId)?.postsAsBot == true }
+
+    /**
+     * Loop-640: the logins trusted beside the author associations for the issue [issueId], lower case: the approvers when
+     * its tracker posts as a GitHub App, which GitHub often tells `CONTRIBUTOR` for a private organization membership.
+     */
+    private fun trustedLogins(issueId: String): Set<String> =
+        mentioned(issueId, effective.config.channel.approvers).orEmpty().map { it.trim().lowercase() }.toSet()
 
     /** op-04: true when the comment channel is on and the tracker of the issue [issueId] has a comment thread, GitHub. */
     private fun requestChannelOn(issueId: String): Boolean = effective.config.channel.comments && tracker.commentThread(issueId) != null
@@ -1532,7 +1544,8 @@ class Orchestrator(
         for (issue in issues) {
             if (issue.labels.any { it.normalized() == NEEDS_INFO_LABEL } || !bounced.add(issue.id)) continue
             val context = pollContext.copy(issueId = issue.id, issueIdentifier = issue.identifier)
-            val text = notReadyComment(missing.getValue(issue.id))
+            val approvers = mentioned(issue.id, effective.config.channel.approvers)
+            val text = ApproverMentions.appended(notReadyComment(missing.getValue(issue.id)), approvers)
             withContext(io) { tracker.addComment(issue, IssueComment(LOOP_AUTHOR, clock.now(), text)) }.fold(
                 onSuccess = {
                     recordIssueEvent(
@@ -6170,7 +6183,7 @@ class Orchestrator(
                 val reason = redactor.redact(stale).take(REASON_MAX)
                 recordWaitEvent(wait, DeliveryFailed, mapOf(Delivery.STEP to PlainWorkspace.STEP_FINGERPRINT, Delivery.REASON to reason))
                 log.log(LogLevel.WARN, DELIVERY, LogOutcome.FAILED, context, reason = "cannot deliver the approved result: $reason")
-                clearApproval(wait, "${PlainWorkspace.STEP_FINGERPRINT}: $reason")
+                clearApproval(wait, PlainWorkspace.STEP_FINGERPRINT, reason)
                 return false
             }
         }
@@ -6250,7 +6263,10 @@ class Orchestrator(
                 ).takeUnless { merges }
         val record: suspend (EventDefinition, Map<String, String>) -> Unit = { definition, data -> recordWaitEvent(wait, definition, data) }
         // Loop-221: the pull request targets the base the approval wait holds, the issue's from its first dispatch.
-        val outcome = pullRequestDelivery(effective.withBase(wait.base), record).deliver(facts, handoff)
+        // Loop-640: a pull request Loop goes on to merge by itself asks nobody to review it. One that falls back mentions
+        // the approvers in its comment.
+        val mergesAlone = merges && wait.approvedBy == AutoMerge.AUTO && tracker.commentThread(wait.issueId)?.postsAsBot == true
+        val outcome = pullRequestDelivery(effective.withBase(wait.base), record, askReview = !mergesAlone).deliver(facts, handoff)
         if (outcome is DeliveryOutcome.Delivered && merges) return startMergeWait(wait, outcome.pullRequest)
         if (outcome is DeliveryOutcome.Delivered) {
             log.log(LogLevel.INFO, DELIVERY, LogOutcome.COMPLETED, context, mapOf("to" to to))
@@ -6267,7 +6283,7 @@ class Orchestrator(
             is DeliveryOutcome.Failed -> {
                 val reason = "cannot deliver the approved result, ${outcome.step}: ${outcome.reason}"
                 log.log(LogLevel.WARN, DELIVERY, LogOutcome.FAILED, context, reason = reason)
-                clearApproval(wait, "${outcome.step}: ${outcome.reason}", kept)
+                clearApproval(wait, outcome.step, outcome.reason, kept)
             }
             // The handoff's check already adopted the stored wait.
             is DeliveryOutcome.Withdrawn -> logDecided(wait, "move the issue to $to")
@@ -6587,7 +6603,7 @@ class Orchestrator(
 
     /**
      * Writes [kept], the approval wait [read] as the delivery left it, back without its approval (m2-25): only a new
-     * `loop approve` delivers it now. The human is told, `delivery_failed` for [reason] (m4-30). Since bl-250 only while
+     * `loop approve` delivers it now. The human is told, `delivery_failed` for [step] and [error] (m4-30). Since bl-250 only while
      * the store still holds [read] as the tick read it: a wait sent back since is kept, with its reason, and nobody is told.
      * op-12: with the comment channel on, the new wait's anchor, which says why it waits again, is posted first, see
      * [anchorFirst], and only while the store still holds [read] approved: a wait sent back since gets no comment that
@@ -6596,13 +6612,59 @@ class Orchestrator(
      */
     private suspend fun clearApproval(
         read: Wait.Approval,
-        reason: String,
+        step: String,
+        error: String,
         kept: Wait.Approval = read,
     ) {
+        val reason = "$step: $error"
         val unapproved = anchorFirst(read, kept.unapproved(reason)) ?: return
+        // Loop-640: true once the store holds the wait again, never after a failed write.
+        var stored = false
         notices.waitingIfSaved(unapproved, HumanEvent.DeliveryFailed, reason) { wait ->
-            replaceWait(read, wait, "clear its approval") { FallbackAnchor.saved(wait, unrecordedAnchors) }
+            var answered = false
+            val held =
+                replaceWait(read, wait, "clear its approval") {
+                    FallbackAnchor.saved(wait, unrecordedAnchors)
+                    answered = true
+                }
+            stored = held && answered
+            held
         }
+        if (stored && !effective.config.channel.comments) commentWaitsAgain(unapproved, step)
+    }
+
+    /**
+     * Loop-640: with the comment channel off and a tracker that posts as a GitHub App, one plain comment that says
+     * [wait] waits for approval again since its delivery failed at [step], and mentions the approvers. It is no anchor, so
+     * it says nothing of an answer by comment. Posted after the store holds the wait, so an issue sent back since gets
+     * none, and a store that lost the write gives no second one after a restart. A failure is logged at warn.
+     */
+    private suspend fun commentWaitsAgain(
+        wait: Wait.Approval,
+        step: String,
+    ) {
+        val approvers = mentioned(wait.issueId, effective.config.channel.approvers)
+        if (ApproverMentions.line(approvers) == null) return
+        val display = IssueIdDisplay.of(effective.trackers)
+        val approveAs = EvidenceSummary.approveAs(effective.config.sandbox, display, wait.issueId, wait.identifier)
+        val failed = PullRequestDelivery.failedComment(display.name(wait.issueId, wait.identifier), wait.to, step)
+        val said = listOfNotNull(failed, approveAs?.let(EvidenceSummary::approveLine)).joinToString("\n\n")
+        val text = redactor.redact(ApproverMentions.appended(said, approvers))
+        deliveryStep { tracker.addComment(wait.issueId, IssueComment(LOOP_AUTHOR, clock.now(), text)) }.fold(
+            onSuccess = {
+                val data =
+                    mapOf(
+                        Tracker.CHARS to text.length.toString(),
+                        Tracker.BY to BY_HOST,
+                        Tracker.REASON to IssueCommented.DELIVERY_FAILED,
+                    )
+                recordWaitEvent(wait, IssueCommented, data)
+            },
+            onFailure = {
+                val why = redactor.redact("cannot comment the failed delivery: ${it.describe()}").take(REASON_MAX)
+                log.log(LogLevel.WARN, DELIVERY, LogOutcome.FAILED, waitContext(wait), reason = why)
+            },
+        )
     }
 
     /**
@@ -6639,10 +6701,12 @@ class Orchestrator(
      * The pull request delivery of [workflow] (m2-25), recording through [record]. A host with no executor for it
      * gives a delivery whose every push fails for good, so the result waits for a human and nothing is lost. bl-28:
      * through [executorFor], so with clone workspaces every push, the delivery retry's too, imports its commit first.
+     * The approvers are asked to review the pull request unless [askReview] is false (Loop-640).
      */
     private fun pullRequestDelivery(
         workflow: WorkflowFile,
         record: suspend (EventDefinition, Map<String, String>) -> Unit,
+        askReview: Boolean = true,
     ): PullRequestDelivery =
         PullRequestDelivery(
             executorFor(workflow),
@@ -6651,7 +6715,9 @@ class Orchestrator(
             clock,
             io,
             record = record,
-            approvers = workflow.config.channel.approvers,
+            approvers =
+                workflow.config.channel.approvers
+                    .takeIf { askReview },
             warn = { reason -> log.log(LogLevel.WARN, "delivery", LogOutcome.FAILED, pollContext, reason = reason.take(REASON_MAX)) },
         )
 

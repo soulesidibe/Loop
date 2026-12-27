@@ -43,6 +43,7 @@ import loop.core.events.ReactionSkipped
 import loop.core.events.ReactionTriggered
 import loop.core.events.RetryScheduled
 import loop.core.log.KeyValueLog
+import loop.core.orchestrator.EmptyThread
 import loop.core.orchestrator.FIXED_NOW
 import loop.core.orchestrator.FakeHookRunner
 import loop.core.orchestrator.FakeParkedIssues
@@ -62,6 +63,7 @@ import loop.core.verify.WorkspaceFingerprinter
 import loop.core.verify.WorkspaceGit
 import loop.core.waiting.WaitKeys
 import loop.core.workflow.AgentConfig
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
 import loop.core.workflow.DeliveryConfig
@@ -613,6 +615,41 @@ class ChangesRequestedReactionTest {
             "trusted_associations decides",
         )
     }
+
+    /** Loop-640: every review and review comment by a private member, as a GitHub App reads them, `Octocat` an approver. */
+    private fun byPrivateMember(app: Boolean): Setup {
+        val base = workflow()
+        val setup = Setup(base.copy(config = base.config.copy(channel = ChannelConfig(approvers = listOf("Octocat")))))
+        val read = recordedReviews()
+        setup.tracker.thread = EmptyThread(app)
+        setup.remote.reviews = Result.success(read.copy(reviews = read.reviews.map { it.copy(association = "CONTRIBUTOR") }))
+        setup.remote.comments = Result.success(recordedComments().map { it.copy(association = "CONTRIBUTOR") })
+        return setup
+    }
+
+    @Test
+    fun `Loop-640 as a GitHub App the change request and the comments of an approver count whatever their association`() =
+        runTest {
+            val setup = byPrivateMember(app = true)
+
+            tick(with(setup) { orchestrator() })
+
+            val triggered = setup.all(ReactionTriggered.name).single()
+            assertEquals("82", triggered["review"])
+            val comment = recordedComments().first { it.reviewId == 82L }
+            assertContains(triggered.getValue(ReactionKeys.FINDINGS), comment.path)
+        }
+
+    @Test
+    fun `Loop-640 with a token the change request of an approver counts by its association alone`() =
+        runTest {
+            val setup = byPrivateMember(app = false)
+
+            tick(with(setup) { orchestrator() })
+
+            assertEquals(1, setup.remote.reads.size)
+            assertTrue(setup.all(ReactionTriggered.name).isEmpty())
+        }
 
     @Test
     fun `past escalate_after Loop stops sending and tells the human with the pull request URL, a new review or head starts a new round`() =

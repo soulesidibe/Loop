@@ -61,6 +61,7 @@ class AsksTest {
     private suspend fun start(
         post: Result<PostedComment?> = Result.success(null),
         anchor: Boolean = false,
+        approvers: List<String>? = null,
     ): String? =
         Asks.start(
             anchor = anchor,
@@ -73,6 +74,7 @@ class AsksTest {
             },
             record = { definition, data -> recorded += definition to data },
             save = { saved += it },
+            approvers = approvers,
         )
 
     @Test
@@ -110,6 +112,17 @@ class AsksTest {
         runTest {
             assertNull(start(Result.success(null), anchor = true))
 
+            assertNull(saved.single().anchor)
+        }
+
+    @Test
+    fun `Loop-640 with the comment channel off, the question mentions the approvers and says nothing of a comment`() =
+        runTest {
+            assertNull(start(approvers = listOf("alice", "bob")))
+
+            val asked = Asks.comment("product", "Ship the token [REDACTED] too?", listOf("yes", "no"), "no")
+            assertEquals("$asked\n\nFor the approvers: @alice, @bob.", posted.single())
+            assertEquals(asked, saved.single().question, "the wait keeps the question alone")
             assertNull(saved.single().anchor)
         }
 

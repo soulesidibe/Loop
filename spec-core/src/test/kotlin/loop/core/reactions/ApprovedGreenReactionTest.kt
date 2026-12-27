@@ -451,6 +451,27 @@ class ApprovedGreenReactionTest {
         }
 
     @Test
+    fun `Loop-640 the approval of a trusted login counts whatever its association, and so does its change request`() {
+        val read = recordedReviews("pull-request-7-reviews")
+        val approval =
+            read.reviews.first().copy(
+                id = 90,
+                reviewer = "Alice",
+                state = "APPROVED",
+                commitId = read.headSha,
+                association = "NONE",
+            )
+        val approved = read.copy(reviews = listOf(approval))
+
+        assertEquals(emptyList(), ApprovedGreenReaction.approvers(approved, setOf("OWNER")))
+        assertEquals(listOf("Alice"), ApprovedGreenReaction.approvers(approved, setOf("OWNER"), setOf("alice")))
+
+        val request = approval.copy(id = 91, reviewer = "bob", state = "CHANGES_REQUESTED")
+        val both = read.copy(reviews = listOf(approval, request))
+        assertEquals(emptyList(), ApprovedGreenReaction.approvers(both, setOf("OWNER"), setOf("alice", "bob")))
+    }
+
+    @Test
     fun `under ci none an approved head whose merge check passed on it notifies`() =
         runTest {
             val setup = Setup(workflow(ci = CiMode.None))

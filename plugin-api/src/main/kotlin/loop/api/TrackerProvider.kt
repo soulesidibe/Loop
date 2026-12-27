@@ -61,6 +61,8 @@ public class TrackerConfigException(
  * the operator log, and [requiredLabels], the effective workflow's `tracker.required_labels`, read at each move,
  * which a move to a handoff state removes (m2-23), and [activeStates], the tracker's `active_states` as the workflow
  * set them, whose first is the state of an issue the tracker creates (m4-33), empty when the host gives none.
+ * [approvers] are the logins of `channel.approvers` when the run started, empty when they are not written: a tracker
+ * that posts as a bot of its own may trust what they write (Loop-640).
  */
 public class TrackerContext(
     public val trackerDir: Path,
@@ -69,4 +71,5 @@ public class TrackerContext(
     public val onWarning: (String) -> Unit = {},
     public val requiredLabels: () -> List<String> = { emptyList() },
     public val activeStates: List<String> = emptyList(),
+    public val approvers: List<String> = emptyList(),
 )

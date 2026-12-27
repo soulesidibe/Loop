@@ -59,6 +59,7 @@ object Asks {
      * [save], which also tells the human. The reason it failed, null once the wait is saved. A comment that cannot be posted records and saves
      * nothing, so the issue does not wait for a question nobody can read. With [anchor], the comment channel is on for
      * the issue (op-01): the comment also says how to answer, and the wait is anchored on it once the tracker gives its id.
+     * Loop-640: the comment mentions [approvers] when they are given, with or without [anchor].
      */
     suspend fun start(
         question: Question,
@@ -71,7 +72,7 @@ object Asks {
         approvers: List<String>? = null,
     ): String? {
         val asked = redact(comment(question.kind, question.text, question.options, question.recommendation)).trim()
-        val text = if (anchor) anchorText(asked, approvers) else asked
+        val text = if (anchor) anchorText(asked, approvers) else ApproverMentions.appended(asked, approvers)
         val posted =
             try {
                 post(text)

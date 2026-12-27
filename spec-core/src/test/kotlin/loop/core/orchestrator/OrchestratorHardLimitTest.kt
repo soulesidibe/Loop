@@ -21,6 +21,7 @@ import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.AgentConfig
+import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CodexConfig
 import loop.core.workflow.ContextConfig
 import loop.core.workflow.WorkflowConfig
@@ -454,6 +455,25 @@ class OrchestratorHardLimitTest {
             assertContains(comment.text, "2 session rotations in a row")
             val commented = sink.ofKind("issue_commented").single()
             assertEquals("split_issue", commented.data["reason"])
+        }
+
+    @Test
+    fun `Loop-640 as a GitHub App the split_issue comment mentions the approvers`() =
+        runTest {
+            gitWorkspace("m3-12")
+            val tracker = FakeTracker(listOf(issue("m3-12"))).apply { thread = EmptyThread(true) }
+            val base = workflow()
+            val workflow = base.copy(config = base.config.copy(channel = ChannelConfig(approvers = listOf("alice"))))
+
+            orchestrator(tracker, runner { _, _ -> 300_000L }, workflow).tick()
+
+            val text =
+                tracker.comments
+                    .single()
+                    .second.text
+            assertContains(text, "split this issue")
+            assertTrue(text.endsWith("\n\nFor the approvers: @alice."), text)
+            assertEquals("split_issue", sink.ofKind("issue_commented").single().data["reason"])
         }
 
     @Test

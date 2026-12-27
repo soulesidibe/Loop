@@ -25,6 +25,8 @@ import loop.api.MergeMethod
 import loop.api.Mergeability
 import loop.api.ProjectId
 import loop.api.PullRequest
+import loop.api.PullRequestReview
+import loop.api.PullRequestReviews
 import loop.api.PullRequestState
 import loop.api.RecordedEvent
 import loop.api.Redactor
@@ -273,6 +275,25 @@ class AutoMergeOrchestratorTest {
             val branch = pulls.entries.single { it.value.number == number }.key
             pulls[branch] = pulls.getValue(branch).copy(state = PullRequestState.Merged, headSha = sha)
             return Result.success("feedface".repeat(5))
+        }
+
+        /** The logins each review request named (Loop-640). */
+        val reviewers = mutableListOf<List<String>>()
+
+        /** The reviews of the pull request (Loop-640), null for a delivery that reads none. */
+        var pullReviews: List<PullRequestReview>? = null
+
+        override val readsPullRequestReviews: Boolean get() = pullReviews != null
+
+        override suspend fun pullRequestReviews(number: Long): Result<PullRequestReviews> =
+            Result.success(PullRequestReviews(pushes.last().first, null, pullReviews.orEmpty()))
+
+        override suspend fun requestReviewers(
+            number: Long,
+            logins: List<String>,
+        ): Result<Boolean> {
+            reviewers += logins
+            return Result.success(true)
         }
 
         /** The Actions runs of each commit, none by default; [headRunsOf] answers for any commit but the base (m3-15). */
@@ -534,7 +555,7 @@ class AutoMergeOrchestratorTest {
         prepare(remote)
         val waiting = FakeWaitingIssues(wait(verified))
         val sink = FakeSink()
-        val human = AnchorFirstFixture(tracker, waiting).takeIf { comments }
+        val human = if (comments) AnchorFirstFixture(tracker, waiting) else null
         val orchestrator =
             orchestrator(
                 tracker,
@@ -615,6 +636,49 @@ class AutoMergeOrchestratorTest {
             assertEquals("claude-sonnet-5-5", review.setup.model)
             assertEquals(0.05, review.costUsd)
             assertEquals(1, reviewer.requests.size)
+        }
+
+    @Test
+    fun `Loop-640 a result Loop merges by itself as a GitHub App asks for no review and mentions nobody`() =
+        runTest {
+            val channel = ChannelConfig(approvers = listOf("alice"))
+            val tracker = FakeTracker(listOf(issue("t-1"))).apply { thread = EmptyThread(true) }
+
+            val run = autoMerge(workflow(comments = channel), tracker = tracker)
+
+            assertEquals(1, run.remote.merges.size)
+            assertEquals(emptyList(), run.remote.reviewers)
+            assertTrue(tracker.comments.none { "@alice" in it.second.text }, tracker.comments.toString())
+        }
+
+    @Test
+    fun `Loop-640 the change request of an approver with a private membership stops the auto merge of a GitHub App alone`() =
+        runTest {
+            val request = PullRequestReview(11, "Alice", "CHANGES_REQUESTED", "0".repeat(40), "", FIXED_NOW, "CONTRIBUTOR")
+            val tracker = FakeTracker(listOf(issue("t-1"))).apply { thread = EmptyThread(true) }
+
+            val run =
+                autoMerge(
+                    workflow(comments = ChannelConfig(approvers = listOf("alice"))),
+                    tracker = tracker,
+                    prepare = { it.pullReviews = listOf(request) },
+                )
+
+            assertTrue(run.fellBack(), "the merge falls back")
+            assertContains(run.comment, "standing change request by Alice")
+            assertTrue(run.comment.endsWith("\n\nFor the approvers: @alice."), run.comment)
+        }
+
+    @Test
+    fun `Loop-640 a pull request a person approved still asks the approvers for a review`() =
+        runTest {
+            val channel = ChannelConfig(approvers = listOf("alice"))
+            val tracker = FakeTracker(listOf(issue("t-1"))).apply { thread = EmptyThread(true) }
+            val approved = { sha: String -> autoWait(clean(sha)).let { it.copy(data = it.data + (WaitingIssue.APPROVED_BY to "soule")) } }
+
+            val run = autoMerge(workflow(comments = channel), tracker = tracker, wait = approved)
+
+            assertEquals(listOf(listOf("alice")), run.remote.reviewers)
         }
 
     @Test

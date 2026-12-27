@@ -85,8 +85,14 @@ Then start `loop run` as usual. Once it runs, you can delete the old token on Gi
 ## What changes
 
 - **Comments and pull requests** show the App, `loop-octocat[bot]`, not you.
-- **Notifications.** A comment that waits for you, such as a question or an approval, ends with `For the approvers: @octocat.` GitHub notifies everyone it mentions. Each pull request Loop opens asks the approvers for a review, and so does each new commit Loop pushes to it, after a send back for example.
-- **Answers.** Loop never reads the App's own comments as an answer, so it can't answer itself. With `channel.comments: true`, your comments count when your login is in `channel.approvers`.
+- **Notifications.** When an issue needs you, Loop writes a comment on it that ends with `For the approvers: @octocat.` GitHub notifies everyone it mentions. You get this comment when:
+  - the agent asks a question;
+  - a verified result waits for your approval, also after a delivery or a merge that failed;
+  - Loop parks the issue, with the reason and the command that resumes it;
+  - the issue is not ready, because it has no acceptance criteria for example.
+- **Reviews.** Each pull request Loop opens asks the approvers for a review, and so does each new commit Loop pushes to it, after a send back for example. A pull request that Loop goes on to merge by itself asks nobody.
+- **Trust.** Loop trusts the issues, the comments and the pull request reviews of each login in `channel.approvers`, also when their membership in the organization is private. So list only people you trust: when your workflow has `acceptance_commands`, an issue they write can give shell commands that Loop runs on your machine.
+- **Answers.** Loop never reads the App's own comments as an answer, so it can't answer itself. By default you answer on the machine where Loop runs, with `loop answer`, `loop approve` and the other commands. With `channel.comments: true`, your comments on the issue count too when your login is in `channel.approvers`. Loop posts a request in the middle of a run on the issue only with this setting.
 - **Tokens.** Loop gets a new token from GitHub every hour by itself, valid for the workflow's repository only, even when the App is installed on others. You never handle one. When GitHub refuses a token, after a reinstall of the App for example, Loop gets a new one and tries once more, and `loop log` says so.
 
 ## When something goes wrong
@@ -96,11 +102,12 @@ Then start `loop run` as usual. Once it runs, you can delete the old token on Gi
 - **`channel.approvers is required`.** Add your login under `channel.approvers`, as above.
 - **A push refused for a workflow file.** The App can't change files under `.github/workflows` unless you allow it. Open the App's settings, then **Permissions and events**, set **Workflows** to read and write, and save. GitHub then asks you to accept the new permission on the installation. Loop's error message says the same.
 - **GitHub Enterprise.** The command makes Apps on github.com only. On Enterprise, make the App by hand.
-- **`loop run` dispatches nothing, and `loop log` shows `skipped, untrusted_author (CONTRIBUTOR)`.** Your repository belongs to an organization and your membership in it is private. With your own token GitHub reports your issues as `MEMBER`, but an App cannot see a private membership, so GitHub reports you as `CONTRIBUTOR`. Loop trusts `OWNER`, `MEMBER` and `COLLABORATOR` by default, so it skips your issues and leaves your comments out of what the agent reads. `loop doctor` warns about it on the tracker's line. Two fixes, pick one:
+- **`loop run` dispatches nothing, and `loop log` shows `skipped, untrusted_author (CONTRIBUTOR)`.** Your repository belongs to an organization and your membership in it is private. With your own token GitHub reports your issues as `MEMBER`, but an App cannot see a private membership, so GitHub reports you as `CONTRIBUTOR`. Loop trusts `OWNER`, `MEMBER` and `COLLABORATOR` by default, so it skips your issues and leaves your comments out of what the agent reads. `loop doctor` warns about it on the tracker's line. Three fixes, pick one:
+  - Add your login to `channel.approvers`. Loop trusts the approvers by login when it posts as an App. They can also approve results.
   - Make your membership public, on the organization's **People** page.
   - Or add `CONTRIBUTOR` to `trusted_associations` under `tracker.provider` in `WORKFLOW.md`. It trusts anyone who has committed to the repository before, and the tracker's issue text is then no longer trusted to give `acceptance_commands`, so prefer the first fix on a public repository or with `acceptance_commands`.
 
-  Then restart `loop run`: a change under `tracker.provider` waits for a restart, and a live reload keeps the old value and says so in a warning.
+  Then restart `loop run`: a change under `tracker.provider` waits for a restart, and a live reload keeps the old value and says so in a warning. The same is true for the trust that `channel.approvers` gives to an author. The mentions and the approvals use the new list at once.
 
 ## Make the App by hand
 

@@ -365,6 +365,30 @@ class PullRequestDelivery(
         const val STEP_COMMENT = "comment"
         const val STEP_MOVE = "move"
 
+        /**
+         * The comment that says the delivery of an approved result failed at [step] and waits for approval again, to move
+         * to [to], for the issue named [shown] in a command (Loop-640). It names the step, never the error, which can hold
+         * a path of this machine: `loop trace` shows it.
+         */
+        fun failedComment(
+            shown: String,
+            to: String?,
+            step: String,
+        ): String {
+            val why =
+                when (step) {
+                    STEP_FINGERPRINT -> "Its workspace no longer holds the verified result"
+                    STEP_PUSH -> "Loop could not push its branch"
+                    STEP_PULL_REQUEST -> "Loop could not open or update its pull request"
+                    STEP_COMMENT -> "Loop could not comment the pull request on this issue"
+                    STEP_MOVE -> "Loop could not move this issue"
+                    else -> "The step `$step` failed"
+                }
+            val move = to?.takeIf { it.isNotBlank() }?.let { " to move to $it" }.orEmpty()
+            return "Loop could not deliver the approved result, so it waits for approval again$move. $why.\n\n" +
+                "Run `loop trace $shown` in the project folder on the machine where Loop runs to see the error."
+        }
+
         /** The `reason` of the `issue_commented` event of the pull request comment. */
         const val PULL_REQUEST_REASON = IssueCommented.PULL_REQUEST
 
