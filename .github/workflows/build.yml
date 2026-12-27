@@ -50,9 +50,6 @@ jobs:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
-    env:
-      LOOP_SHARED_BUILD_CACHE: ${{ runner.temp }}/loop-build-cache
-      LOOP_SHARED_BUILD_CACHE_PUSH: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,7 +67,10 @@ jobs:
         with:
           cache-read-only: true
 
-      - run: ./gradlew :plugins:sandbox-seatbelt:compileTestKotlin :cli:compileTestKotlin :plugins:sandbox-seatbelt:jar :cli:jar --build-cache
+      - env:
+          LOOP_SHARED_BUILD_CACHE: ${{ runner.temp }}/loop-build-cache
+          LOOP_SHARED_BUILD_CACHE_PUSH: "true"
+        run: ./gradlew :plugins:sandbox-seatbelt:compileTestKotlin :cli:compileTestKotlin :plugins:sandbox-seatbelt:jar :cli:jar --build-cache
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -101,8 +101,6 @@ jobs:
       matrix:
         shard: [1, 2]
     env:
-      LOOP_SHARED_BUILD_CACHE: ${{ runner.temp }}/loop-build-cache
-      LOOP_SHARED_BUILD_CACHE_PUSH: "false"
       # A real Seatbelt test fails instead of skipping when this is set, so this job never passes on skipped tests.
       LOOP_SEATBELT_REQUIRED: "1"
       # A cold iOS simulator boot on macos-26-intel takes 5 to 11 minutes; that case runs in seatbelt-simulator.yml.
@@ -145,9 +143,15 @@ jobs:
           fi
 
       - if: matrix.shard == 1
+        env:
+          LOOP_SHARED_BUILD_CACHE: ${{ runner.temp }}/loop-build-cache
+          LOOP_SHARED_BUILD_CACHE_PUSH: "false"
         run: ./gradlew :plugins:sandbox-seatbelt:test :cli:test -PseatbeltTests -PcliTestShard=1/2 -x :cli:installDist -x :cli:generateTestCdsArchive
 
       - if: matrix.shard == 2
+        env:
+          LOOP_SHARED_BUILD_CACHE: ${{ runner.temp }}/loop-build-cache
+          LOOP_SHARED_BUILD_CACHE_PUSH: "false"
         run: ./gradlew :cli:test -PseatbeltTests -PcliTestShard=2/2 -x :cli:installDist -x :cli:generateTestCdsArchive
 
   cli-test:
