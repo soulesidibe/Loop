@@ -35,7 +35,7 @@ internal interface DenialReader {
     /**
      * Best effort lower bound of the denials of the process, in order, once it ended. Throws
      * [IncompleteDenialsException] with those it read when it detects an incomplete read (a missing or failed marker,
-     * an unrunnable log command, or denials past the cap).
+     * an unrunnable log command, or denials past the cap), and when the thread is interrupted before the read ended.
      */
     fun finish(): List<SandboxDenial>
 
@@ -75,7 +75,7 @@ internal interface DenialReader {
  * same denials, for at most [settleTimeout] (10 seconds) and within [readTimeout], keeping the read with the most
  * denials (so a shorter or failed re-read never drops earlier denials). Detected incomplete reads (a missing or failed
  * marker, an unrunnable `log`, or denials past the cap) throw [IncompleteDenialsException] with the denials read so
- * far.
+ * far. So does a read whose thread is interrupted, by a caller that waits no more.
  */
 internal class UnifiedLog(
     private val logCommand: Path = Path.of("/usr/bin/log"),
@@ -102,6 +102,9 @@ internal class UnifiedLog(
         @Volatile private var start: StartedMarker? = null
         private var startStatus: MarkerStatus? = null
         private var endStatus: MarkerStatus? = null
+
+        /** The read with the most denials so far, what an interrupted [finish] hands back. */
+        private var best = LogShowRead(emptyList(), emptySet(), 0)
 
         fun markStart() {
             start = mark(START)
@@ -133,6 +136,9 @@ internal class UnifiedLog(
                     )
                 }
                 return readUntilEnd()
+            } catch (e: InterruptedException) {
+                // The caller waits no more: what the store gave until now is kept, a forbidden read may be in it.
+                throw IncompleteDenialsException("the read of the unified log was stopped before it ended", best.denials)
             } finally {
                 close()
             }
@@ -156,6 +162,9 @@ internal class UnifiedLog(
                 }
                 val said = readStderr(marker.stderr)
                 return MarkerStatus(exitCode = process.exitValue(), stderr = said)
+            } catch (e: InterruptedException) {
+                process.destroyForcibly()
+                throw e
             } finally {
                 runCatching { Files.deleteIfExists(marker.stderr) }
             }
@@ -185,8 +194,8 @@ internal class UnifiedLog(
                         last = result.read
                         problem = ""
                         if (START in result.read.markers && END in result.read.markers) {
-                            val denied = result.read.denials.size + result.read.overflow >= settleMinDenials
-                            return complete(if (denied) settle(result.read, deadline) else result.read)
+                            if (best.total() >= settleMinDenials) settle(result.read, deadline)
+                            return complete(best)
                         }
                         if (END in result.read.markers && START !in result.read.markers && endWithoutStartDeadline == null) {
                             val graceDeadline = System.nanoTime() + missingStartGrace.inWholeNanoseconds
@@ -202,7 +211,7 @@ internal class UnifiedLog(
                     is Shown.Unrunnable -> {
                         throw IncompleteDenialsException(
                             "could not read the unified log: ${result.why}",
-                            last?.denials.orEmpty(),
+                            best.denials,
                         )
                     }
                 }
@@ -212,54 +221,52 @@ internal class UnifiedLog(
                 TimeUnit.NANOSECONDS.sleep(wait)
                 pause = minOf(pause * 2, MAX_RETRY)
             }
-            val read = last ?: LogShowRead(emptyList(), emptySet(), 0)
+            val markers = last?.markers.orEmpty()
             val why = if (problem.isEmpty()) "" else ", the last one $problem"
-            if (END in read.markers && START !in read.markers) {
+            if (END in markers && START !in markers) {
                 val waitLabel = if (cutShortByMissingStart) "$missingStartGrace after the end marker" else "$readTimeout"
                 val detail = startStatus?.describe("start marker").orEmpty()
                 throw IncompleteDenialsException(
                     "the unified log shows the end marker but not its start marker within $waitLabel, " +
                         "after ${reads(reads)} of log show, so the read from ${format(opened - SLACK_JAVA)} missed the start$detail$why",
-                    read.denials,
+                    best.denials,
                     missingStartMarker = true,
                 )
             }
             val detail = endStatus?.describe("end marker").orEmpty()
             throw IncompleteDenialsException(
                 "the unified log did not show its end marker within $readTimeout, after ${reads(reads)} of log show$detail$why",
-                read.denials,
+                best.denials,
             )
         }
 
         /**
          * Bounded settle after both markers appear on a read of at least [settleMinDenials] denials: pauses
          * [settlePause], doubling up to [settleMaxPause], and re-reads until two reads in a row return the same denials,
-         * staying strictly within [settleTimeout] and [readDeadline]. Always returns the read with the most denials seen; if a re-read fails or is unrunnable,
-         * stops settling and returns the best read already obtained rather than discarding it.
+         * staying strictly within [settleTimeout] and [readDeadline]. A re-read that fails or is unrunnable
+         * ends it too. [best] then holds the read with the most denials.
          */
         private fun settle(
             first: LogShowRead,
             readDeadline: Long,
-        ): LogShowRead {
+        ) {
             val settleDeadline = minOf(readDeadline, System.nanoTime() + settleTimeout.inWholeNanoseconds)
             val callReserve = minOf(MIN_CALL.inWholeNanoseconds, (settleTimeout / 2).inWholeNanoseconds).coerceAtLeast(1L)
             var previous = first
-            var best = first
             var pause = settlePause
             while (true) {
                 val remainingBeforeSleep = settleDeadline - System.nanoTime()
                 val maxWait = remainingBeforeSleep - callReserve
-                if (maxWait <= 0) return best
+                if (maxWait <= 0) return
                 TimeUnit.NANOSECONDS.sleep(minOf(pause.inWholeNanoseconds, maxWait))
                 val left = settleDeadline - System.nanoTime()
-                if (left <= 0) return best
+                if (left <= 0) return
                 when (val next = show(minOf(left, MAX_CALL.inWholeNanoseconds))) {
                     is Shown.Read -> {
-                        if (next.read.total() >= best.total()) best = next.read
-                        if (next.read.denials == previous.denials) return best
+                        if (next.read.denials == previous.denials) return
                         previous = next.read
                     }
-                    is Shown.Failed, is Shown.Unrunnable -> return best
+                    is Shown.Failed, is Shown.Unrunnable -> return
                 }
                 pause = minOf(pause * 2, settleMaxPause)
             }
@@ -314,7 +321,9 @@ internal class UnifiedLog(
                     val said = Files.readString(err).trim().takeLast(MAX_SAID)
                     return Shown.Failed("exited with ${process.exitValue()}${if (said.isEmpty()) "" else ": $said"}")
                 }
-                return Files.newBufferedReader(out).use { Shown.Read(LogShowRead.parse(it.lineSequence(), tag)) }
+                val read = Files.newBufferedReader(out).use { LogShowRead.parse(it.lineSequence(), tag) }
+                if (read.total() >= best.total()) best = read
+                return Shown.Read(read)
             } finally {
                 runCatching { Files.deleteIfExists(out) }
                 runCatching { Files.deleteIfExists(err) }

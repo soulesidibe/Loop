@@ -302,12 +302,14 @@ class SeatbeltSandboxTest {
 
     /**
      * The lines of a recorded `log show --style ndjson` read, a resource of `log-show/`, or a derived variant:
-     * `no-start` omits the start marker, `partial-with-markers` keeps both markers with only the first denial.
+     * `no-start` omits the start marker, `partial-with-markers` keeps both markers with only the first denial, `partial-no-end`
+     * is `no-end` with only the first denial.
      */
     private fun recorded(name: String): List<String> =
         when (name) {
             "no-start" -> recorded("complete").filterNot { "$recordedTag:start" in it }
             "partial-with-markers" -> recorded("complete").filterNot { "file-write-create" in it }
+            "partial-no-end" -> recorded("no-end").filterNot { "file-write-create" in it }
             else -> checkNotNull(javaClass.getResource("/log-show/$name.ndjson")) { "no recording $name" }.readText().lines()
         }
 
@@ -543,6 +545,33 @@ class SeatbeltSandboxTest {
     }
 
     @Test
+    fun `when the store shows fewer denials with the markers than before them, the longer read is kept`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-end", "partial-with-markers"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+                settleMinDenials = NO_SETTLE,
+            )
+
+        assertEquals(recordedDenials, log.open(recordedTag, marker()).finish())
+    }
+
+    @Test
+    fun `an incomplete read hands back the most denials a read had, not those of the last one`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-end", "partial-no-end"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 3.seconds,
+            )
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        assertEquals(recordedDenials, failure.denials)
+    }
+
+    @Test
     fun `when settle re-reads never agree, settling stops at its cap and returns the longest read`() {
         val log =
             UnifiedLog(
@@ -657,6 +686,26 @@ class SeatbeltSandboxTest {
         assertTrue(failure.missingStartMarker)
         assertTrue("not its start marker" in failure.message.orEmpty(), failure.message)
         assertTrue(calls() >= 2, "expected retries before giving up, got ${calls()} calls")
+    }
+
+    @Test
+    fun `a read that is interrupted hands back the denials read until then, incomplete, and starts no other read`() {
+        val log = UnifiedLog(logCommand = recordedLog("no-end"), sandboxExec = countingMarker(marks()), readTimeout = 60.seconds)
+        val reader = log.open(recordedTag, marker())
+        val result = java.util.concurrent.CompletableFuture<Result<List<SandboxDenial>>>()
+        val reading = Thread { result.complete(runCatching { reader.finish() }) }.apply { start() }
+        // The second read has started, so the first one ended with both denials.
+        val deadline = System.nanoTime() + 20.seconds.inWholeNanoseconds
+        while (runCatching { calls() }.getOrDefault(0) < 2 && System.nanoTime() < deadline) Thread.sleep(20)
+
+        reading.interrupt()
+
+        val failure = assertIs<IncompleteDenialsException>(result.get(5, java.util.concurrent.TimeUnit.SECONDS).exceptionOrNull())
+        assertEquals(recordedDenials, failure.denials)
+        assertTrue("stopped before it ended" in failure.message.orEmpty(), failure.message)
+        val made = calls()
+        Thread.sleep(500)
+        assertEquals(made, calls(), "a read was started after the interrupt")
     }
 
     @Test

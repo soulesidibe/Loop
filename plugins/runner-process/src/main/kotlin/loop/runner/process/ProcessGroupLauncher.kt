@@ -1,15 +1,18 @@
 package loop.runner.process
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -17,6 +20,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import loop.api.IncompleteDenialsException
@@ -30,6 +34,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -41,7 +46,8 @@ import kotlin.time.Duration.Companion.seconds
  * the host, see [hostEnvironment]), [stdin] written then closed. With [stdinLines] (m3-07),
  * stdin stays open after [stdin]: each text received from the channel is written and flushed
  * as it comes, and stdin is closed once the channel is closed. With [sandbox] (m5-18), the command starts wrapped in the
- * attempt's sandbox under its profile, see [ProcessGroupLauncher].
+ * attempt's sandbox under its profile, see [ProcessGroupLauncher]. With [kill], the caller can kill the process and still
+ * get its end, which a cancelled collection cannot.
  */
 data class LaunchSpec(
     val argv: List<String>,
@@ -50,7 +56,48 @@ data class LaunchSpec(
     val stdin: String = "",
     val stdinLines: ReceiveChannel<String>? = null,
     val sandbox: SandboxLaunch? = null,
+    val kill: KillSwitch? = null,
 )
+
+/**
+ * Kills one launched process without cancelling its collection, so what the sandbox denied it still comes on
+ * [ProcessEvent.Exited]. One switch serves one [ProcessGroupLauncher.launch]. Every call may come from any thread, at any
+ * time and more than once: before the start nothing is started, and after the end nothing happens.
+ */
+class KillSwitch {
+    internal val asked = CompletableDeferred<Unit>()
+    internal val readEnded = CompletableDeferred<Unit>()
+    internal val ended = CompletableDeferred<Unit>()
+
+    /** The process itself exited, or was never started; the cleanup of its group may still run, see [ended]. */
+    internal val exited = CompletableDeferred<Unit>()
+
+    /** Whether a launcher heard of this switch: a kill before that must cancel the collection. */
+    @Volatile internal var attached = false
+
+    /** Asks for the kill, SIGTERM then SIGKILL to the group as after a cancel, and returns at once. */
+    fun kill() {
+        asked.complete(Unit)
+    }
+
+    /** Ends the wait for the sandbox's denials: those read until now come on [ProcessEvent.Exited], incomplete. */
+    fun endRead() {
+        readEnded.complete(Unit)
+    }
+
+    /**
+     * Waits until the process is gone and its group cleaned up, however it ended, or was never started. Its denials may
+     * still be read then, so [ProcessEvent.Exited] can come later. The kill has its own bounds: what survives SIGKILL is
+     * reported as a `loop:` line and not waited for.
+     */
+    internal suspend fun awaitGone() = ended.await()
+
+    /** The process is gone, or was never started. */
+    internal fun gone() {
+        exited.complete(Unit)
+        ended.complete(Unit)
+    }
+}
 
 /** The attempt's [sandbox] and the [profile] its process runs under (m5-18), both from the core. */
 data class SandboxLaunch(
@@ -122,7 +169,8 @@ data class IncompleteDenials(
  * a cancel, when no event can be emitted any more.
  *
  * A caller applies its own timeouts by cancelling the collection: the group is killed the
- * same way.
+ * same way. [LaunchSpec.kill] kills it the same way too, but the collection goes on: the last output, the denials and
+ * [ProcessEvent.Exited] still come, with the exit code [SURVIVED] for a process that not even SIGKILL ended.
  *
  * Lines (bl-128): a line of stdout or stderr longer than [maxLineBytes] bytes, [MAX_LINE_BYTES]
  * by default, the protocol limit of the Codex app server, is dropped, never held whole in
@@ -158,12 +206,15 @@ class ProcessGroupLauncher(
     /** A cold flow: collecting it starts the process, cancelling the collection kills its group. */
     fun launch(spec: LaunchSpec): Flow<ProcessEvent> =
         channelFlow {
+            spec.kill?.attached = true
             val wrapped =
                 try {
                     spec.sandbox?.let { (sandbox, profile) -> sandbox.wrap(SandboxCommand(spec.argv, spec.cwd, spec.environment), profile) }
                 } catch (e: CancellationException) {
+                    spec.kill?.gone()
                     throw e
                 } catch (e: Throwable) {
+                    spec.kill?.gone()
                     send(ProcessEvent.SpawnFailed("the ${spec.sandbox?.sandbox?.kind} sandbox cannot wrap the command: ${e.message}"))
                     return@channelFlow
                 }
@@ -177,8 +228,9 @@ class ProcessGroupLauncher(
                     putAll(wrapped?.environment ?: spec.environment)
                 }
 
-                // An already cancelled collection never spawns a process.
+                // An already cancelled collection, or one already asked to kill, never spawns a process.
                 ensureActive()
+                if (spec.kill?.asked?.isCompleted == true) return@channelFlow
                 // A quick blocking call on the collector's dispatcher, so nothing suspends between the
                 // start and the try that stops the group. The next cancellable point is inside that try.
                 val process =
@@ -202,6 +254,13 @@ class ProcessGroupLauncher(
                 val problems = LinkedHashSet<String>()
                 var cleanedUp = false
                 var reported = false
+                var killed = false
+                var killer: Job? = null
+
+                // A process that survived the SIGKILL of [killer] gets no second kill, which would only wait and report again.
+                suspend fun cleanUp() {
+                    if (killed && process.isAlive) process.destroy() else killTree(process, pgid, seen, problems)
+                }
                 try {
                     send(ProcessEvent.Started(pgid))
                     val forwarder = launch { for (line in lines) send(line) }
@@ -209,10 +268,23 @@ class ProcessGroupLauncher(
                     val stdout = readers.launch { drain(process.inputStream, Stream.Stdout, lines, dropped) }
                     val stderr = readers.launch { drain(process.errorStream, Stream.Stderr, lines, dropped) }
                     readers.launch { trackDescendants(process, seen) }
-                    val exitCode = runInterruptible(Dispatchers.IO) { process.waitFor() }
+                    killer =
+                        spec.kill?.let { kill ->
+                            launch {
+                                kill.asked.await()
+                                withContext(NonCancellable) {
+                                    killTree(process, pgid, seen, problems, keepOutput = true)
+                                    killed = true
+                                }
+                            }
+                        }
+                    val exitCode = awaitExit(process, killer)
+                    spec.kill?.exited?.complete(Unit)
+                    // A kill under way ends first, it cannot be cancelled: two at once would both write the problems.
+                    killer?.cancelAndJoin()
                     // Background work left by the process ends with it. Signalled before the drain so
                     // the pipes it holds close and the drain rarely needs its timeout.
-                    val term = signalGroup(pgid, SIGTERM)
+                    val term = if (killed && process.isAlive) null else signalGroup(pgid, SIGTERM)
                     if (term is GroupSignalResult.Failed) problems += cannotSignal(pgid, term)
                     // The drain timeout starts once the process has exited.
                     val drained = withTimeoutOrNull(drainTimeout) { joinAll(stdout, stderr) } != null
@@ -223,14 +295,15 @@ class ProcessGroupLauncher(
                         send(ProcessEvent.Line(Stream.Stderr, message))
                     }
                     // Killed before the exit is reported, so what went wrong still reaches the collector.
-                    killTree(process, pgid, seen, problems)
+                    cleanUp()
                     cleanedUp = true
+                    spec.kill?.ended?.complete(Unit)
                     problems.forEach { send(ProcessEvent.Line(Stream.Stderr, it)) }
                     val handed =
                         if (wrapped != null &&
                             spec.sandbox != null
                         ) {
-                            denialsOf(spec.sandbox.sandbox.kind, wrapped, readers)
+                            denialsOf(spec.sandbox.sandbox.kind, wrapped, readers, spec.kill)
                         } else {
                             null
                         }
@@ -238,15 +311,36 @@ class ProcessGroupLauncher(
                     reported = true
                     send(ProcessEvent.Exited(exitCode, handed?.denials.orEmpty(), handed?.incomplete))
                 } finally {
-                    if (!cleanedUp) killTree(process, pgid, seen, problems)
+                    // A cancel during a kill: it ends first here too.
+                    withContext(NonCancellable) { killer?.cancelAndJoin() }
+                    if (!cleanedUp) cleanUp()
                     // Cancelled before the problems were emitted: the collector is gone, so they go to the log.
                     if (!reported) problems.forEach(warn)
                     readers.cancel()
                 }
             } finally {
+                spec.kill?.gone()
                 wrapped?.let { runCatching { it.release() } }
             }
         }
+
+    /** The exit code of [process], or [SURVIVED] when it is still alive once [killer] gave up on it. */
+    private suspend fun awaitExit(
+        process: Process,
+        killer: Job?,
+    ): Int {
+        if (killer == null) return runInterruptible(Dispatchers.IO) { process.waitFor() }
+        return coroutineScope {
+            val exit = async(Dispatchers.IO) { runInterruptible { process.waitFor() } }
+            val code =
+                select {
+                    exit.onAwait { it }
+                    killer.onJoin { null }
+                } ?: withTimeoutOrNull(KILL_SETTLE_MS) { exit.await() }
+            exit.cancel()
+            code ?: SURVIVED
+        }
+    }
 
     /** The denials a [wrapped] command handed back, with what of them is lost. */
     private data class Handed(
@@ -256,18 +350,34 @@ class ProcessGroupLauncher(
 
     /**
      * What the sandbox of [kind] denied the ended process, at most [maxDenials], asked for in [scope], which outlives the
-     * wait: a sandbox that ignores the interrupt cannot hold the flow past [denialsTimeout].
+     * wait. At [denialsTimeout], or when [kill] ends the read, the sandbox is interrupted, and what it had read by then is
+     * kept, waited for at most [PARTIAL_WAIT], so a sandbox that ignores the interrupt cannot hold the flow.
      */
     private suspend fun denialsOf(
         kind: String,
         wrapped: SandboxedCommand,
         scope: CoroutineScope,
+        kill: KillSwitch?,
     ): Handed {
-        val asked = scope.async { runCatching { runInterruptible { wrapped.denials() } } }
-        val result = withTimeoutOrNull(denialsTimeout) { asked.await() }
+        // Apart from the job, whose cancel would drop what an interrupted sandbox still hands back.
+        val answer = CompletableDeferred<Result<List<SandboxDenial>>>()
+        val asked = scope.launch { runInterruptible { answer.complete(runCatching { wrapped.denials() }) } }
+        // Ended before the read began: nothing to wait for.
+        asked.invokeOnCompletion { answer.complete(Result.failure(CancellationException("the denials were not read"))) }
+        val result =
+            withTimeoutOrNull(denialsTimeout) {
+                select {
+                    answer.onAwait { it }
+                    kill?.readEnded?.onAwait { null }
+                }
+            }
         if (result == null) {
             asked.cancel()
-            return Handed(emptyList(), IncompleteDenials(null, "the $kind sandbox did not hand back its denials within $denialsTimeout"))
+            val late = withTimeoutOrNull(PARTIAL_WAIT) { answer.await() }
+            val partial = late?.getOrElse { (it as? IncompleteDenialsException)?.denials }.orEmpty()
+            val what = if (partial.isEmpty()) "did not hand back its denials" else "handed back only some of its denials"
+            val limit = if (kill?.readEnded?.isCompleted == true) "before Loop stopped waiting" else "within $denialsTimeout"
+            return Handed(partial.take(maxDenials), IncompleteDenials(null, "the $kind sandbox $what $limit"))
         }
         val denials =
             result.getOrElse { e ->
@@ -352,13 +462,15 @@ class ProcessGroupLauncher(
      * Kills the process group [pgid] and the descendants seen in snapshots: SIGTERM first,
      * then SIGKILL when something is still alive after [gracePeriod]. Returns at once when
      * the group is known to be empty and nothing else is alive. A signal that could not be
-     * sent never counts as an empty group. Problems are added to [problems].
+     * sent never counts as an empty group. Problems are added to [problems]. With [keepOutput], what the process writes
+     * on SIGTERM can still be read: [Process.destroy] would close its streams.
      */
     private suspend fun killTree(
         process: Process,
         pgid: Long,
         seen: Set<ProcessHandle>,
         problems: MutableSet<String>,
+        keepOutput: Boolean = false,
     ) {
         withContext(NonCancellable) {
             // Snapshot before the root dies, once it is gone its children are reparented and no longer listed.
@@ -369,7 +481,7 @@ class ProcessGroupLauncher(
                 return@withContext
             }
             descendants.forEach { it.destroy() }
-            process.destroy()
+            if (keepOutput) process.toHandle().destroy() else process.destroy()
             val settled =
                 withTimeoutOrNull(gracePeriod) {
                     while (process.isAlive || descendants.any { it.isAlive } || !groupEmpty(pgid)) delay(POLL_MS)
@@ -446,6 +558,12 @@ class ProcessGroupLauncher(
          */
         val DENIALS_TIMEOUT: Duration = 4.minutes
 
+        /** The exit code of a process that is still alive after SIGKILL, so has none: 128 and the number of SIGKILL. */
+        const val SURVIVED: Int = 137
+
+        /** How long an interrupted sandbox gets to hand back the denials it had read. */
+        private val PARTIAL_WAIT = 3.seconds
+
         private const val POLL_MS = 100L
         private const val SNAPSHOT_MS = 200L
         private const val KILL_SETTLE_MS = 500L
@@ -491,9 +609,12 @@ fun interface GroupSignaller {
 /**
  * Signals a group with the POSIX `kill` builtin, the same in dash and bash. Exit 0 means the
  * group had members; a nonzero exit with "No such process" on stderr means it is empty; any
- * other outcome is a failure. The C locale keeps that message in English.
+ * other outcome is a failure, one that takes longer than [LIMIT] included. The C locale keeps that message in English.
  */
 object ShellGroupSignaller : GroupSignaller {
+    /** Above the minute and more one `sh` can take on a very loaded machine: a guard against one that never ends. */
+    private val LIMIT = 2.minutes
+
     /** Sends signal `$1` to process group `$2`. */
     private const val KILL_GROUP = "kill -s \"\$1\" -- \"-\$2\""
     private const val NO_SUCH_PROCESS = "No such process"
@@ -501,24 +622,37 @@ object ShellGroupSignaller : GroupSignaller {
     override fun signal(
         pgid: Long,
         signal: String,
+    ): GroupSignalResult = signal(pgid, signal, "sh", LIMIT)
+
+    internal fun signal(
+        pgid: Long,
+        signal: String,
+        shell: String,
+        limit: Duration,
     ): GroupSignalResult =
         try {
             val builder =
-                ProcessBuilder("sh", "-c", KILL_GROUP, "sh", signal, pgid.toString())
+                ProcessBuilder(shell, "-c", KILL_GROUP, "sh", signal, pgid.toString())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
             builder.environment()["LC_ALL"] = "C"
             val kill = builder.start()
             kill.outputStream.close()
-            val stderr =
-                kill.errorStream
-                    .bufferedReader(Charsets.UTF_8)
-                    .use { it.readText() }
-                    .trim()
-            val exitCode = kill.waitFor()
-            when {
-                exitCode == 0 -> GroupSignalResult.Members
-                NO_SUCH_PROCESS in stderr -> GroupSignalResult.Empty
-                else -> GroupSignalResult.Failed("kill exited $exitCode: $stderr")
+            // Its one line fits the pipe, so it is read after the end.
+            if (kill.waitFor(limit.inWholeMilliseconds, TimeUnit.MILLISECONDS)) {
+                val stderr =
+                    kill.errorStream
+                        .bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }
+                        .trim()
+                val exitCode = kill.exitValue()
+                when {
+                    exitCode == 0 -> GroupSignalResult.Members
+                    NO_SUCH_PROCESS in stderr -> GroupSignalResult.Empty
+                    else -> GroupSignalResult.Failed("kill exited $exitCode: $stderr")
+                }
+            } else {
+                kill.destroyForcibly()
+                GroupSignalResult.Failed("the kill command did not end within $limit")
             }
         } catch (e: IOException) {
             GroupSignalResult.Failed(e.message ?: "cannot start sh")

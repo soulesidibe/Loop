@@ -208,7 +208,7 @@ fun hostPaths(
  * `none`, else a [HostRunnerSandbox] over the provider of [host] that serves the kind, its host paths with the Gradle user
  * home of `sandbox.env` ([HostPaths.withSandbox], m5-39). Fails naming why it cannot be built.
  * [networkHosts] adds a runner's hosts to its attempt's network proxy (m5-33), and [openReview] hears the workspace key of
- * each reviewer that runs with open outbound.
+ * each reviewer that runs with open outbound. The reads of its denials end when `loop run` stops ([Host.denialReads]).
  */
 fun runnerSandboxFor(
     workflow: WorkflowFile,
@@ -223,7 +223,7 @@ fun runnerSandboxFor(
                 ?: throw IllegalStateException("no sandbox plugin serves the sandbox kind ${config.kind}")
         val paths = hostPaths(host.rawEnv, host.home, host.keychain.file, workflow.config.agent.env).getOrThrow().withSandbox(config)
         HostRunnerSandbox(
-            sandbox = provider.create(),
+            sandbox = host.denialReads.of(provider.create()),
             config = config,
             deny = workflow.config.deny,
             loopHome = host.loopHome,
@@ -342,8 +342,8 @@ class RecordingRunnerSandbox(
  * The merge risk [reviewer] whose sandbox denials are recorded where its process starts (m5-19): once a review ended,
  * each denial its process read through [sandbox] is a `sandbox_denied` event of the kind `reviewer`, an incomplete read a
  * `sandbox_denials_incomplete`, of the attempt the request names, recorded as [record] says. A reviewer stopped before it
- * ended, on its timeout or a cancellation, read none: that is a `sandbox_denials_incomplete` too. The review's answer
- * stands whatever the record gives.
+ * ended, on its timeout or a cancellation, reads them too; when it read none at all, that is a
+ * `sandbox_denials_incomplete`. The review's answer stands whatever the record gives.
  */
 class ReviewerDenials(
     private val reviewer: RiskReviewer,
@@ -373,20 +373,21 @@ class ReviewerDenials(
     }
 
     /**
-     * Records the denials read of [request]'s processes and, when the reviewer was [stopped] before it ended (its timeout,
-     * a cancellation or an error), that its denials were not read ([DENIALS_UNREAD]), as the runner does for a killed agent.
+     * Records the denials read of [request]'s processes. When the reviewer was [stopped] before it ended (its timeout, a
+     * cancellation or an error) and no process's were read, records that ([DENIALS_UNREAD]), as the runner does.
      */
     private suspend fun recordDenials(
         request: RiskReviewRequest,
         stopped: Boolean,
     ) {
         val redactor = record.redactor
-        if (stopped) {
+        val reads = sandbox.take(request.workspace)
+        if (stopped && reads.isEmpty()) {
             record.sink(
                 event(SandboxDenialsIncomplete, request, SandboxDenialsIncomplete.data(null, DENIALS_UNREAD, SandboxDenied.REVIEWER)),
             )
         }
-        for (read in sandbox.take(request.workspace)) {
+        for (read in reads) {
             val denials = read.getOrElse { (it as? IncompleteDenialsException)?.denials.orEmpty() }
             denials.forEach { denial ->
                 record.sink(

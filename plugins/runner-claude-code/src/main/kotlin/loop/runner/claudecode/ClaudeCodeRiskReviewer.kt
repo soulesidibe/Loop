@@ -1,7 +1,11 @@
 package loop.runner.claudecode
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.future.await
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -17,7 +21,9 @@ import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
 import loop.api.RunnerSandbox
 import loop.api.SandboxCommand
+import loop.api.SandboxedCommand
 import loop.runner.process.DeniedCommands
+import loop.runner.process.ProcessEnding
 import loop.runner.process.agentEnvironment
 import loop.runner.process.resolveExecutable
 import java.io.ByteArrayOutputStream
@@ -25,6 +31,8 @@ import java.io.InputStream
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * The merge risk reviewer of Claude Code (m2-28): one headless, read only invocation, `<command> -p --output-format json
@@ -45,9 +53,9 @@ import kotlin.io.path.writeText
  * Sandbox (m5-19): given a [RunnerSandbox], the reviewer runs in Claude Code's agent home, its config rewritten and its
  * keychain unlocked first, wrapped by the sandbox in the read only reviewer profile: no writable path but its own folder
  * beside its settings, its config folder and temporary folder (gone with the review), and the agent home's keychain
- * folder. Once it ended, the
- * sandbox's denials are read through the seam, where the host records them as `sandbox_denied` events of the kind
- * `reviewer`, since a [RiskReviewer] has no event stream.
+ * folder. Once it ended, by itself or stopped, the sandbox's denials are read through the seam, for at most
+ * [ProcessEnding.READ_LIMIT], where the host records them as `sandbox_denied` events of the kind `reviewer`, since a
+ * [RiskReviewer] has no event stream.
  */
 class ClaudeCodeRiskReviewer internal constructor(
     private val command: String,
@@ -58,6 +66,8 @@ class ClaudeCodeRiskReviewer internal constructor(
     private val sandbox: ClaudeSandbox?,
     /** Loop-330: where a `loop:` line the review has no answer for goes, a holdout rule kept under a sandbox; stderr by default. */
     private val warn: (String) -> Unit = { System.err.println(it) },
+    /** How long the denials of the ended reviewer may take. */
+    private val readLimit: Duration = ProcessEnding.READ_LIMIT,
 ) : RiskReviewer {
     constructor(
         command: String,
@@ -127,13 +137,14 @@ class ClaudeCodeRiskReviewer internal constructor(
                         return Result.failure(RiskReviewError.Crashed("cannot start $command: ${e.message}", e))
                     }
                 try {
-                    val answer = answer(process, request)
-                    // m5-19: once it ended, the sandbox's denials go through the seam, where the host records them.
-                    if (wrapped != null && !process.isAlive) withContext(Dispatchers.IO) { runCatching { wrapped.denials() } }
-                    return answer
+                    return answer(process, request)
                 } finally {
-                    // A timeout, a cancellation or an error: nothing the reviewer started outlives the review.
-                    if (process.isAlive) stop(process)
+                    // A cancelled review stops its process and reads its denials too.
+                    withContext(NonCancellable) {
+                        // A timeout, a cancellation or an error: nothing the reviewer started outlives the review.
+                        if (process.isAlive) stop(process)
+                        wrapped?.let { readDenials(it) }
+                    }
                 }
             } finally {
                 wrapped?.release()
@@ -214,9 +225,23 @@ class ClaudeCodeRiskReviewer internal constructor(
         }
     }
 
-    private fun stop(process: Process) {
+    private suspend fun stop(process: Process) {
         process.descendants().forEach { it.destroyForcibly() }
         process.destroyForcibly()
+        withTimeoutOrNull(STOP_MS) { process.onExit().await() }
+    }
+
+    /**
+     * m5-19: the denials of the ended reviewer go through the seam, where the host records them, or what of them was read
+     * when the limit interrupts it. Read apart from the wait, so a sandbox that ignores the interrupt cannot hold the
+     * review.
+     */
+    private suspend fun readDenials(wrapped: SandboxedCommand) {
+        val reading = CoroutineScope(Dispatchers.IO).launch { runInterruptible { runCatching { wrapped.denials() } } }
+        if (withTimeoutOrNull(readLimit) { reading.join() } == null) {
+            reading.cancel()
+            withTimeoutOrNull(PARTIAL_WAIT) { reading.join() }
+        }
     }
 
     /**
@@ -273,5 +298,11 @@ class ClaudeCodeRiskReviewer internal constructor(
         /** No CLAUDE.md or other memory file of the workspace, the user or the auto memory reaches the reviewer. */
         val ISOLATION_ENV = mapOf("CLAUDE_CODE_DISABLE_CLAUDE_MDS" to "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY" to "1")
         const val JOIN_MS = 5_000L
+
+        /** How long an interrupted sandbox gets to hand back the denials it had read. */
+        val PARTIAL_WAIT = 3.seconds
+
+        /** How long a killed reviewer may take to be gone before its denials are read. */
+        const val STOP_MS = 5_000L
     }
 }

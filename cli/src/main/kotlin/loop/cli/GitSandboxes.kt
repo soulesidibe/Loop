@@ -42,7 +42,8 @@ internal fun gitSandboxFor(
         }
         val project = workflow.path.toAbsolutePath().parent
         GitProfileSandbox(
-            sandbox = provider.create(),
+            // `loop run` ends its reads when it stops, as those of the agents.
+            sandbox = host.denialReads.of(provider.create()),
             config = config,
             deny = workflow.config.deny,
             loopHome = host.loopHome,

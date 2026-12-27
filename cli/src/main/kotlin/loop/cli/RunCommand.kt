@@ -950,7 +950,8 @@ class RunCommand(
     /**
      * Runs [block] until it returns or a SIGINT or SIGTERM cancels it. The shutdown hook
      * waits for [block] to finish its cancellation (attempt recorded, process tree killed,
-     * store closed, run end line logged, run file released) for at most [SHUTDOWN_WAIT_SECONDS].
+     * store closed, run end line logged, run file released) for at most [SHUTDOWN_WAIT_SECONDS]. The reads of sandbox
+     * denials end first ([DenialReads]): they can take longer than that, and a cancelled attempt is not audited.
      *
      * m1-34: a daemon stop that unwound within that grace is clean, so the hook halts the JVM
      * with 0, or with [EXIT_INTERNAL_ERROR] when an internal error canceled the run, instead of
@@ -972,6 +973,7 @@ class RunCommand(
         val stopped = CountDownLatch(1)
         val hook =
             Thread({
+                host.denialReads.end()
                 job.cancel()
                 val unwound = stopped.await(SHUTDOWN_WAIT_SECONDS, TimeUnit.SECONDS)
                 release()
@@ -994,6 +996,7 @@ class RunCommand(
                         try {
                             log.log(LogLevel.ERROR, "run", LogOutcome.FAILED, context, reason = "internal error: ${error.sentence()}")
                         } finally {
+                            host.denialReads.end()
                             job.cancel()
                         }
                     // A later exception keeps the first failure, and is logged redacted, never raw.

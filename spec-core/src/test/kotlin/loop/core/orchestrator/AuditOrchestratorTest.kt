@@ -1,6 +1,7 @@
 package loop.core.orchestrator
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -471,6 +472,27 @@ class AuditOrchestratorTest {
             assertParkedForAudit()
             assertEquals(1, runner.reportedStops.size, "the session stops once")
             assertEquals(emptyList(), tracker.moves, "no delivery starts")
+        }
+
+    @Test
+    fun `a stalled attempt whose killed agent had read a forbidden path parks for the audit, no retry`() =
+        runTest {
+            val tracker = FakeTracker(listOf(issue("m5-27")))
+            val runner = runner { emptyList() }
+            runner.sessionScript = { _, _ ->
+                flow {
+                    emit(RunnerEvent.SessionStarted(SessionId("th1-tu1"), threadId = "th1", turnId = TurnId("tu1")))
+                    awaitCancellation()
+                }
+            }
+            runner.reportsAtStop(holdoutDenial())
+
+            val summary = orchestrator(tracker, runner, workflow(sandbox = FAKE_SANDBOX)).tick().attempts.single()
+
+            assertEquals(1, sink.events.count { it.kind == "attempt_stalled" })
+            assertEquals(listOf(AuditViolation.SANDBOX_DENIED), violations().map { it[AuditViolation.SOURCE] })
+            assertEquals(ParkReason.Audit, summary.parkReason)
+            assertParkedForAudit()
         }
 
     @Test

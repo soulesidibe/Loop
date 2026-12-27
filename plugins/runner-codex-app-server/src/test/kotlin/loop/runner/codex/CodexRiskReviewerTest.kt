@@ -30,6 +30,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readLines
@@ -293,6 +294,48 @@ class CodexRiskReviewerTest {
 
         assertContains(error.message.orEmpty(), "1500 ms")
         assertTrue((System.nanoTime() - started) / 1_000_000 < 20_000, "the review did not wait for the sleeping server")
+    }
+
+    @Test
+    fun `the denials of a reviewer stopped at the timeout are read`() {
+        val server =
+            FakeAppServer.write(dir) {
+                strictHandshake()
+                shell("sleep 30")
+                turnCompleted()
+            }
+        val reads = AtomicInteger()
+        val fake = FakeRunnerSandbox(dir.resolve("loop-home"))
+        val sandbox =
+            object : RunnerSandbox by fake {
+                override val sandbox: Sandbox =
+                    object : Sandbox by fake.sandbox {
+                        override fun wrap(
+                            command: SandboxCommand,
+                            profile: SandboxProfile,
+                        ): SandboxedCommand {
+                            val wrapped = fake.sandbox.wrap(command, profile)
+                            return object : SandboxedCommand by wrapped {
+                                override fun denials(): List<SandboxDenial> = wrapped.denials().also { reads.incrementAndGet() }
+                            }
+                        }
+                    }
+            }
+
+        val review =
+            CompletableFuture
+                .supplyAsync {
+                    runBlocking {
+                        CodexRiskReviewer(
+                            CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT),
+                            mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
+                            runnerSandbox = sandbox,
+                        ).review(RiskReviewRequest(workspace, "gpt-6.1-sol", "Review this pull request.", 3_000))
+                    }
+                }.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
+        assertIs<RiskReviewError.Timeout>(review.exceptionOrNull())
+        assertEquals(1, reads.get())
     }
 
     @Test

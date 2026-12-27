@@ -4,11 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
@@ -35,9 +33,11 @@ import loop.api.TurnId
 import loop.runner.process.HoldoutFolder
 import loop.runner.process.KeychainProbes
 import loop.runner.process.LaunchSpec
+import loop.runner.process.ProcessEnding
 import loop.runner.process.ProcessEvent
 import loop.runner.process.ProcessGroupLauncher
 import loop.runner.process.ProtectedWorkspaceRoots
+import loop.runner.process.UnreportedEndings
 import loop.runner.process.agentEnvironment
 import loop.runner.process.resolveAddedEnv
 import loop.runner.process.resolveExecutable
@@ -65,8 +65,8 @@ import kotlin.time.TimeSource
  * Sandbox (m5-22a): given a [RunnerSandbox], every process starts wrapped by it ([AgySandbox]), in the agent's profile,
  * or in the reviewer's read only one under [AcpSettings.readOnly], with a temporary folder of its own, and without
  * `--sandbox` under Seatbelt. What the sandbox denied a process is reported once it ended, as
- * [RunnerEvent.SandboxDenied] events of the turn, at a stop too; a process killed before it ended, or one the stop
- * grace gave up on, reports a [RunnerEvent.SandboxDenialsIncomplete] instead. Since m5-22b `agy` runs with its own
+ * [RunnerEvent.SandboxDenied] events of the turn, at a stop too, and also when Loop killed it ([ProcessEnding]); denials
+ * that could not all be read add a [RunnerEvent.SandboxDenialsIncomplete]. Since m5-22b `agy` runs with its own
  * agent home ([AgyAgentHome]) as `HOME`, its login in the agent keychain, so the runner declares the `sandbox`
  * capability.
  */
@@ -106,7 +106,6 @@ class AcpRunner internal constructor(
         allowedEnvNames = allowedEnvNames,
         addedEnv = addedEnv,
         launchProcess = ProcessGroupLauncher(maxLineBytes = AcpFraming.MAX_LINE_BYTES)::launch,
-        stopGrace = if (runnerSandbox != null) STOP_GRACE + SANDBOX_SETTLE else STOP_GRACE,
         runnerSandbox = runnerSandbox,
     )
 
@@ -233,8 +232,9 @@ class AcpRunner internal constructor(
     private class LiveProcess(
         val events: Channel<ProcessEvent>,
         val stdin: Channel<String>,
+        sandboxed: Boolean,
     ) {
-        lateinit var job: Job
+        val ending = ProcessEnding(events, sandboxed)
         var stdoutLines: Int = 0
 
         /** True once the process exited or failed to spawn, even while its last events wait in [events]. */
@@ -295,6 +295,9 @@ class AcpRunner internal constructor(
 
         @Volatile private var latest: TurnIds? = null
 
+        /** The processes a turn ended whose denials it did not report, for [stop]. */
+        private val unreported = UnreportedEndings<TurnIds>()
+
         @Volatile private var running: Turn? = null
 
         /** Why a guard ended this session (bl-230): a later turn then fails at once, never respawning `agy`. */
@@ -324,20 +327,13 @@ class AcpRunner internal constructor(
                 live = null
                 try {
                     if (process != null) {
-                        var exited = false
-                        val drained =
-                            drainGracefully(process) { event ->
-                                if (event is ProcessEvent.Line && event.stream == Stream.Stdout) {
-                                    drainStoppedUsage(event.text)?.let { reports += it }
-                                }
-                                // m5-22a: what the sandbox denied the process, known once it ended.
-                                val ended = latest
-                                if (event is ProcessEvent.Exited && ended != null) {
-                                    exited = true
-                                    reports += AgySandbox.denials(event, ended.sessionId, ended.turnId)
-                                }
+                        val exited = exit(process, latest)
+                        process.ending.drain().forEach { event ->
+                            if (event is ProcessEvent.Line && event.stream == Stream.Stdout) {
+                                drainStoppedUsage(event.text)?.let { reports += it }
                             }
-                        if (!drained) {
+                        }
+                        if (!exited) {
                             latest?.let { ids ->
                                 reports +=
                                     RunnerEvent.StopGraceExpired(
@@ -347,11 +343,12 @@ class AcpRunner internal constructor(
                                         wake = false,
                                         wakeMessages = 0,
                                     )
-                                if (sandbox != null && !exited) {
-                                    reports += RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD)
-                                }
                             }
                         }
+                    }
+                    unreported.take().forEach { (ending, ids) ->
+                        ending.drain()
+                        reports += denials(ending, ids)
                     }
                 } finally {
                     releaseIsolationDir()
@@ -361,6 +358,19 @@ class AcpRunner internal constructor(
                 }
             }
             reports.forEach { report(it) }
+        }
+
+        /**
+         * m5-22a: what the sandbox denied the process of [ending], or that its denials are not known when it never handed
+         * them back. Nothing when they were reported already.
+         */
+        private fun denials(
+            ending: ProcessEnding,
+            ids: TurnIds,
+        ): List<RunnerEvent> {
+            if (!ending.unsettled) return emptyList()
+            return ending.exited?.let { AgySandbox.denials(it, ids.sessionId, ids.turnId) }
+                ?: listOf(RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD))
         }
 
         private fun drainStoppedUsage(line: String): RunnerEvent.Usage? {
@@ -381,7 +391,7 @@ class AcpRunner internal constructor(
             )
 
         private fun spawn(warnings: MutableList<String>): LiveProcess {
-            val process = LiveProcess(Channel(Channel.UNLIMITED), Channel(Channel.UNLIMITED))
+            val process = LiveProcess(Channel(Channel.UNLIMITED), Channel(Channel.UNLIMITED), sandbox != null)
             val agentEnv = agentEnv(ctx)
             val argv = buildLaunchArgv(agentEnv, warnings)
             // m5-22a: in the sandbox, the process gets a temporary folder of its own and the profile the host builds. m5-22b:
@@ -415,9 +425,10 @@ class AcpRunner internal constructor(
                     environment = sandboxed?.getOrNull()?.first ?: agentEnv,
                     stdinLines = process.stdin,
                     sandbox = sandboxed?.getOrNull()?.second,
+                    kill = process.ending.switch,
                 )
             val refused = sandboxed?.exceptionOrNull()
-            process.job =
+            process.ending.job =
                 scope.launch {
                     try {
                         if (refused != null) {
@@ -426,6 +437,7 @@ class AcpRunner internal constructor(
                             return@launch
                         }
                         launchProcess(spec).collect {
+                            process.ending.observe(it)
                             if (it is ProcessEvent.Exited || it is ProcessEvent.SpawnFailed) process.gone = true
                             process.events.send(it)
                         }
@@ -512,40 +524,33 @@ class AcpRunner internal constructor(
         }
 
         /**
-         * Closes stdin of [process], drains its events up to [stopGrace], then cancels and joins its job (draining any
-         * remaining queued events if the grace expired). Returns true when the channel closed before [stopGrace]
-         * expired, false when the grace expired and the job had to be cancelled.
+         * Closes stdin of [process] and gives it [stopGrace] to exit, then kills it. True when it exited in time. Its denials
+         * are kept for [stop] under [ids], as in [kill].
          */
-        private suspend fun drainGracefully(
+        private suspend fun exit(
             process: LiveProcess,
-            onEvent: (ProcessEvent) -> Unit,
-        ): Boolean {
-            if (live === process) live = null
-            process.stdin.close()
-            val drained =
-                withTimeoutOrNull(stopGrace) {
-                    while (true) {
-                        val next = process.events.receiveCatching()
-                        if (next.isClosed) break
-                        next.getOrNull()?.let(onEvent)
-                    }
-                }
-            process.job.cancelAndJoin()
-            if (drained == null) {
-                while (true) {
-                    val queued = process.events.tryReceive().getOrNull() ?: break
-                    onEvent(queued)
-                }
-            }
-            return drained != null
-        }
-
-        private suspend fun kill(process: LiveProcess) =
+            ids: TurnIds?,
+        ): Boolean =
             withContext(NonCancellable) {
                 if (live === process) live = null
                 process.stdin.close()
-                process.job.cancelAndJoin()
+                ids?.let { unreported.add(process.ending, it) }
+                process.ending.exit(stopGrace)
             }
+
+        /**
+         * Kills [process] at once and returns once it is gone; no later turn uses it. Its denials are still being read then:
+         * kept for [stop] under the [ids] of the turn that killed it, unless the turn reports them.
+         */
+        private suspend fun kill(
+            process: LiveProcess,
+            ids: TurnIds,
+        ) = withContext(NonCancellable) {
+            if (live === process) live = null
+            process.stdin.close()
+            unreported.add(process.ending, ids)
+            process.ending.kill()
+        }
 
         private inner class Turn(
             private val out: FlowCollector<RunnerEvent>,
@@ -553,10 +558,14 @@ class AcpRunner internal constructor(
         ) {
             private val turnId = TurnId(UUID.randomUUID().toString())
             private val sessionId = SessionId("$threadId-${turnId.value}")
+            private val ids = TurnIds(sessionId, turnId)
             private var started = false
             private var ended = false
             private var runtimeSessionId: String? = resumeFrom
             private val held = mutableListOf<RunnerEvent>()
+
+            /** The processes whose denials are among [held]: a cancel before [start] leaves them to the stop. */
+            private val heldEndings = mutableListOf<ProcessEnding>()
 
             /** Why the agent could not load [pendingResume], set when [read] stops to fall back to a fresh session. */
             private var resumeRefusal: String? = null
@@ -600,7 +609,7 @@ class AcpRunner internal constructor(
 
             suspend fun run(input: String) {
                 running = this
-                latest = TurnIds(sessionId, turnId)
+                latest = ids
                 try {
                     endedBy?.let { reason ->
                         return fail(
@@ -652,7 +661,7 @@ class AcpRunner internal constructor(
                     }
                 } finally {
                     if (running === this) running = null
-                    if (!ended) live?.let { kill(it) }
+                    if (!ended) live?.let { kill(it, ids) }
                 }
             }
 
@@ -693,7 +702,7 @@ class AcpRunner internal constructor(
                 established: String,
                 input: String,
             ) {
-                previous?.let { kill(it) }
+                previous?.let { kill(it, ids) }
                 protectedRootsRefusal()?.let { return guardFail(null, it) }
                 checkNotNull(isolationDir).checkBeforeLoad()?.let { refusal ->
                     return fail(null, "port_exit: the agy process of session $established is gone and turn $turn cannot load it: $refusal")
@@ -722,7 +731,7 @@ class AcpRunner internal constructor(
                         return killAndFail(process, reason)
                     }
                     if (next.isClosed) {
-                        if (live === process) live = null
+                        kill(process, ids)
                         next.exceptionOrNull()?.let { throw it }
                         return fail(null, "port_exit: no exit code, no turn result")
                     }
@@ -735,9 +744,9 @@ class AcpRunner internal constructor(
                             return fail(null, if (sandboxFailed) "$SANDBOX_FAILED: ${event.message}" else agentNotFound(event.message))
                         }
                         is ProcessEvent.Exited -> {
-                            if (live === process) live = null
                             // m5-22a: what the sandbox denied the process, known once it ended, comes before the end.
-                            AgySandbox.denials(event, sessionId, turnId).forEach { out(it) }
+                            reportDenials(process)
+                            if (live === process) live = null
                             val reason =
                                 when {
                                     event.exitCode == EXIT_COMMAND_NOT_FOUND && process.stdoutLines == 0 ->
@@ -940,6 +949,14 @@ class AcpRunner internal constructor(
                 out.emit(event)
                 held.forEach { out.emit(it) }
                 held.clear()
+                unreported.reported(heldEndings)
+            }
+
+            /** Reports the denials of the ended [process]; a cancel before they are emitted leaves them to the stop. */
+            private suspend fun reportDenials(process: LiveProcess) {
+                unreported.add(process.ending, ids)
+                denials(process.ending, ids).forEach { out(it) }
+                if (started) unreported.reported(process.ending) else heldEndings += process.ending
             }
 
             private suspend fun out(event: RunnerEvent) {
@@ -1012,44 +1029,29 @@ class AcpRunner internal constructor(
             }
 
             /**
-             * Closes stdin of [process] and waits up to [stopGrace] for [ProcessEvent.Exited] when running in a sandbox,
-             * so sandbox denials of a startup failure are read instead of lost to an immediate kill (Loop-316). Without a
-             * sandbox, or once [stopGrace] expires, kills the process group. Safety refusals (`guardFail`) and mid turn
-             * failures never call this; they keep [killAndDrain].
+             * Closes stdin of [process] and gives it up to [stopGrace] to exit by itself when running in a sandbox
+             * (Loop-316). Without a sandbox, or once [stopGrace] expires, kills the process group. Its denials are reported
+             * either way. Safety refusals (`guardFail`) and mid turn failures never call this; they keep [killAndDrain].
              */
             private suspend fun stopAndDrain(process: LiveProcess) {
                 if (sandbox == null) {
                     killAndDrain(process)
                     return
                 }
-                val collected = mutableListOf<RunnerEvent>()
-                var exited = false
-                withContext(NonCancellable) {
-                    drainGracefully(process) { event ->
-                        if (event is ProcessEvent.Line) collected += echoed(event)
-                        if (event is ProcessEvent.Exited) {
-                            exited = true
-                            collected += AgySandbox.denials(event, sessionId, turnId)
-                        }
-                    }
-                }
-                collected.forEach { out(it) }
-                if (!exited) out(RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, null, DENIALS_UNREAD))
+                exit(process, ids)
+                drain(process)
             }
 
             private suspend fun killAndDrain(process: LiveProcess) {
-                kill(process)
-                var exited = false
-                while (true) {
-                    val queued = process.events.tryReceive().getOrNull() ?: break
-                    if (queued is ProcessEvent.Line) out(echoed(queued))
-                    if (queued is ProcessEvent.Exited) {
-                        exited = true
-                        AgySandbox.denials(queued, sessionId, turnId).forEach { out(it) }
-                    }
-                }
-                // m5-22a: a killed process's denials are never read, so the audit must not read them as none.
-                if (sandbox != null && !exited) out(RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, null, DENIALS_UNREAD))
+                kill(process, ids)
+                drain(process)
+            }
+
+            /** Reports the last lines and the denials of the ended [process]; a cancel leaves the denials to the stop. */
+            private suspend fun drain(process: LiveProcess) {
+                val events = process.ending.drain()
+                events.forEach { if (it is ProcessEvent.Line) out(echoed(it)) }
+                reportDenials(process)
             }
         }
     }
@@ -1097,12 +1099,6 @@ class AcpRunner internal constructor(
 
         val STOP_GRACE: Duration = 5.seconds
 
-        /**
-         * m5-22a: what the stop grace gets in the sandbox, the wait for the denials once the process exited, about 1 to 2
-         * seconds for the Seatbelt provider's markers and up to about 10 more after a burst (m5-38), as Claude Code's.
-         */
-        val SANDBOX_SETTLE: Duration = 15.seconds
-
         /** m5-22a: the reason of a turn whose process the sandbox could not wrap, or whose profile could not be built. */
         const val SANDBOX_FAILED = "sandbox_failed"
 
@@ -1112,7 +1108,7 @@ class AcpRunner internal constructor(
         /** The start of the message of a process whose profile could not be built. */
         private const val SANDBOX_PROFILE = "the sandbox profile cannot be built"
 
-        /** m5-22a: why the denials of a sandboxed process that was killed are not known. */
+        /** m5-22a: why the denials of a sandboxed process that never handed them back are not known. */
         const val DENIALS_UNREAD = "the agy process was killed before it ended, its sandbox denials were not read"
 
         val CAPABILITIES: RunnerCapabilities =

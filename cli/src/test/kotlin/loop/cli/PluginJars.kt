@@ -6,6 +6,8 @@ import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 import javax.tools.ToolProvider
 import kotlin.io.path.createDirectories
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.name
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -125,6 +127,73 @@ object PluginJars {
             """.trimIndent(),
         )
 
+    /**
+     * Compiles `loop.testplugin.[className]`, a provider of sandbox kind [kind], in [work] and writes it to
+     * `[pluginsDir]/[className].jar`. It wraps nothing. A command of the program [program] was denied a read of [target];
+     * its denials take [readMs], or until the read is interrupted, which hands back none. Any other was denied nothing.
+     * Returns the JAR.
+     */
+    fun buildSandbox(
+        work: Path,
+        pluginsDir: Path,
+        className: String,
+        kind: String,
+        program: Path,
+        target: String,
+        readMs: Long = 0,
+    ): Path =
+        compile(
+            work,
+            pluginsDir,
+            className,
+            "loop.api.SandboxProvider",
+            """
+            package loop.testplugin;
+
+            import java.util.List;
+            import java.util.Map;
+            import loop.api.IncompleteDenialsException;
+            import loop.api.Sandbox;
+            import loop.api.SandboxCommand;
+            import loop.api.SandboxDenial;
+            import loop.api.SandboxProfile;
+            import loop.api.SandboxProvider;
+            import loop.api.SandboxedCommand;
+
+            public final class $className implements SandboxProvider {
+                @Override public String getKind() { return "$kind"; }
+
+                @Override public Sandbox create() {
+                    return new Sandbox() {
+                        @Override public String getKind() { return "$kind"; }
+
+                        @Override public SandboxedCommand wrap(SandboxCommand command, SandboxProfile profile, boolean recordDenials) {
+                            return wrap(command, profile);
+                        }
+
+                        @Override public SandboxedCommand wrap(SandboxCommand command, SandboxProfile profile) {
+                            return new SandboxedCommand() {
+                                @Override public List<String> getArgv() { return command.getArgv(); }
+                                @Override public Map<String, String> getEnvironment() { return command.getEnvironment(); }
+                                @Override public void release() {}
+
+                                @Override public List<SandboxDenial> denials() {
+                                    if (!command.getArgv().get(0).equals("$program")) return List.of();
+                                    try {
+                                        Thread.sleep($readMs);
+                                    } catch (InterruptedException e) {
+                                        throw new IncompleteDenialsException("interrupted", List.of(), false);
+                                    }
+                                    return List.of(new SandboxDenial("file-read-data", "$target"));
+                                }
+                            };
+                        }
+                    };
+                }
+            }
+            """.trimIndent(),
+        )
+
     private val profileMethod =
         """
         @Override
@@ -162,10 +231,13 @@ object PluginJars {
             out.putNextEntry(JarEntry("META-INF/services/$service"))
             out.write("loop.testplugin.$className\n".toByteArray())
             out.closeEntry()
-            val entry = "loop/testplugin/$className.class"
-            out.putNextEntry(JarEntry(entry))
-            out.write(Files.readAllBytes(classes.resolve(entry)))
-            out.closeEntry()
+            // The class and its nested ones.
+            val folder = classes.resolve("loop/testplugin")
+            folder.listDirectoryEntries("$className*.class").filter { it.name.removePrefix(className)[0] in ".$" }.forEach { compiled ->
+                out.putNextEntry(JarEntry("loop/testplugin/${compiled.name}"))
+                out.write(Files.readAllBytes(compiled))
+                out.closeEntry()
+            }
         }
         return jar
     }

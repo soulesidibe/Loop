@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import loop.api.AttemptContext
 import loop.api.AttemptId
+import loop.api.FakeRunnerSandbox
 import loop.api.ProjectId
 import loop.api.RecordedEvent
 import loop.api.Redactor
@@ -34,9 +35,9 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * m5-19, send back 5 of PR #218: a merge risk reviewer stopped before it ended, on its timeout or a cancellation, has its
- * sandbox denials unread, which the cli records as a `sandbox_denials_incomplete` event of the kind `reviewer`, as the
- * runner does for a killed agent process. A review that ended records none.
+ * m5-19, send back 5 of PR #218: the denials read of a merge risk reviewer are recorded, of the kind `reviewer`, also when
+ * it was stopped before it ended, on its timeout or a cancellation. When a stopped one read none at all, the cli records
+ * that as a `sandbox_denials_incomplete` event. A review that ended records none.
  */
 class ReviewerDenialsTest {
     private val recorded = ConcurrentLinkedQueue<RecordedEvent>()
@@ -64,6 +65,24 @@ class ReviewerDenialsTest {
         assertEquals(SandboxDenied.REVIEWER, event.data[SandboxDenialsIncomplete.PROCESS])
         assertEquals(AttemptId("a-1"), event.attemptId)
         assertTrue("stopped before it ended" in event.data[SandboxDenialsIncomplete.REASON].orEmpty(), "${event.data}")
+    }
+
+    @Test
+    fun `a reviewer stopped on its timeout whose denials were read records them, and no incomplete read`() {
+        val fake = FakeRunnerSandbox(Path.of("/tmp/loop-home"), listOf(SandboxDenial("file-read-data", "/Users/me/.ssh/id_ed25519")))
+        val recording = RecordingRunnerSandbox(fake)
+        val reviewer =
+            RiskReviewer {
+                recording.sandbox.wrap(SandboxCommand(listOf("claude"), it.workspace, emptyMap()), SandboxProfile()).denials()
+                Result.failure(RiskReviewError.Timeout("no answer within 1000 ms"))
+            }
+
+        runBlocking { ReviewerDenials(reviewer, recording, record).review(request) }
+
+        val event = recorded.single()
+        assertEquals(SandboxDenied.name, event.kind)
+        assertTrue("/Users/me/.ssh/id_ed25519" in event.data.values, "${event.data}")
+        assertEquals(SandboxDenied.REVIEWER, event.data[SandboxDenied.PROCESS])
     }
 
     @Test
