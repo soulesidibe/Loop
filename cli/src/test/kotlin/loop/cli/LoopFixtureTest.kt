@@ -1,10 +1,10 @@
 package loop.cli
 
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
-import kotlin.io.path.createDirectories
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -18,12 +18,19 @@ class LoopFixtureTest {
     @TempDir
     lateinit var root: Path
 
+    /** Not in [root]: `loop run` puts its broker socket here, and the path must fit the macOS cap in Loop's own check. */
+    private val customTmp: Path = Files.createTempDirectory(ShortTemp.base, "lf").toRealPath()
+
+    @AfterEach
+    fun removeCustomTmp() {
+        customTmp.toFile().deleteRecursively()
+    }
+
     @Test
     fun `LoopFixture passes java io tmpdir as TMPDIR to spawned processes and honors explicit overrides`() {
         val fixture = LoopFixture(root)
         val defaultOut = root.resolve("default-tmpdir.txt")
         val overrideOut = root.resolve("override-tmpdir.txt")
-        val customTmp = root.resolve("custom-tmp").createDirectories()
 
         fixture.agentScript.writeText(
             """
