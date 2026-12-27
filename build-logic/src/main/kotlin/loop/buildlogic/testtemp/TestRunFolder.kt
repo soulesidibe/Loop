@@ -14,6 +14,7 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 
@@ -111,6 +112,7 @@ class TestRunFolder private constructor(
                     channel.lock()
                     channel.write(Charsets.UTF_8.encode(folder.toString()))
                     Files.createDirectory(folder, PosixFilePermissions.asFileAttribute(OWNER_ONLY))
+                    channel.write(Charsets.UTF_8.encode("\n${keyOf(folder)}"))
                 } catch (e: FileAlreadyExistsException) {
                     // Another project's build took the name: not ours to delete.
                     Files.deleteIfExists(record)
@@ -140,12 +142,13 @@ class TestRunFolder private constructor(
                         if (channel.tryLock() == null) return@use
                         // Through the locked channel: closing another one would drop the lock.
                         val text = Channels.newInputStream(channel).readBytes().toString(Charsets.UTF_8)
-                        val folder = Path.of(text)
+                        val folder = Path.of(text.substringBefore('\n'))
                         if (text.isEmpty()) {
                             // Killed before it made its folder.
                             Files.deleteIfExists(record)
                         } else if (folder.parent == root && NAME.matches(folder.fileName.toString())) {
-                            deleteTree(folder)
+                            // Another folder with the same name, of another checkout for example, is not this record's.
+                            if (keyOf(folder) == text.substringAfter('\n', "")) deleteTree(folder)
                             Files.deleteIfExists(record)
                         } else if (Files.notExists(folder, NOFOLLOW_LINKS)) {
                             Files.deleteIfExists(record)
@@ -161,6 +164,14 @@ class TestRunFolder private constructor(
                 }
             }
         }
+
+        /** What tells [folder] from a later one with its name, empty when it is gone. */
+        private fun keyOf(folder: Path): String =
+            try {
+                Files.readAttributes(folder, BasicFileAttributes::class.java, NOFOLLOW_LINKS).fileKey().toString()
+            } catch (e: NoSuchFileException) {
+                ""
+            }
 
         /** Deletes [folder] whole; again for a while when a process a test started still writes in it. */
         private fun deleteTree(folder: Path) {

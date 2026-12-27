@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createDirectory
@@ -38,9 +39,11 @@ class TestRunFolderTest {
         folder: Path = base.resolve(name),
     ): Path {
         folder.createDirectories().resolve("file").writeText("left")
-        records.createDirectories().resolve("$name.run").writeText(folder.toString())
+        records.createDirectories().resolve("$name.run").writeText("$folder\n${key(folder)}")
         return folder
     }
+
+    private fun key(folder: Path): String = Files.readAttributes(folder, BasicFileAttributes::class.java).fileKey().toString()
 
     @Test
     fun `a run gets a short folder of its own, private to the user, and its end deletes the folder and the record`() {
@@ -49,7 +52,7 @@ class TestRunFolderTest {
         assertTrue(Regex("lt-[a-z0-9]{4}").matches(run.path.name), run.path.name)
         assertEquals(base, run.path.parent)
         assertEquals(permissions("rwx------"), Files.getPosixFilePermissions(run.path))
-        assertEquals(run.path.toString(), recorded().single().readText())
+        assertEquals("${run.path}\n${key(run.path)}", recorded().single().readText())
         run.path
             .resolve("junit-1/deep/er")
             .createDirectories()
@@ -101,6 +104,17 @@ class TestRunFolderTest {
             assertEquals(listOf(run.path), base.listDirectoryEntries())
             assertEquals(1, recorded().size)
         }
+    }
+
+    @Test
+    fun `a record does not delete a later folder that has the same name`() {
+        val other = left("lt-ab12")
+        records.resolve("lt-ab12.run").writeText("$other\nthe key of the folder that is gone")
+
+        open().close()
+
+        assertTrue(other.resolve("file").exists(), "the folder of another checkout was deleted")
+        assertEquals(emptyList(), recorded())
     }
 
     @Test
