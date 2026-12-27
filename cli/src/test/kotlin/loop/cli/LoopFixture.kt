@@ -593,10 +593,10 @@ class LoopFixture(
         /**
          * Hang diagnostics, test only: `ps` of the run and its descendants, then the threads of each
          * JVM through `jcmd Thread.print`, or SIGQUIT (a dump on the JVM's stdout, never a kill) when
-         * jcmd cannot attach. Written outside the @TempDir, which JUnit deletes; returns the path.
+         * jcmd cannot attach. Written in the build folder: the temporary folder goes at the end of the run; returns the path.
          */
         private fun dumpHang(): Path {
-            val dir = Path.of(System.getProperty("java.io.tmpdir"), "loop-hangs").createDirectories()
+            val dir = Path.of("build", "loop-hangs").toAbsolutePath().createDirectories()
             val file = Files.createTempFile(dir, "hang-", ".txt")
             val handles = listOf(process.toHandle()) + process.descendants().toList()
             val jcmd = Path.of(System.getProperty("java.home"), "bin", "jcmd").toString()
@@ -695,7 +695,7 @@ class LoopFixture(
                 ?.let { " \"-XX:SharedArchiveFile=$it\" -Xlog:cds*=off" }
                 .orEmpty()
         // Keep sqlite-jdbc out of the host TMPDIR and skip C2 JIT in short-lived test launcher JVMs.
-        // The JVM's temporary folder of the test, which follows TMPDIR inside Loop's own check sandbox (build-logic).
+        // The JVM's temporary folder of the test, the one folder of the test run (build-logic).
         val tmpOpt = " \"-Djava.io.tmpdir=${System.getProperty("java.io.tmpdir")}\""
         processEnv["LOOP_OPTS"] =
             "\"-Dorg.sqlite.tmpdir=${sqliteTmpDir.toAbsolutePath()}\"$tmpOpt -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m$cdsOpt" +

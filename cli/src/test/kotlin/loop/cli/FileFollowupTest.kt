@@ -52,8 +52,8 @@ class FileFollowupTest {
             |#!/bin/sh
             |set -e
             |echo "${D}LOOP_ATTEMPT_ID" >> '${fixture.agentCallsFile}'
-            |replies=$D(mktemp)
-            |rpc=$D(mktemp -d)
+            |replies=$D(mktemp "${D}TMPDIR/replies.XXXXXX")
+            |rpc=$D(mktemp -d "${D}TMPDIR/rpc.XXXXXX")
             |mkfifo "${D}rpc/in"
             |loop tool mcp < "${D}rpc/in" > "${D}replies" &
             |exec 3> "${D}rpc/in"

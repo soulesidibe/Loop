@@ -79,8 +79,8 @@ class AnswerCommandTest {
             |  exit 0
             |fi
             |echo draft > draft.txt
-            |replies=$D(mktemp)
-            |rpc=$D(mktemp -d)
+            |replies=$D(mktemp "${D}TMPDIR/replies.XXXXXX")
+            |rpc=$D(mktemp -d "${D}TMPDIR/rpc.XXXXXX")
             |mkfifo "${D}rpc/in"
             |loop tool mcp < "${D}rpc/in" > "${D}replies" &
             |exec 3> "${D}rpc/in"

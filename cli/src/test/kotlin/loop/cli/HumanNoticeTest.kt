@@ -147,7 +147,7 @@ class HumanNoticeTest {
             """
             |#!/bin/sh
             |set -e
-            |rpc=${'$'}(mktemp -d)
+            |rpc=${'$'}(mktemp -d "${'$'}TMPDIR/rpc.XXXXXX")
             |mkfifo "${'$'}rpc/in"
             |loop tool mcp < "${'$'}rpc/in" > '$replies' &
             |exec 3> "${'$'}rpc/in"
