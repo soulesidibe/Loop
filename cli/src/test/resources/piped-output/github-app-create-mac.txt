@@ -1,0 +1,14 @@
+Opened LINK in your browser. Check the name and click Create GitHub App.
+Loop waits up to 0 minutes.
+Made the GitHub App loop-octocat, owned by octocat: https://github.com/apps/loop-octocat
+Stored its private key in Loop's keychain file ROOT/keychains/loop.keychain-db as github-app-loop-octocat.
+Your browser went on to install it. If it did not, install it on octocat/widgets at https://github.com/apps/loop-octocat/installations/new
+
+Then write these lines in WORKFLOW.md, under tracker.provider:
+  app_client_id: Iv23liExample
+  app_private_key: keychain:github-app-loop-octocat
+and list the GitHub logins whose comments count under channel, as Loop needs them to post as the App:
+  approvers: [octocat]
+ROOT/project/WORKFLOW.md still sets tracker.provider.token. Remove it: a tracker posts with a token or as an App, not both.
+ROOT/project/WORKFLOW.md has no channel.approvers yet.
+--- stderr

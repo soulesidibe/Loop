@@ -89,6 +89,20 @@ class GitHubAppCreateCommandTest {
     }
 
     @Test
+    fun `Loop-645 the output in a pipe stays as it was before it had a layout`() {
+        workflow("    repo: octocat/widgets\n    token: \$GITHUB_TOKEN\n")
+        PipedOutput.assertSame("github-app-create-linux", create(), root)
+        PipedOutput.assertSame("github-app-create-mac", create(osName = "Mac OS X"), root)
+
+        workflow("    repo: acme/widgets\n")
+        github.appOwner = "acme"
+        PipedOutput.assertSame("github-app-create-organization", create(), root)
+        PipedOutput.assertSame("github-app-create-no-browser", create("--no-browser", timeout = 50.milliseconds), root)
+        github.appOwner = "mallory"
+        PipedOutput.assertSame("github-app-create-refused", create(), root)
+    }
+
+    @Test
     fun `op-07 on macOS the key goes to Loop's keychain file, read back as the App's key`() {
         workflow("    repo: octocat/widgets\n")
 

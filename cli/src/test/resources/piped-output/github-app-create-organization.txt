@@ -1,0 +1,15 @@
+acme is an organization, so the App is made in it. Its owners must let you make Apps there.
+Opened LINK in your browser. Check the name and click Create GitHub App.
+Loop waits up to 0 minutes.
+Made the GitHub App loop-acme, owned by acme: https://github.com/apps/loop-acme
+Saved its private key to ROOT/loop-home/github-apps/loop-acme.pem, which only you can read. Give it to Loop with:
+  export LOOP_GITHUB_APP_KEY="$(cat "ROOT/loop-home/github-apps/loop-acme.pem")"
+Your browser went on to install it. If it did not, install it on acme/widgets at https://github.com/apps/loop-acme/installations/new
+
+Then write these lines in WORKFLOW.md, under tracker.provider:
+  app_client_id: Iv23liExample
+  app_private_key: $LOOP_GITHUB_APP_KEY
+and list the GitHub logins whose comments count under channel, as Loop needs them to post as the App:
+  approvers: [your-login]
+ROOT/project/WORKFLOW.md has no channel.approvers yet.
+--- stderr

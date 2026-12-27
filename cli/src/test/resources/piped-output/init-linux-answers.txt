@@ -1,0 +1,15 @@
+Tracker, github for the issues of octocat/widgets or files for issue files under .loop/issues [github]: 
+Runner, from the agent CLIs claude, codex and agy [claude-code]: 
+Check command, which builds and tests the project [go build -o /dev/null ./... && go test ./...]: 
+Delivery, human for your approval or pull-request for a pull request after it [human]: 
+Wrote ROOT/widgets/WORKFLOW.md: the files tracker, the claude-code runner, the check make check, delivered as a pull request on your approval.
+Running loop doctor on it.
+doctor checked ROOT/widgets/WORKFLOW.md
+The GitHub token is not set. Export it in the shell that starts loop run: export GITHUB_TOKEN=<token>.
+Make a fine grained GitHub token at https://github.com/settings/personal-access-tokens/new, limited to the repositories Loop works.
+For the tracker token, give it Issues read and write.
+For the pull request token, give it Contents read and write, Pull requests read and write, and Actions read.
+Not set up yet for this project: the test guards.
+See https://github.com/soulesidibe/Loop/blob/main/docs/custom-language.md
+Then label an issue ready-for-agent and run loop run --once.
+--- stderr

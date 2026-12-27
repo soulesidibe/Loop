@@ -1,0 +1,42 @@
+Loop runs a coding agent on this Mac with nobody to approve its commands, so it runs the agent in a macOS sandbox.
+In it, the agent and your checks change files only in a copy of the repository, in temporary folders and in folders set aside for their tools.
+They cannot read your home folder, except the folders that they need. They reach only the agent's model service and the hosts that WORKFLOW.md lists. The agent can ask you to open another host.
+The sandbox is not a virtual machine: they can read files outside your home folder and reach servers that run on this Mac.
+Code that you merge and then run yourself runs outside the sandbox.
+
+Tracker, github for the issues of octocat/widgets or files for issue files under .loop/issues [github]: 
+Runner, from the agent CLIs claude, codex and agy [claude-code]: 
+Check command, which builds and tests the project [none found, a placeholder that fails until you set it]: 
+
+Auto merge: Loop can merge into main of octocat/widgets with nobody looking at the change.
+It does that only when all of this holds:
+  - your check passes, and so does the command of each acceptance criterion
+  - no test was deleted, skipped or weakened, as far as Loop can read your tests (none found, so each result waits for you until Loop can read some)
+  - GitHub shows no failed check. Loop found no workflow file here that runs for a pull request, so mostly your check on this Mac judges the change
+  - no protected file changed, such as a Makefile, and at most 400 lines changed outside tests and docs. Loop does not know the other build files of this project: a change to one can merge until you add it to extra_protected_paths
+  - a second agent session (sonnet) rates the risk as low
+If your check or the command of a criterion fails, or a test is lost, the work goes back to the agent. Any other result waits for you, with the reason on the issue.
+The risk: a wrong change can pass all of this, above all when your tests are weak. A change with no new test can be rated low.
+A merge also starts what your repository runs on a push to main, such as a deployment.
+Anyone whose issues Loop accepts (owner, members, collaborators) can start such a merge once the issue has the label ready-for-agent.
+To turn it off later, set policy: human in WORKFLOW.md.
+Let Loop merge low risk changes into main by itself, yes or no [yes]: 
+Loop found no test that it can read in this project, so it cannot tell when a change deletes one.
+Auto merge is held: each result waits for you until guards.deny is on in WORKFLOW.md. The file says how.
+
+GitHub does not notify you of what Loop writes with your token. To change this, run loop init --force at a terminal and take the GitHub App at the last question.
+Wrote ROOT/widgets/WORKFLOW.md: the github tracker, the claude-code runner, the check zig build test, auto merge held until Loop can read your tests.
+Running loop doctor on it.
+doctor checked ROOT/widgets/WORKFLOW.md
+The GitHub token is not stored yet. Store it with loop keychain init, then loop keychain set github-token.
+Make a fine grained GitHub token at https://github.com/settings/personal-access-tokens/new, limited to octocat/widgets.
+Give it Issues, Contents and Pull requests read and write, and Actions read.
+Not set up yet for this project: the package hosts, the cache folder and the test guards.
+See https://github.com/soulesidibe/Loop/blob/main/docs/custom-language.md
+Loop does not know the other build files of this project, so auto merge does not protect them. Add them, such as build.zig, to extra_protected_paths in WORKFLOW.md.
+Sign the agent in for the sandbox with loop sign-in claude-code.
+Create the label ready-for-agent on the repository when it is missing.
+Write an issue with a section "## Acceptance criteria". Give each criterion a command, such as: - [ ] `test -f hello.txt` passes
+A criterion with no command is fine, but its result then waits for loop approve <issue>.
+Put the label on the issue, run loop doctor, then loop run.
+--- stderr

@@ -1,0 +1,10 @@
+GitHub does not notify you of what Loop writes with your token. To change this, run loop init --force at a terminal and take the GitHub App at the last question.
+Wrote ROOT/widgets/WORKFLOW.md: the github tracker, the claude-code runner, the check go build -o /dev/null ./... && go test ./..., delivered on your approval.
+Running loop doctor on it.
+doctor checked ROOT/widgets/WORKFLOW.md
+The GitHub token is not set. Export it in the shell that starts loop run: export GITHUB_TOKEN=<token>.
+Make a fine grained GitHub token at https://github.com/settings/personal-access-tokens/new, limited to the repositories Loop works.
+For the tracker token, give it Issues read and write.
+For the pull request token, give it Contents read and write, Pull requests read and write, and Actions read.
+Then create the label ready-for-agent on the repository when it is missing, put it on an issue and run loop run --once.
+--- stderr

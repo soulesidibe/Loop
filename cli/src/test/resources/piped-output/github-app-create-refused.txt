@@ -1,0 +1,5 @@
+acme is an organization, so the App is made in it. Its owners must let you make Apps there.
+Opened LINK in your browser. Check the name and click Create GitHub App.
+Loop waits up to 0 minutes.
+--- stderr
+loop github-app create: the App loop-mallory at https://github.com/apps/loop-mallory is not the one Loop asked for: it belongs to mallory, not to acme, so it cannot be installed on the repository of the workflow. Its key was not stored. If you made it, delete it there.
