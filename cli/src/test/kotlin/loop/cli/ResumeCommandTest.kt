@@ -468,7 +468,7 @@ class ResumeCommandTest {
         editIssue("t-1", "blocked_by: []", "blocked_by: [t-2]")
         park("default:t-1")
 
-        assertEquals("It does not start yet. It is blocked by t-2 (todo): finish or remove that blocker.", outlookOf("t-1"))
+        assertEquals("It does not start yet. It is blocked by t-2 (todo): finish or remove what blocks it.", outlookOf("t-1"))
     }
 
     @Test
@@ -480,13 +480,62 @@ class ResumeCommandTest {
         park("default:t-1")
 
         assertEquals(
-            "It does not start yet. It is blocked by local:r-1 (todo): finish or remove that blocker.",
+            "It does not start yet. It is blocked by local:r-1 (todo): finish or remove what blocks it.",
             outlookOf("default:t-1", "default:t-1"),
         )
 
         blocker.writeText(blocker.readText().replace("state: todo", "state: done"))
         park("default:t-1")
         assertEquals(STARTABLE, outlookOf("default:t-1", "default:t-1"))
+    }
+
+    @Test
+    fun `resume does not tell to finish a blocker that Loop could not read`() {
+        val held =
+            mapOf(
+                "blocked_by unreadable summary" to "unreadable summary",
+                "blocked_by unreadable (403)" to "unreadable (403)",
+                "blocked_by 2 unreadable" to "2 unreadable",
+                "blocked_cross_tracker gh:12 (unreadable: GitHub answered 500)" to "gh:12 (unreadable: GitHub answered 500)",
+                "blocked_cross_tracker gh:11 (open), gh:12 (unreadable: no network)" to "gh:11 (open), gh:12 (unreadable: no network)",
+            )
+        for ((reason, blockers) in held) {
+            assertEquals(
+                "Loop cannot read all of its blockers: $blockers. Check their tracker and Loop's access to it.",
+                StartOutlook.heldBy(reason),
+            )
+        }
+    }
+
+    @Test
+    fun `resume names several blockers, one its tracker does not have, and a reason that is no blocker`() {
+        val held =
+            mapOf(
+                "blocked_cross_tracker gh:11 (open), gh:12 (todo)" to
+                    "It is blocked by gh:11 (open), gh:12 (todo): finish or remove what blocks it.",
+                "blocked_by t-9 (missing)" to "It is blocked by t-9 (missing): finish or remove what blocks it.",
+                "untrusted_author (CONTRIBUTOR)" to "Its tracker holds it back: untrusted_author (CONTRIBUTOR).",
+            )
+        held.forEach { (reason, words) -> assertEquals(words, StartOutlook.heldBy(reason)) }
+    }
+
+    @Test
+    fun `resume names every label and every section an issue lacks`() {
+        fixture.writeWorkflow(
+            extra =
+                "kinds:\n  code:\n    ready: { require_sections: [Acceptance criteria, Plan, Risks] }\n" +
+                    "    verify:\n      checks: []",
+        )
+        val workflow = fixture.projectDir.resolve("WORKFLOW.md")
+        workflow.writeText(workflow.readText().replace("required_labels: [ready-for-agent]", "required_labels: [ready-for-agent, backend]"))
+        fixture.issue("t-1", labels = emptyList())
+        park("default:t-1")
+
+        assertEquals(
+            "It does not start yet. It lacks the labels \"ready-for-agent\", \"backend\": add them. " +
+                "Its description lacks the sections \"Plan\", \"Risks\", or has them empty: write them.",
+            outlookOf("t-1"),
+        )
     }
 
     @Test

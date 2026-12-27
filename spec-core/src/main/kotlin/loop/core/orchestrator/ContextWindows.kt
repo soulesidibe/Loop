@@ -65,8 +65,9 @@ internal class ContextWindows(
                 if (model == null) {
                     "the runner named no model, so context occupancy is reported in tokens without a fraction"
                 } else {
-                    "no window for $model in context.windows, so context occupancy is reported in tokens without a fraction. " +
-                        "Add $model under context.windows"
+                    "no window for $model in context.windows or from its runner, " +
+                        "so context occupancy is reported in tokens without a fraction. " +
+                        "Add $model under context.windows, unless the runner reports the window at the end of a turn, as claude-code does"
                 }
     }
 }

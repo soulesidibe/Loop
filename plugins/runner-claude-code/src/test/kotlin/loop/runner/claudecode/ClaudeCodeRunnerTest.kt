@@ -1742,6 +1742,22 @@ class ClaudeCodeRunnerTest {
     }
 
     @Test
+    fun `a window that changes on a later turn is reported again, with that turn`() {
+        val (turn1, turn2, afterLast) = splitTurns(Fixtures.lines("real_two_turns_one_process"))
+        val smaller = turn2.map { it.replace("\"contextWindow\":1000000", "\"contextWindow\":200000") }
+        assertTrue(smaller != turn2, "the recorded second turn has the window")
+        val claude = Scripted(listOf(listOf(turn1, smaller).map(::stdout)), atExit = stdout(afterLast))
+
+        val (first, second) = twoTurns(scriptedRunner(claude), "Say hi", "Run a command")
+
+        val before = first.filterIsInstance<RunnerEvent.ContextWindow>().single()
+        val after = second.filterIsInstance<RunnerEvent.ContextWindow>().single()
+        assertEquals(1_000_000L to 200_000L, before.windowTokens to after.windowTokens)
+        assertEquals(before.model, after.model)
+        assertTrue(before.turnId != after.turnId, "the report belongs to the turn that read it")
+    }
+
+    @Test
     fun `the window is the one of the init line's model, never a subagent's`() {
         val success = Fixtures.lines("success")
 

@@ -21,17 +21,21 @@ internal object StartOutlook {
 
     private const val BLOCKED_BY = "blocked_by "
 
+    /** How the trackers and [CrossTrackerBlockers] name what they could not read in a blocked reason. */
+    private val UNREAD = Regex("""^unreadable\b|^\d+ unreadable$|\(unreadable: """)
+
     /** [STARTABLE], or each cause that holds [issue] back under [workflow] with the change that lifts it, on one line. */
     suspend fun of(
         issue: Issue,
         workflow: WorkflowFile,
         poll: TrackerPoll,
     ): String {
+        val read = poll.withCrossTrackerBlockers(listOf(issue), workflow.trackers).single()
         val causes =
             listOfNotNull(
                 state(issue, workflow),
                 labels(issue, workflow),
-                blocker(poll.withCrossTrackerBlockers(listOf(issue), workflow.trackers).single()),
+                read.blockedReason?.let(::heldBy),
                 sections(issue, workflow),
             )
         if (causes.isEmpty()) return STARTABLE
@@ -62,15 +66,18 @@ internal object StartOutlook {
         }
     }
 
-    /** The [Issue.blockedReason] of [issue]; one that names no blocker, such as an untrusted author, is shown as it is. */
-    private fun blocker(issue: Issue): String? {
-        val reason = issue.blockedReason ?: return null
+    /**
+     * The words for [reason], an [Issue.blockedReason]. One that names no blocker, such as an untrusted author, is shown
+     * as it is. A blocker that could not be read may be done already, so the advice is to check its tracker first.
+     */
+    internal fun heldBy(reason: String): String {
         val by =
             listOf(BLOCKED_BY, "${CrossTrackerBlockers.REASON} ")
                 .firstOrNull(reason::startsWith)
                 ?.let(reason::removePrefix)
                 ?: return "Its tracker holds it back: $reason."
-        return "It is blocked by $by: finish or remove that blocker."
+        if (UNREAD.containsMatchIn(by)) return "Loop cannot read all of its blockers: $by. Check their tracker and Loop's access to it."
+        return "It is blocked by $by: finish or remove what blocks it."
     }
 
     private fun sections(

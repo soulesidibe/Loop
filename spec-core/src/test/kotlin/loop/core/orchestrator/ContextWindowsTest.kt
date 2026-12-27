@@ -94,8 +94,8 @@ class ContextWindowsTest {
     fun `the reason names the model and the key to add`() {
         val reason = ContextWindows(ContextConfig().windows, runner = "command", records = true).firstUnknown(UNKNOWN)?.reason.orEmpty()
 
-        assertTrue("no window for $UNKNOWN in context.windows" in reason, reason)
-        assertTrue("Add $UNKNOWN under context.windows" in reason, reason)
+        assertTrue("no window for $UNKNOWN in context.windows or from its runner" in reason, reason)
+        assertTrue("Add $UNKNOWN under context.windows, unless the runner reports the window at the end of a turn" in reason, reason)
     }
 
     @Test
