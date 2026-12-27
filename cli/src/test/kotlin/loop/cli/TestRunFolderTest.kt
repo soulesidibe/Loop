@@ -39,8 +39,19 @@ class TestRunFolderTest {
         folder: Path = base.resolve(name),
     ): Path {
         folder.createDirectories().resolve("file").writeText("left")
-        records.createDirectories().resolve("$name.run").writeText("$folder\n${key(folder)}")
+        records.createDirectories().resolve("$name.run").writeText("$folder\n$records\n${key(folder)}")
         return folder
+    }
+
+    /** A run in a process of its own, which lives until it is killed, and its folder. */
+    private fun otherProcess(): Pair<Process, Path> {
+        val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
+        val classPath = System.getProperty("java.class.path")
+        val process =
+            ProcessBuilder(java, "-cp", classPath, TestRunFolderHolder::class.java.name, base.toString(), records.toString())
+                .redirectError(ProcessBuilder.Redirect.INHERIT)
+                .start()
+        return process to Path.of(process.inputStream.bufferedReader().readLine())
     }
 
     private fun key(folder: Path): String = Files.readAttributes(folder, BasicFileAttributes::class.java).fileKey().toString()
@@ -52,7 +63,7 @@ class TestRunFolderTest {
         assertTrue(Regex("lt-[a-z0-9]{4}").matches(run.path.name), run.path.name)
         assertEquals(base, run.path.parent)
         assertEquals(permissions("rwx------"), Files.getPosixFilePermissions(run.path))
-        assertEquals("${run.path}\n${key(run.path)}", recorded().single().readText())
+        assertEquals("${run.path}\n$records\n${key(run.path)}", recorded().single().readText())
         run.path
             .resolve("junit-1/deep/er")
             .createDirectories()
@@ -109,7 +120,7 @@ class TestRunFolderTest {
     @Test
     fun `a record does not delete a later folder that has the same name`() {
         val other = left("lt-ab12")
-        records.resolve("lt-ab12.run").writeText("$other\nthe key of the folder that is gone")
+        records.resolve("lt-ab12.run").writeText("$other\n$records\nthe key of the folder that is gone")
 
         open().close()
 
@@ -118,10 +129,39 @@ class TestRunFolderTest {
     }
 
     @Test
-    fun `a run in progress in this process keeps its folder`() {
+    fun `the folder of a run killed before it recorded the key goes when it is empty, and stays when it is not`() {
+        val empty = base.resolve("lt-ab12").createDirectory()
+        val used = left("lt-cd34")
+        listOf(empty, used).forEach { records.resolve("${it.name}.run").writeText("$it\n$records") }
+
+        open().close()
+
+        assertFalse(empty.exists(), "the empty folder stays")
+        assertTrue(used.resolve("file").exists(), "a folder no key proves is a run's was deleted")
+        assertEquals(emptyList(), recorded())
+    }
+
+    @Test
+    fun `a copy of a checkout does not delete the folder of a run in progress in the original`() {
+        open().use { run ->
+            val copy = dir.toRealPath().resolve("copy/build/test-runs").createDirectories()
+            recorded().single().let { Files.copy(it, copy.resolve(it.name)) }
+
+            TestRunFolder.open(base, copy).close()
+
+            assertTrue(run.path.exists(), "the run of the original lost its folder")
+            assertEquals(emptyList(), copy.listDirectoryEntries("*.run"))
+        }
+    }
+
+    @Test
+    fun `a run in progress in this process keeps its folder, and its lock when a second one starts`() {
         open().use { first ->
             open().use { second ->
-                assertTrue(first.path.exists())
+                // Another process deletes the folder of each record that is not locked.
+                val (process, _) = otherProcess()
+                process.destroyForcibly()
+                assertTrue(first.path.exists(), "the second run dropped the lock of the first")
                 assertTrue(second.path.exists())
             }
             assertTrue(first.path.exists())
@@ -130,14 +170,8 @@ class TestRunFolderTest {
 
     @Test
     fun `a run in progress in another process keeps its folder until that process is killed`() {
-        val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
-        val classPath = System.getProperty("java.class.path")
-        val process =
-            ProcessBuilder(java, "-cp", classPath, TestRunFolderHolder::class.java.name, base.toString(), records.toString())
-                .redirectError(ProcessBuilder.Redirect.INHERIT)
-                .start()
+        val (process, folder) = otherProcess()
         try {
-            val folder = Path.of(process.inputStream.bufferedReader().readLine())
             open().close()
             assertTrue(folder.exists(), "the folder of a live run was deleted")
 
@@ -166,11 +200,12 @@ class TestRunFolderTest {
     }
 
     @Test
-    fun `a record of a folder that is gone goes, and so does an empty one`() {
+    fun `a record of a folder that is gone goes, and so does one that names no folder`() {
         records.createDirectories()
         records.resolve("lt-ab12.run").writeText(base.resolve("lt-ab12").toString())
         records.resolve("lt-cd34.run").writeText(dir.resolve("gone/lt-cd34").toString())
         records.resolve("lt-ef56.run").writeText("")
+        records.resolve("lt-gh78.run").writeText("not a path\u0000")
 
         open().close()
 

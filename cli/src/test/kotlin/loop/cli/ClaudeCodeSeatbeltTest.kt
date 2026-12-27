@@ -1846,9 +1846,11 @@ class ClaudeCodeSeatbeltTest {
         /** How many starts of one issue race a watcher the start before left (Loop-246). */
         const val RACE_STARTS = 10
 
-        /** How long the test lets a watcher swap before the next start, and its poll for the watcher's pid file. */
+        /** How often, and how long apart, the end of the class deletes a folder a watcher still writes in. */
         const val DELETE_TRIES = 20
         const val DELETE_WAIT_MS = 250L
+
+        /** How long the test lets a watcher swap before the next start, and its poll for the watcher's pid file. */
         const val RACE_PAUSE_MS = 50L
 
         /** The most a watcher runs, should the test fail to kill it. */

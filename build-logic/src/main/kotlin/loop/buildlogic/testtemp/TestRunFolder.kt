@@ -26,7 +26,8 @@ import java.util.concurrent.ConcurrentHashMap
  * A build that is killed never closes it, so each run has a record, a file that holds the folder's path and that the run
  * keeps locked. The system drops the lock when the process ends, however it ends, so the next [open] knows the folders
  * nobody uses any more and deletes them. A record only names a folder: one that is not directly in the run's own base, or
- * whose name is not one [open] gives, is never deleted.
+ * whose name is not one [open] gives, is never deleted. Its lines are the folder, the folder of the records, so the copy a
+ * copied checkout has deletes nothing, and the folder's key, which a later folder with the same name does not have.
  */
 class TestRunFolder private constructor(
     val path: Path,
@@ -89,12 +90,12 @@ class TestRunFolder private constructor(
             records: Path,
         ): TestRunFolder {
             val root = base.toRealPath()
-            Files.createDirectories(records)
+            val home = Files.createDirectories(records).toRealPath()
             // One build at a time between the sweep and the lock of a new record, so no sweep takes a record not locked yet.
             FileChannel.open(records.resolve("lock"), CREATE, WRITE).use { gate ->
                 gate.lock()
-                sweep(root, records)
-                return create(root, records)
+                sweep(root, home)
+                return create(root, home)
             }
         }
 
@@ -108,10 +109,12 @@ class TestRunFolder private constructor(
                 val record = records.resolve(name + RECORD_SUFFIX).toAbsolutePath().normalize()
                 if (Files.exists(record, NOFOLLOW_LINKS) || Files.exists(folder, NOFOLLOW_LINKS)) return@repeat
                 val channel = FileChannel.open(record, CREATE, WRITE)
+                var made = false
                 try {
                     channel.lock()
-                    channel.write(Charsets.UTF_8.encode(folder.toString()))
+                    channel.write(Charsets.UTF_8.encode("$folder\n$records"))
                     Files.createDirectory(folder, PosixFilePermissions.asFileAttribute(OWNER_ONLY))
+                    made = true
                     channel.write(Charsets.UTF_8.encode("\n${keyOf(folder)}"))
                 } catch (e: FileAlreadyExistsException) {
                     // Another project's build took the name: not ours to delete.
@@ -119,6 +122,7 @@ class TestRunFolder private constructor(
                     channel.close()
                     return@repeat
                 } catch (e: IOException) {
+                    if (made) Files.deleteIfExists(folder)
                     Files.deleteIfExists(record)
                     channel.close()
                     throw e
@@ -142,13 +146,13 @@ class TestRunFolder private constructor(
                         if (channel.tryLock() == null) return@use
                         // Through the locked channel: closing another one would drop the lock.
                         val text = Channels.newInputStream(channel).readBytes().toString(Charsets.UTF_8)
-                        val folder = Path.of(text.substringBefore('\n'))
+                        val lines = text.split('\n')
+                        val folder = Path.of(lines.first())
                         if (text.isEmpty()) {
                             // Killed before it made its folder.
                             Files.deleteIfExists(record)
                         } else if (folder.parent == root && NAME.matches(folder.fileName.toString())) {
-                            // Another folder with the same name, of another checkout for example, is not this record's.
-                            if (keyOf(folder) == text.substringAfter('\n', "")) deleteTree(folder)
+                            if (lines.getOrNull(1) == records.toString()) deleteLeft(folder, lines.getOrNull(2))
                             Files.deleteIfExists(record)
                         } else if (Files.notExists(folder, NOFOLLOW_LINKS)) {
                             Files.deleteIfExists(record)
@@ -162,6 +166,24 @@ class TestRunFolder private constructor(
                     // Not a path: nothing to delete but the record.
                     Files.deleteIfExists(record)
                 }
+            }
+        }
+
+        /** Deletes the [folder] of a killed run when it has the [key] of its record; with no key, only an empty one. */
+        private fun deleteLeft(
+            folder: Path,
+            key: String?,
+        ) {
+            if (key != null) {
+                // Another folder with the same name, of another checkout for example, is not this record's.
+                if (keyOf(folder) == key) deleteTree(folder)
+                return
+            }
+            // Killed between the folder and its key, so before a test could write in it.
+            try {
+                Files.deleteIfExists(folder)
+            } catch (e: DirectoryNotEmptyException) {
+                // Not the folder that run made.
             }
         }
 
