@@ -2,7 +2,9 @@ package loop.runner.claudecode
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import loop.api.DenyClass
@@ -25,6 +27,7 @@ import loop.runner.process.DeniedCommands
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -279,6 +282,60 @@ echo '{"type":"result","is_error":false,"result":"ok"}'""",
 
             assertIs<RiskReviewError.Timeout>(error)
             assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000, "it did not wait for the sleep")
+        }
+
+    @Test
+    fun `a stopped reviewer's denials are read, after its timeout and after a cancel`() =
+        runBlocking {
+            val denial = SandboxDenial("file-read-data", "/Users/me/.ssh/id_ed25519")
+            val asked = CopyOnWriteArrayList<Boolean>()
+            val loopHome = Files.createDirectories(folder.resolve("loop-home"))
+            val pid = folder.resolve("reviewer-pid")
+            val claude = fakeClaude("echo \$\$ > '$pid'\nexec sleep 30")
+            val recording =
+                object : RunnerSandbox by FakeRunnerSandbox(loopHome) {
+                    override val sandbox =
+                        object : Sandbox {
+                            override val kind = "recording"
+
+                            override fun wrap(
+                                command: SandboxCommand,
+                                profile: SandboxProfile,
+                            ) = object : SandboxedCommand {
+                                override val argv = command.argv
+                                override val environment = command.environment
+
+                                // Whether the process was gone when its denials were asked for.
+                                override fun denials(): List<SandboxDenial> {
+                                    asked +=
+                                        ProcessHandle
+                                            .of(pid.readText().trim().toLong())
+                                            .map { it.isAlive }
+                                            .orElse(false)
+                                            .not()
+                                    return listOf(denial)
+                                }
+                            }
+                        }
+                }
+            val reviewer =
+                ClaudeCodeRiskReviewer(
+                    claude.toString(),
+                    host,
+                    emptySet(),
+                    null,
+                    emptyList(),
+                    ClaudeSandbox(recording, host, prepareHome = { Result.success(Unit) }),
+                )
+
+            assertIs<RiskReviewError.Timeout>(reviewer.review(request(timeoutMs = 3_000)).exceptionOrNull())
+            assertEquals(listOf(true), asked)
+
+            Files.delete(pid)
+            val review = launch(Dispatchers.IO) { reviewer.review(request(timeoutMs = 60_000)) }
+            while (!Files.exists(pid) || pid.readText().isBlank()) delay(20)
+            review.cancelAndJoin()
+            assertEquals(listOf(true, true), asked)
         }
 
     @Test

@@ -3,11 +3,9 @@ package loop.runner.claudecode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.flow.Flow
@@ -34,9 +32,11 @@ import loop.api.TurnId
 import loop.runner.process.DeniedCommands
 import loop.runner.process.GroupSignalResult
 import loop.runner.process.LaunchSpec
+import loop.runner.process.ProcessEnding
 import loop.runner.process.ProcessEvent
 import loop.runner.process.ProcessGroupLauncher
 import loop.runner.process.ShellGroupSignaller
+import loop.runner.process.UnreportedEndings
 import loop.runner.process.agentEnvironment
 import loop.runner.process.resolveAddedEnv
 import loop.runner.process.resolveExecutable
@@ -267,7 +267,6 @@ class ClaudeCodeRunner internal constructor(
         allowedEnvNames,
         ProcessGroupLauncher()::launch,
         addedEnv,
-        stopGrace = if (runnerSandbox != null) STOP_GRACE + SANDBOX_SETTLE else STOP_GRACE,
         sandbox = runnerSandbox?.let { ClaudeSandbox(it, hostEnv) },
     )
 
@@ -335,6 +334,9 @@ class ClaudeCodeRunner internal constructor(
         // The groups of retired processes that still had members after the kill, probed again by [shutdown].
         private val leftGroups = mutableSetOf<Long>()
 
+        // The processes a turn killed whose denials it did not report, for [shutdown].
+        private val unreported = UnreportedEndings<Ids>()
+
         // The turn that runs now, the one [interrupt] ends.
         @Volatile private var running: Turn? = null
 
@@ -378,7 +380,9 @@ class ClaudeCodeRunner internal constructor(
         }
 
         /**
-         * Closes stdin, gives the process [stopGrace] to exit, then kills its group and deletes the settings folder.
+         * Closes stdin, gives the process [stopGrace] to exit, then kills its group and deletes the settings folder. What
+         * the sandbox denied the process, and those an earlier turn killed ([retire]), is given to [report], however it
+         * ended, waited for at most [ProcessEnding.READ_LIMIT].
          * The groups an earlier turn's kill left with members ([retire]) are probed again. Each stdout `result` line
          * read meanwhile adds its usage to the session's, and the session total is given to [report] (bl-132). When
          * the grace ends with the process still there, the usage of the wake it was running, read from its lines, is
@@ -395,40 +399,24 @@ class ClaudeCodeRunner internal constructor(
                         process.stdin.close()
                         val wake = StopWake()
                         // Once the process exits the launcher kills what is left of its group and reports what it could not.
-                        var graceExpired = false
-                        val exited =
-                            try {
-                                val read =
-                                    withTimeoutOrNull(stopGrace) {
-                                        for (event in process.events) {
-                                            // m5-19: what the sandbox denied the process, known once it ended.
-                                            if (event is ProcessEvent.Exited) {
-                                                latest?.let { ClaudeSandbox.denials(event, it.sessionId, it.turnId) }?.forEach(report)
-                                            }
-                                            if (event !is ProcessEvent.Line) continue
-                                            if (GROUP_PROBLEMS.any { event.text.startsWith(it) }) {
-                                                problems += event.text
-                                            } else if (event.stream == Stream.Stdout) {
-                                                stopped(event.text, wake)?.let(report)
-                                            }
-                                        }
-                                    }
-                                graceExpired = read == null
-                                read != null
-                            } catch (e: Exception) {
-                                // The launcher failed while the process was idle: whether the group is gone is unknown, the probe decides.
-                                false
-                            }
-                        if (graceExpired) graceExpired(wake).forEach(report)
-                        if (graceExpired && sandbox != null) {
-                            latest?.let { ids ->
-                                report(RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD))
+                        val exited = process.ending.exit(stopGrace)
+                        reportKilled(report)
+                        val events = process.ending.drain()
+                        for (event in events) {
+                            if (event !is ProcessEvent.Line) continue
+                            if (GROUP_PROBLEMS.any { event.text.startsWith(it) }) {
+                                problems += event.text
+                            } else if (event.stream == Stream.Stdout) {
+                                stopped(event.text, wake)?.let(report)
                             }
                         }
-                        process.job?.cancelAndJoin()
+                        if (!exited) graceExpired(wake).forEach(report)
+                        latest?.let { denials(process.ending, events, it) }?.forEach(report)
+                        // When the launcher failed while the process was idle, whether the group is gone is unknown: the probe decides.
                         val pid = process.pid
-                        if (!exited && pid != null && probe(pid)) leftGroups += pid
+                        if ((!exited || process.ending.failed) && pid != null && probe(pid)) leftGroups += pid
                     }
+                    reportKilled(report)
                     leftGroups.filter { probe(it) }.forEach { problems += "${LOOP_PREFIX}could not stop the claude-code process group $it" }
                     leftGroups.clear()
                 } finally {
@@ -437,6 +425,27 @@ class ClaudeCodeRunner internal constructor(
                 }
                 problems
             }
+
+        /** Gives [report] the denials of the processes a turn killed and did not report. */
+        private suspend fun reportKilled(report: (RunnerEvent) -> Unit) =
+            unreported.take().forEach { (ending, ids) -> denials(ending, ending.drain(), ids).forEach(report) }
+
+        /**
+         * m5-19: what the sandbox denied a process that ended with [events], known once it ended, or that its denials are
+         * not known when it never handed them back.
+         */
+        private fun denials(
+            ending: ProcessEnding,
+            events: List<ProcessEvent>,
+            ids: Ids,
+        ): List<RunnerEvent> {
+            val exited = events.filterIsInstance<ProcessEvent.Exited>().firstOrNull()
+            return when {
+                exited != null -> ClaudeSandbox.denials(exited, ids.sessionId, ids.turnId)
+                ending.unsettled -> listOf(RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD))
+                else -> emptyList()
+            }
+        }
 
         /**
          * A stdout [line] read while the session stops: a `result` line's usage is added to the session's, and the
@@ -493,13 +502,18 @@ class ClaudeCodeRunner internal constructor(
         /**
          * Kills what is left of [process] and deletes its settings folder; returns the line to report when the folder
          * could not be deleted. A group that still has members after the kill is kept for [shutdown], which reports it
-         * when it is still there, so the stop of the session fails.
+         * when it is still there, so the stop of the session fails. Its denials are still being read then: kept for
+         * [shutdown] too, under the [ids] of the turn that ended it, unless the turn reports them.
          */
-        private suspend fun retire(process: LiveProcess): String? =
+        private suspend fun retire(
+            process: LiveProcess,
+            ids: Ids,
+        ): String? =
             withContext(NonCancellable) {
                 if (live === process) live = null
                 process.stdin.close()
-                process.job?.cancelAndJoin()
+                unreported.add(process.ending, ids)
+                process.ending.kill()
                 process.pid?.let { pid -> if (probe(pid)) leftGroups += pid }
                 process.deleteSettings()
             }
@@ -647,6 +661,7 @@ class ClaudeCodeRunner internal constructor(
                         }
                         is ProcessEvent.Exited -> {
                             ClaudeSandbox.denials(event, sessionId, turnId).forEach { emit(it) }
+                            process.ending.settle()
                             return gone(process)
                         }
                         is ProcessEvent.SpawnFailed -> return gone(process)
@@ -661,17 +676,18 @@ class ClaudeCodeRunner internal constructor(
                 reason: String,
             ): LiveProcess? {
                 // Killing the process group before the turn is reported failed.
-                process.job?.cancelAndJoin()
-                // Lines read before the kill but not received yet still belong to the turn.
-                while (true) {
-                    val queued = process.events.tryReceive().getOrNull() ?: break
-                    if (queued is ProcessEvent.Line) line(queued, process, idle = true)
-                }
-                // m5-19: a killed process's denials are never read, so the audit must not read them as none.
-                if (sandbox != null) emit(RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, null, DENIALS_UNREAD))
-                failed(retire(process), RunnerEvent.TurnFailed(sessionId, turnId, exitCode = null, reason = reason))
+                val cleanup = retire(process)
+                // Lines read before the kill but not received yet still belong to the turn, and so do the denials. A cancel
+                // from here on leaves them to the stop.
+                val events = process.ending.drain()
+                events.forEach { if (it is ProcessEvent.Line) line(it, process, idle = true) }
+                denials(process.ending, events, ids).forEach { emit(it) }
+                unreported.reported(process.ending)
+                failed(cleanup, RunnerEvent.TurnFailed(sessionId, turnId, exitCode = null, reason = reason))
                 return null
             }
+
+            private suspend fun retire(process: LiveProcess): String? = retire(process, ids)
 
             private suspend fun gone(process: LiveProcess): LiveProcess? {
                 retire(process)?.let { emit(RunnerEvent.Output(Stream.Stderr, it)) }
@@ -730,7 +746,11 @@ class ClaudeCodeRunner internal constructor(
                 val stdin = Channel<String>(Channel.UNLIMITED)
                 val events = Channel<ProcessEvent>(Channel.UNLIMITED)
                 // Outside the workspace, so the agent cannot edit its own guardrail; kept until the process is gone.
-                val process = LiveProcess(events, stdin, newSettingsDir(), idleLineBound).also { current = it }
+                val process =
+                    LiveProcess(events, stdin, newSettingsDir(), idleLineBound, ProcessEnding(events, sandbox != null)).also {
+                        current =
+                            it
+                    }
                 val dir = checkNotNull(process.settingsDir)
                 val settingsFile = dir.resolve(SETTINGS_FILE)
                 val turnEnv = mapOf(ENV_SESSION_ID to sessionId.value, ENV_TURN_ID to turnId.value)
@@ -772,11 +792,13 @@ class ClaudeCodeRunner internal constructor(
                         environment = processEnv,
                         stdinLines = stdin,
                         sandbox = launch,
+                        kill = process.ending.switch,
                     )
-                process.job =
+                process.ending.job =
                     scope.launch {
                         try {
                             launchProcess(spec).collect { event ->
+                                process.ending.observe(event)
                                 if (event is ProcessEvent.Started) process.pid = event.pid
                                 if (process.keeps(event)) events.send(event)
                             }
@@ -864,6 +886,7 @@ class ClaudeCodeRunner internal constructor(
                         }
                         is ProcessEvent.Exited -> {
                             ClaudeSandbox.denials(event, sessionId, turnId).forEach { emit(it) }
+                            process.ending.settle()
                             if (reused && !answered) {
                                 gone(process)
                                 return true
@@ -1063,7 +1086,7 @@ class ClaudeCodeRunner internal constructor(
     }
 
     /**
-     * One running process of a session: its launch collector [job] (cancelling it kills the group), its [events],
+     * One running process of a session: how it is [ending], with the collector of its launch, its [events],
      * its open [stdin] and the [settingsDir] it reads, deleted once it is gone. While it is idle, between turns, its
      * [events] queue holds at most [idleLineBound] lines no turn needs (m4-03, bl-122), see [keeps].
      */
@@ -1072,6 +1095,7 @@ class ClaudeCodeRunner internal constructor(
         val stdin: Channel<String>,
         var settingsDir: Path?,
         private val idleLineBound: Int,
+        val ending: ProcessEnding,
     ) {
         // Whether no turn reads it, the lines no turn needs queued since, and those dropped over the bound.
         private var idle = false
@@ -1123,8 +1147,6 @@ class ClaudeCodeRunner internal constructor(
             } else {
                 event.text.startsWith(LOOP_PREFIX)
             }
-
-        var job: Job? = null
 
         @Volatile var pid: Long? = null
 
@@ -1237,12 +1259,6 @@ class ClaudeCodeRunner internal constructor(
         /** How long [AgentSession.stop] waits for the process to exit once its stdin is closed. */
         val STOP_GRACE = 5.seconds
 
-        /**
-         * m5-19: what the stop grace gets in the sandbox, the wait for the denials once the process exited, about 1 to 2
-         * seconds for the Seatbelt provider's markers and up to about 10 more after a burst (m5-38).
-         */
-        val SANDBOX_SETTLE = 15.seconds
-
         /** m5-19: the reason of a turn whose process the sandbox could not wrap, or whose profile could not be built. */
         const val SANDBOX_FAILED = "sandbox_failed"
 
@@ -1252,7 +1268,7 @@ class ClaudeCodeRunner internal constructor(
         /** The launcher's message when the sandbox could not wrap the command, see ProcessGroupLauncher. */
         const val SANDBOX_WRAP = "sandbox cannot wrap the command"
 
-        /** m5-19: why the denials of a sandboxed process that was killed are not known. */
+        /** m5-19: why the denials of a sandboxed process that never handed them back are not known. */
         const val DENIALS_UNREAD = "the claude-code process was killed before it ended, its sandbox denials were not read"
 
         /** The launcher's lines that say a process group could not be killed, see ProcessGroupLauncher. */

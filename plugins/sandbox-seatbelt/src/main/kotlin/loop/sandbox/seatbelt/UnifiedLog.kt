@@ -35,7 +35,7 @@ internal interface DenialReader {
     /**
      * Best effort lower bound of the denials of the process, in order, once it ended. Throws
      * [IncompleteDenialsException] with those it read when it detects an incomplete read (a missing or failed marker,
-     * an unrunnable log command, or denials past the cap).
+     * an unrunnable log command, or denials past the cap), and when the thread is interrupted before the read ended.
      */
     fun finish(): List<SandboxDenial>
 
@@ -73,7 +73,7 @@ internal interface DenialReader {
  * same denials, for at most [settleTimeout] (10 seconds) and within [readTimeout], keeping the read with the most
  * denials (so a shorter or failed re-read never drops earlier denials). Detected incomplete reads (a missing or failed
  * marker, an unrunnable `log`, or denials past the cap) throw [IncompleteDenialsException] with the denials read so
- * far.
+ * far. So does a read whose thread is interrupted, by a caller that waits no more.
  */
 internal class UnifiedLog(
     private val logCommand: Path = Path.of("/usr/bin/log"),
@@ -97,6 +97,9 @@ internal class UnifiedLog(
         private val opened: Instant,
     ) : DenialReader {
         @Volatile private var start: Process? = null
+
+        /** The read with the most denials so far, what an interrupted [finish] hands back. */
+        private var best = LogShowRead(emptyList(), emptySet(), 0)
 
         fun markStart() {
             start = mark(START)
@@ -126,6 +129,9 @@ internal class UnifiedLog(
                     )
                 }
                 return readUntilEnd()
+            } catch (e: InterruptedException) {
+                // The caller waits no more: what the store gave until now is kept, a forbidden read may be in it.
+                throw IncompleteDenialsException("the read of the unified log was stopped before it ended", best.denials)
             } finally {
                 close()
             }
@@ -140,7 +146,12 @@ internal class UnifiedLog(
         }
 
         private fun waitForMarker(process: Process): String? {
-            if (process.waitFor(markTimeout.inWholeMilliseconds.coerceAtLeast(1), TimeUnit.MILLISECONDS)) return null
+            try {
+                if (process.waitFor(markTimeout.inWholeMilliseconds.coerceAtLeast(1), TimeUnit.MILLISECONDS)) return null
+            } catch (e: InterruptedException) {
+                process.destroyForcibly()
+                throw e
+            }
             process.destroyForcibly()
             process.waitFor(1, TimeUnit.SECONDS)
             return "marker did not end within $markTimeout"
@@ -210,22 +221,22 @@ internal class UnifiedLog(
             val settleDeadline = minOf(readDeadline, System.nanoTime() + settleTimeout.inWholeNanoseconds)
             val callReserve = minOf(MIN_CALL.inWholeNanoseconds, (settleTimeout / 2).inWholeNanoseconds).coerceAtLeast(1L)
             var previous = first
-            var best = first
+            var longest = first
             var pause = settlePause
             while (true) {
                 val remainingBeforeSleep = settleDeadline - System.nanoTime()
                 val maxWait = remainingBeforeSleep - callReserve
-                if (maxWait <= 0) return best
+                if (maxWait <= 0) return longest
                 TimeUnit.NANOSECONDS.sleep(minOf(pause.inWholeNanoseconds, maxWait))
                 val left = settleDeadline - System.nanoTime()
-                if (left <= 0) return best
+                if (left <= 0) return longest
                 when (val next = show(minOf(left, MAX_CALL.inWholeNanoseconds))) {
                     is Shown.Read -> {
-                        if (next.read.total() >= best.total()) best = next.read
-                        if (next.read.denials == previous.denials) return best
+                        if (next.read.total() >= longest.total()) longest = next.read
+                        if (next.read.denials == previous.denials) return longest
                         previous = next.read
                     }
-                    is Shown.Failed, is Shown.Unrunnable -> return best
+                    is Shown.Failed, is Shown.Unrunnable -> return longest
                 }
                 pause = minOf(pause * 2, settleMaxPause)
             }
@@ -280,7 +291,9 @@ internal class UnifiedLog(
                     val said = Files.readString(err).trim().takeLast(MAX_SAID)
                     return Shown.Failed("exited with ${process.exitValue()}${if (said.isEmpty()) "" else ": $said"}")
                 }
-                return Files.newBufferedReader(out).use { Shown.Read(LogShowRead.parse(it.lineSequence(), tag)) }
+                val read = Files.newBufferedReader(out).use { LogShowRead.parse(it.lineSequence(), tag) }
+                if (read.total() >= best.total()) best = read
+                return Shown.Read(read)
             } finally {
                 runCatching { Files.deleteIfExists(out) }
                 runCatching { Files.deleteIfExists(err) }

@@ -174,6 +174,29 @@ class SandboxWrapTest {
     }
 
     @Test
+    fun `a sandbox past its limit still hands back the denials it had read`() {
+        val read = listOf(SandboxDenial("file-read-data", "/Users/me/.ssh/id_ed25519"))
+        val interrupted =
+            handing {
+                try {
+                    Thread.sleep(60_000)
+                    emptyList()
+                } catch (e: InterruptedException) {
+                    throw IncompleteDenialsException("stopped", read)
+                }
+            }
+
+        val events = launchAll(sandboxed(interrupted), ProcessGroupLauncher(denialsTimeout = 300.milliseconds))
+
+        val exited = assertIs<ProcessEvent.Exited>(events.last())
+        assertEquals(read, exited.denials)
+        assertEquals(
+            IncompleteDenials(dropped = null, reason = "the handing sandbox handed back only some of its denials within 300ms"),
+            exited.incomplete,
+        )
+    }
+
+    @Test
     fun `a sandbox that read only some of its denials hands back those it read, and the end says they are incomplete`() {
         // m5-38: the Seatbelt provider whose log never showed its end marker within its bound.
         val read = List(7) { SandboxDenial("file-read-data", "/secret/$it") }

@@ -121,6 +121,9 @@ class Host(
     /** The real path of the Java home, read once, since a profile opens it by that path. */
     val javaHome: Path = runCatching { javaHome.toRealPath() }.getOrDefault(javaHome.toAbsolutePath().normalize())
 
+    /** The reads of what the sandbox denied the runners' and reviewers' processes, which `loop run` ends when it stops. */
+    val denialReads: DenialReads = DenialReads()
+
     /**
      * The process env as read in [main], unfiltered. The agent env starts from it (minus the
      * names a runner removes), so no runner reads `System.getenv()` on its own.

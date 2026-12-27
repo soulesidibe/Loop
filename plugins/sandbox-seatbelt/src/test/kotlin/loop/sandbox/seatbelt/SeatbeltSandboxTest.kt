@@ -655,6 +655,26 @@ class SeatbeltSandboxTest {
     }
 
     @Test
+    fun `a read that is interrupted hands back the denials read until then, incomplete, and starts no other read`() {
+        val log = UnifiedLog(logCommand = recordedLog("no-end"), sandboxExec = countingMarker(marks()), readTimeout = 60.seconds)
+        val reader = log.open(recordedTag, marker())
+        val result = java.util.concurrent.CompletableFuture<Result<List<SandboxDenial>>>()
+        val reading = Thread { result.complete(runCatching { reader.finish() }) }.apply { start() }
+        // The second read has started, so the first one ended with both denials.
+        val deadline = System.nanoTime() + 20.seconds.inWholeNanoseconds
+        while (runCatching { calls() }.getOrDefault(0) < 2 && System.nanoTime() < deadline) Thread.sleep(20)
+
+        reading.interrupt()
+
+        val failure = assertIs<IncompleteDenialsException>(result.get(5, java.util.concurrent.TimeUnit.SECONDS).exceptionOrNull())
+        assertEquals(recordedDenials, failure.denials)
+        assertTrue("stopped before it ended" in failure.message.orEmpty(), failure.message)
+        val made = calls()
+        Thread.sleep(500)
+        assertEquals(made, calls(), "a read was started after the interrupt")
+    }
+
+    @Test
     fun `a log show that hangs is stopped at the bound`() {
         val hanging = dir.resolve("hanging-log").also { it.writeText("#!/bin/sh\nexec sleep 600\n") }
         hanging.toFile().setExecutable(true)

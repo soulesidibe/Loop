@@ -1,7 +1,9 @@
 package loop.runner.claudecode
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.future.await
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -17,7 +19,9 @@ import loop.api.RiskReviewRequest
 import loop.api.RiskReviewer
 import loop.api.RunnerSandbox
 import loop.api.SandboxCommand
+import loop.api.SandboxedCommand
 import loop.runner.process.DeniedCommands
+import loop.runner.process.ProcessEnding
 import loop.runner.process.agentEnvironment
 import loop.runner.process.resolveExecutable
 import java.io.ByteArrayOutputStream
@@ -45,9 +49,9 @@ import kotlin.io.path.writeText
  * Sandbox (m5-19): given a [RunnerSandbox], the reviewer runs in Claude Code's agent home, its config rewritten and its
  * keychain unlocked first, wrapped by the sandbox in the read only reviewer profile: no writable path but its own folder
  * beside its settings, its config folder and temporary folder (gone with the review), and the agent home's keychain
- * folder. Once it ended, the
- * sandbox's denials are read through the seam, where the host records them as `sandbox_denied` events of the kind
- * `reviewer`, since a [RiskReviewer] has no event stream.
+ * folder. Once it ended, by itself or stopped, the sandbox's denials are read through the seam, for at most
+ * [ProcessEnding.READ_LIMIT], where the host records them as `sandbox_denied` events of the kind `reviewer`, since a
+ * [RiskReviewer] has no event stream.
  */
 class ClaudeCodeRiskReviewer internal constructor(
     private val command: String,
@@ -127,13 +131,14 @@ class ClaudeCodeRiskReviewer internal constructor(
                         return Result.failure(RiskReviewError.Crashed("cannot start $command: ${e.message}", e))
                     }
                 try {
-                    val answer = answer(process, request)
-                    // m5-19: once it ended, the sandbox's denials go through the seam, where the host records them.
-                    if (wrapped != null && !process.isAlive) withContext(Dispatchers.IO) { runCatching { wrapped.denials() } }
-                    return answer
+                    return answer(process, request)
                 } finally {
-                    // A timeout, a cancellation or an error: nothing the reviewer started outlives the review.
-                    if (process.isAlive) stop(process)
+                    // A cancelled review stops its process and reads its denials too.
+                    withContext(NonCancellable) {
+                        // A timeout, a cancellation or an error: nothing the reviewer started outlives the review.
+                        if (process.isAlive) stop(process)
+                        wrapped?.let { readDenials(it) }
+                    }
                 }
             } finally {
                 wrapped?.release()
@@ -214,9 +219,20 @@ class ClaudeCodeRiskReviewer internal constructor(
         }
     }
 
-    private fun stop(process: Process) {
+    private suspend fun stop(process: Process) {
         process.descendants().forEach { it.destroyForcibly() }
         process.destroyForcibly()
+        withTimeoutOrNull(STOP_MS) { process.onExit().await() }
+    }
+
+    /**
+     * m5-19: the denials of the ended reviewer go through the seam, where the host records them, or what of them was read
+     * when the limit interrupts it.
+     */
+    private suspend fun readDenials(wrapped: SandboxedCommand) {
+        withTimeoutOrNull(ProcessEnding.READ_LIMIT) {
+            runInterruptible(Dispatchers.IO) { runCatching { wrapped.denials() } }
+        }
     }
 
     /**
@@ -273,5 +289,8 @@ class ClaudeCodeRiskReviewer internal constructor(
         /** No CLAUDE.md or other memory file of the workspace, the user or the auto memory reaches the reviewer. */
         val ISOLATION_ENV = mapOf("CLAUDE_CODE_DISABLE_CLAUDE_MDS" to "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY" to "1")
         const val JOIN_MS = 5_000L
+
+        /** How long a killed reviewer may take to be gone before its denials are read. */
+        const val STOP_MS = 5_000L
     }
 }
