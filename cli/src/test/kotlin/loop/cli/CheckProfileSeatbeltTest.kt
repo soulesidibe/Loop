@@ -311,25 +311,24 @@ class CheckProfileSeatbeltTest {
         val before = owners()
         val marker = "loop-flipper-" + UUID.randomUUID()
 
-        // The check starts a process that leaves its session and its parent, so it outlives the check, then swaps g for a
-        // link to the owner's folder and back, by its path in the workspace. A swap refused, while Loop holds the
-        // workspace aside, waits before the next one, so the denials stay few in the unified log. It swaps until the test
-        // stops it: the check returns only once its denials are read, which takes minutes on a loaded machine, so a short
-        // life of its own would end before the restores. Its limit is only for a test JVM killed before it could stop it.
+        // The check starts a process that leaves its session and its parent ([WatcherStart.LEAVE], its pid file in the check's
+        // temporary folder, its script quoted for the shell), so it outlives the check, then swaps g for a link to the owner's
+        // folder and back, by its path in the workspace. A swap refused, while Loop holds the workspace aside, waits before the
+        // next one, so the denials stay few in the unified log. It swaps until the test stops it: the check returns only once
+        // its denials are read, which takes minutes on a loaded machine, so a short life of its own would end before the
+        // restores. Its limit is only for a test JVM killed before it could stop it.
         val flipper =
             "my \$end = time + $FLIP_LIMIT_SECONDS; while (time < \$end) { " +
                 "if (!rename(\"g\", \"g.aside\")) { select(undef, undef, undef, 0.02); next } " +
                 "symlink(\$ARGV[0], \"g\"); select(undef, undef, undef, 0.0002); unlink(\"g\") if -l \"g\"; " +
                 "rename(\"g.aside\", \"g\"); select(undef, undef, undef, 0.0002) }"
         val daemon =
-            "exit if fork; POSIX::setsid(); exit if fork; " +
-                "open(STDIN, \"<\", \"/dev/null\"); open(STDOUT, \">\", \"/dev/null\"); open(STDERR, \">\", \"/dev/null\"); " +
-                flipper
+            ("my \$pidFile = \$ARGV[2];\n" + WatcherStart.LEAVE + flipper).replace("'", "'\\''")
         // A test JVM told to end, by Ctrl-C or a cancelled build, runs its shutdown hooks but may not reach the finally block.
         val stopOnExit = Thread { stopSwapping(marker) }
         Runtime.getRuntime().addShutdownHook(stopOnExit)
         try {
-            val started = check("/usr/bin/perl -MPOSIX -e '$daemon' '$victim' $marker", cwd = restored)
+            val started = check("/usr/bin/perl -MPOSIX -e '$daemon' '$victim' $marker \"\$TMPDIR/flipper.pid\"", cwd = restored)
             started.assertPassed()
             assertSwapping(marker, tracked, "before the restores")
 
