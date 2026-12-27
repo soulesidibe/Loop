@@ -406,7 +406,7 @@ class ResourceToolsTest {
             |replies="${D}R/replies-${D}LOOP_ISSUE_IDENTIFIER.jsonl"
             |transcript="${D}R/transcript-${D}LOOP_ISSUE_IDENTIFIER.txt"
             |: > "${D}replies"
-            |rpc=$D(mktemp -d)
+            |rpc=$D(mktemp -d "${D}TMPDIR/rpc.XXXXXX")
             |mkfifo "${D}rpc/in"
             |loop tool mcp < "${D}rpc/in" > "${D}replies" &
             |echo $D! > "${D}R/mcp-${D}LOOP_ISSUE_IDENTIFIER.pid"

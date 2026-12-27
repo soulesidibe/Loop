@@ -218,9 +218,11 @@ listOf(tasks.distTar, tasks.distZip).forEach { archive ->
     }
 }
 
-// The version parsing lives in build-logic, free of the Gradle API, and is unit tested here (bl-159).
+// The version parsing (bl-159) and the temporary folder of a test run live in build-logic, free of the Gradle API, and
+// are unit tested here.
 kotlin.sourceSets.named("test") {
     kotlin.srcDir("../build-logic/src/main/kotlin/loop/buildlogic/version")
+    kotlin.srcDir("../build-logic/src/main/kotlin/loop/buildlogic/testtemp")
 }
 
 val launcherInstallDir = layout.buildDirectory.dir("install/loop")

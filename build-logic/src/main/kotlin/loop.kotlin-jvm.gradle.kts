@@ -1,4 +1,4 @@
-import java.io.File
+import loop.buildlogic.TestRunFolderService
 
 plugins {
     id("org.jetbrains.kotlin.jvm")
@@ -33,6 +33,12 @@ dependencies {
 // with no such class passes. Each module keeps its own Test setup, such as cli's installed launcher.
 val seatbeltTestsOnly = providers.gradleProperty("seatbeltTests").isPresent
 
+// Shared by all modules. The records are in the root build folder, so a run finds what a killed one left.
+val testRunFolder =
+    gradle.sharedServices.registerIfAbsent("testRunFolder", TestRunFolderService::class) {
+        parameters.records.set(rootDir.resolve("build/test-runs"))
+    }
+
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     if (seatbeltTestsOnly) {
@@ -50,35 +56,13 @@ tasks.withType<Test>().configureEach {
             listOf("-Dorg.sqlite.tmpdir=${dir.absolutePath}")
         },
     )
-    // m5-40: the test JVM's temporary folder is TMPDIR when it names a folder, nothing is added otherwise. The JVM ignores
-    // TMPDIR on macOS and uses the user temporary folder, where Loop's sandbox denies every entry named loop*. Under Loop's
-    // sandbox TMPDIR is the check's (or the attempt's) own folder; elsewhere it is the user temporary folder already, or
-    // unset on Linux CI. Read when the task runs, never an input of it, so the build cache key does not depend on it.
-    jvmArgumentProviders.add(
-        CommandLineArgumentProvider {
-            System
-                .getenv("TMPDIR")
-                ?.takeIf { it.isNotBlank() && File(it).isDirectory }
-                ?.let { listOf("-Djava.io.tmpdir=$it") }
-                .orEmpty()
-        },
-    )
-    // Refresh TMPDIR in the forked test JVM's environment at execution time so reusing Gradle's configuration cache
-    // across agent and check runs never hands a deleted TMPDIR to test subprocesses such as `loop run`.
-    doFirst {
-        val testTask = this as Test
-        val rawTmp = System.getenv("TMPDIR")
-        if (rawTmp != null) {
-            if (rawTmp.isNotBlank() && File(rawTmp).isDirectory) {
-                testTask.environment("TMPDIR", rawTmp)
-            } else {
-                testTask.logger.warn(
-                    "TMPDIR is set to '{}' which is not an existing directory; keeping test task TMPDIR unchanged",
-                    rawTmp,
-                )
-            }
-        }
-    }
+    // The temporary folder of the test JVMs and of what they start is the one folder of this run, deleted when the build
+    // ends. Read when the task runs, never an input of it, so the build cache key does not depend on it, and a reused
+    // configuration cache never hands over the folder of another run.
+    usesService(testRunFolder)
+    val runFolder = testRunFolder
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Djava.io.tmpdir=${runFolder.get().path}") })
+    doFirst { (this as Test).environment("TMPDIR", runFolder.get().path.toString()) }
     testLogging {
         events("passed", "skipped", "failed")
         // Loop-348: the default short format prints only the class and the line of a failure, so a CI log never said
