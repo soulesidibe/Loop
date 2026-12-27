@@ -1015,6 +1015,7 @@ class AgentProfileSeatbeltTest {
         script: String,
         timeoutSeconds: Long = 120,
         probeProfile: SandboxProfile = profile,
+        startMarkerRetriesLeft: Int = START_MARKER_RETRIES,
     ): Outcome {
         val wrapped =
             try {
@@ -1066,13 +1067,24 @@ class AgentProfileSeatbeltTest {
             output.get(10, TimeUnit.SECONDS)
             val printed = synchronized(read) { read.toByteArray().decodeToString() }
             val reading = System.nanoTime()
+            var missingStart: IncompleteDenialsException? = null
             val denials =
                 try {
                     wrapped.denials()
                 } catch (e: IncompleteDenialsException) {
-                    val outcome = Outcome(process.exitValue(), printed, e.denials)
-                    fail("the denials of the probe are incomplete, ${e.message}: $script\n  ${outcome.describe()}")
+                    if (startMarkerRetriesLeft > 0 && "shows the end marker but not its start marker" in e.message.orEmpty()) {
+                        missingStart = e
+                        emptyList()
+                    } else {
+                        val outcome = Outcome(process.exitValue(), printed, e.denials)
+                        fail("the denials of the probe are incomplete, ${e.message}: $script\n  ${outcome.describe()}")
+                    }
                 }
+            if (missingStart != null) {
+                wrapped.release()
+                println("probe: the unified log missed the start marker, running again (${missingStart.message}): $script")
+                return probe(script, timeoutSeconds, probeProfile, startMarkerRetriesLeft - 1)
+            }
             val readMillis = (System.nanoTime() - reading) / 1_000_000
             val outcome = Outcome(process.exitValue(), printed, denials) { probe(script, timeoutSeconds, probeProfile) }
             // The report of the test keeps what each probe did and how long its denials took to read, for a CI run's record.
@@ -1147,6 +1159,9 @@ class AgentProfileSeatbeltTest {
 
         /** How many more times a probe whose expected denial is missing runs again, see `Outcome.withDenial`. */
         const val DENIAL_RETRIES = 2
+
+        /** How many more times a probe runs again when the unified log shows the end marker without its start marker. */
+        const val START_MARKER_RETRIES = 1
 
         const val KEYCHAIN_PASSWORD = "probe"
 

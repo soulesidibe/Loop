@@ -655,6 +655,32 @@ class SeatbeltSandboxTest {
     }
 
     @Test
+    fun `an end marker shown without the start marker fails after the grace window instead of the full read timeout`() {
+        val failingStart =
+            dir.resolve("failing-start-marker").also {
+                it.writeText("#!/bin/sh\necho 'sandbox-exec: bad profile' >&2\nexit 71\n")
+                it.toFile().setExecutable(true)
+            }
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-start"),
+                sandboxExec = failingStart,
+                readTimeout = 30.seconds,
+                missingStartGrace = 1.seconds,
+            )
+        val started = System.nanoTime()
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertTrue(took < 5_000, "missing start marker waited $took ms instead of failing after the grace window")
+        assertEquals(recordedDenials, failure.denials)
+        val message = failure.message.orEmpty()
+        assertTrue("shows the end marker but not its start marker within 1s after the end marker" in message, message)
+        assertTrue("start marker exited with 71: sandbox-exec: bad profile" in message, message)
+    }
+
+    @Test
     fun `a log show that hangs is stopped at the bound`() {
         val hanging = dir.resolve("hanging-log").also { it.writeText("#!/bin/sh\nexec sleep 600\n") }
         hanging.toFile().setExecutable(true)

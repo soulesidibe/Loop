@@ -19,6 +19,15 @@ dependencyResolutionManagement {
 
 rootProject.name = "loop"
 
+providers.environmentVariable("LOOP_SHARED_BUILD_CACHE").orNull?.takeIf { it.isNotBlank() }?.let { cacheDir ->
+    buildCache {
+        local {
+            directory = file(cacheDir)
+            isPush = providers.environmentVariable("LOOP_SHARED_BUILD_CACHE_PUSH").orNull == "true"
+        }
+    }
+}
+
 include(
     ":spec-core",
     ":plugin-api",
