@@ -80,7 +80,29 @@ class KilledAgentSeatbeltTest {
             it.writeText("#!/bin/sh\necho '{\"devices\":{}}'\n")
             it.toFile().setExecutable(true)
         }
-        return fixture.start("run", fixture.workflow.toString(), *args, env = mapOf("PATH" to "$bin:${System.getenv("PATH")}"))
+        return fixture.start(
+            "run",
+            fixture.workflow.toString(),
+            *args,
+            env = mapOf("PATH" to "$bin:${System.getenv("PATH")}"),
+            launcher = classpathLauncher(bin.resolve("loop")),
+        )
+    }
+
+    /**
+     * A `loop` launcher at [path] that runs the cli's main class from this test's classpath with the java running the
+     * test, as the installed start script would, its `loop.launcher` property naming itself. The per push Seatbelt CI
+     * job skips `installDist`, so this test never needs the installed launcher.
+     */
+    private fun classpathLauncher(path: Path): Path {
+        val java = Path.of(System.getProperty("java.home"), "bin", "java")
+        val classpath = System.getProperty("java.class.path")
+        path.writeText(
+            "#!/bin/sh\nexec '$java' --enable-native-access=ALL-UNNAMED -XX:TieredStopAtLevel=1 -Dloop.launcher='$path' " +
+                "-cp '$classpath' loop.cli.MainKt \"$@\"\n",
+        )
+        path.toFile().setExecutable(true)
+        return path
     }
 
     private fun events(kind: String): List<String> =

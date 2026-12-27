@@ -638,15 +638,20 @@ class LoopFixture(
             }
     }
 
-    /** Starts the installed launcher like [loop] without waiting for it. */
+    /**
+     * Starts the installed launcher like [loop] without waiting for it, or [launcher] when given, for a test that runs
+     * where `installDist` does not, as in the per push Seatbelt CI job.
+     */
     fun start(
         vararg args: String,
         cwd: Path = projectDir,
         env: Map<String, String?> = emptyMap(),
         properties: Map<String, String> = emptyMap(),
         stdin: String? = null,
+        launcher: Path = Path.of(System.getProperty("loop.launcher") ?: fail("system property loop.launcher is not set")),
     ): RunningLoop {
-        val launcher = System.getProperty("loop.launcher") ?: fail("system property loop.launcher is not set")
+        // perl says nothing and exits 0 when its exec fails, which would read as a run that ended well.
+        if (!Files.isExecutable(launcher)) fail("no loop launcher at $launcher")
         val run = ++runs
         val stdout = outputDir.resolve("run-$run.out").toFile()
         val stderr = outputDir.resolve("run-$run.err").toFile()
@@ -654,7 +659,7 @@ class LoopFixture(
         // background job passes SIGINT on ignored, and a JVM keeps an ignored SIGINT, so loop run
         // would never see a Ctrl-C (bl-107). perl execs, so the pid stays the JVM's.
         val builder =
-            ProcessBuilder(listOf("perl", "-e", "\$SIG{INT} = 'DEFAULT'; exec { \$ARGV[0] } @ARGV", launcher) + args)
+            ProcessBuilder(listOf("perl", "-e", "\$SIG{INT} = 'DEFAULT'; exec { \$ARGV[0] } @ARGV", launcher.toString()) + args)
                 .directory(cwd.toFile())
                 .redirectOutput(stdout)
                 .redirectError(stderr)
