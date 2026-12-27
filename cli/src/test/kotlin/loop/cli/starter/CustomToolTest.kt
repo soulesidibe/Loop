@@ -31,7 +31,7 @@ internal class CustomToolTest : InitCommandFixture() {
         val stdin = (listOf("") + answers).joinToString("\n", postfix = "\n")
         val result = init("--force", stdin = stdin, osName = osName, toolPaths = toolPaths, terminal = true)
         assertEquals(0, result.statusCode, result.output)
-        return result
+        return result.joined()
     }
 
     /** An executable of the home folder, by its path under it. */

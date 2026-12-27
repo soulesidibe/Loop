@@ -380,7 +380,7 @@ class DoctorOutputTest {
         val shown = doctor(terminal = AnsiLevel.NONE, held = true).stdout
 
         assertContains(named(piped), "\n2 checks failed, 1 warning.\nthe steps of init\nWhat is on in this project:\non       Issues: ")
-        assertContains(shown, "s\n\nthe steps of init\n\n  What is on in this project\n\n  ● Issues  ")
+        assertContains(shown, "s\nthe steps of init\n\n  What is on in this project\n\n  ● Issues  ")
         assertFalse("loop doctor  " in shown, shown)
         assertEquals(1, Regex(" failed .* passed ").findAll(shown).count(), shown)
         for (output in listOf(piped, shown)) assertEquals(2, output.split("What is on in this project").size)

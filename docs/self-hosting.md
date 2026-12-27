@@ -190,6 +190,16 @@ The details of a check that passed, and of each part, are gray. A line that star
 
 In a pipe or a file, each check and each part is one line with no style, also when `FORCE_COLOR` is set. The examples in these docs show this form. In a script, read this form.
 
+At a terminal, `loop init` and `loop github-app create` use the same symbols and colors:
+
+- A blue `?` starts each question. The answer that Return gives is in the brackets.
+- The first words of a line are orange for a warning, red for a failure and green for a success.
+- Commands are bold and blue.
+- The next steps have numbers.
+- A line for you to copy starts in the same column as in a pipe, and Loop does not break it.
+
+In a pipe or a file, these two commands also print plain lines, with no titles and no numbers.
+
 #### The parts that are on and off
 
 After its checks, `loop doctor` prints one line for each part of Loop. `loop init` ends with the same lines. They say what the workflow does in this project, not if a check passed. So they never change the summary or the exit code.

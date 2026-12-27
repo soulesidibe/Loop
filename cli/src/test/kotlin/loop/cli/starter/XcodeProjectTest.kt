@@ -75,7 +75,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
                 assertTrue(protects(check, "$folder/App/View.swift"), "$type $folder")
                 assertEquals(
                     listOf("The check does not build $folder/, so a change there waits for you."),
-                    AutoMergeQuestion.nextSteps(check),
+                    XcodeProject.nextSteps(check, autoMerge = true) + AutoMergeQuestion.unknownFiles(check),
                     "$type $folder",
                 )
             }
@@ -132,7 +132,7 @@ internal class XcodeProjectTest : InitCommandFixture() {
         val check = starterCheck("Package.swift" to "", "Widgets.xcodeproj/project.pbxproj" to "")
 
         assertFalse(protects(check, "Sources/Widgets/Widget.swift"))
-        assertEquals(emptyList(), AutoMergeQuestion.nextSteps(check))
+        assertEquals(emptyList(), XcodeProject.nextSteps(check, autoMerge = true) + AutoMergeQuestion.unknownFiles(check))
     }
 
     @Test

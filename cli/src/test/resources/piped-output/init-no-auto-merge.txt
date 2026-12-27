@@ -1,0 +1,22 @@
+Loop runs a coding agent on this Mac with nobody to approve its commands, so it runs the agent in a macOS sandbox.
+In it, the agent and your checks change files only in a copy of the repository, in temporary folders and in folders set aside for their tools.
+They cannot read your home folder, except the folders that they need. They reach only the agent's model service and the hosts that WORKFLOW.md lists. The agent can ask you to open another host.
+The sandbox is not a virtual machine: they can read files outside your home folder and reach servers that run on this Mac.
+Code that you merge and then run yourself runs outside the sandbox.
+
+Auto merge is off, because of --no-auto-merge.
+
+Loop posts with your token, because of --no-github-app, so GitHub does not notify you of what Loop writes.
+Wrote ROOT/widgets/WORKFLOW.md: the github tracker, the claude-code runner, the check go build -o /dev/null ./... && go test ./..., delivered as a pull request on your approval, auto merge off.
+Running loop doctor on it.
+doctor checked ROOT/widgets/WORKFLOW.md
+The GitHub token is not stored yet. Store it with loop keychain init, then loop keychain set github-token.
+Make a fine grained GitHub token at https://github.com/settings/personal-access-tokens/new, limited to octocat/widgets.
+Give it Issues, Contents and Pull requests read and write, and Actions read.
+Sign the agent in for the sandbox with loop sign-in claude-code.
+Create the label ready-for-agent on the repository when it is missing.
+Write an issue with a section "## Acceptance criteria". Give each criterion a command, such as: - [ ] `test -f hello.txt` passes
+Put the label on the issue, run loop doctor, then loop run.
+Each verified result waits for loop approve <issue>. Loop then opens the pull request, and you merge it on GitHub.
+To turn auto merge on, run loop init --force and answer yes. It replaces WORKFLOW.md.
+--- stderr

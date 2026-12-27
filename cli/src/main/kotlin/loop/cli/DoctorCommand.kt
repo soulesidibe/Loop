@@ -217,7 +217,7 @@ class DoctorCommand(
         val hide = { text: String -> redact(values.redact(text)) }
         val symbols = symbols()
         LiveLine(terminal, LiveLine.movesOn(terminal, host.rawEnv), symbols).use { live ->
-            check(scope, Report(TerminalText(terminal, hide, symbols, live) { echo(it) }, live, values, hide), started)
+            check(scope, Report(TerminalText(terminal, hide, symbols, { live }) { echo(it) }, live, values, hide), started)
         }
     }
 
@@ -383,10 +383,7 @@ class DoctorCommand(
         }
         report.worked()
         // The parts of `loop init` come after its next steps, so the result stays with the checks.
-        if (text.laidOut && partsHeld) {
-            result()
-            echo()
-        }
+        if (text.laidOut && partsHeld) result()
         if (!text.laidOut) {
             report.lines.forEach { echo(report.hide(it.render())) }
             echo(summary(failed, warned))

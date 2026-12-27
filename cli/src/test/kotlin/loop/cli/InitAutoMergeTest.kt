@@ -49,7 +49,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
     ): CliktCommandTestResult {
         val result = init("--force", stdin = (listOf("", "", "") + answers).joinToString("\n"), terminal = terminal, tools = tools)
         assertEquals(0, result.statusCode, result.output)
-        return result
+        return if (terminal) result.joined() else result
     }
 
     /** The lines from `delivery:` to the end of the front matter. */
@@ -196,7 +196,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         assertNotAsked(off)
         assertOff()
 
-        val asked = init("--force", "--no-auto-merge", stdin = "\n\n\nyes\n", terminal = true)
+        val asked = init("--force", "--no-auto-merge", stdin = "\n\n\nyes\n", terminal = true).joined()
         assertContains(asked.stdout, "Auto merge is off, because of --no-auto-merge.\n")
         assertNotAsked(asked)
         assertOff()
@@ -531,7 +531,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
     fun `no GitHub remote gives no question and no pull request`() {
         goProject(remote = null)
 
-        for (result in listOf(init("--force", "--yes"), init("--force", stdin = "\n\nyes\n", terminal = true))) {
+        for (result in listOf(init("--force", "--yes"), init("--force", stdin = "\n\nyes\n", terminal = true).joined())) {
             assertContains(
                 result.stdout,
                 "Auto merge is off: Loop found no GitHub remote for this folder. Add one, then run loop init --force.\n",
@@ -621,7 +621,13 @@ internal class InitAutoMergeTest : InitCommandFixture() {
                 { init("--force", "--yes") },
                 { init("--force", stdin = "\n\n./check.sh\nyes\n") },
                 // At a terminal, init asks two questions about the typed tool first.
-                { init("--force", stdin = "\n\nxcodebuild test -scheme Widgets\nexample.com\nTOOL_CACHE_DIR\nyes\n", terminal = true) },
+                {
+                    init(
+                        "--force",
+                        stdin = "\n\nxcodebuild test -scheme Widgets\nexample.com\nTOOL_CACHE_DIR\nyes\n",
+                        terminal = true,
+                    ).joined()
+                },
             )
 
         for (run in runs) {
@@ -747,7 +753,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         gitRepository(REMOTE)
         keychainFileExists()
 
-        val result = init(stdin = "\n\n'./check me.sh'\nziglang.org\nZIG_GLOBAL_CACHE_DIR\nyes\n", terminal = true)
+        val result = init(stdin = "\n\n'./check me.sh'\nziglang.org\nZIG_GLOBAL_CACHE_DIR\nyes\n", terminal = true).joined()
 
         assertEquals(0, result.statusCode, result.output)
         assertContains(

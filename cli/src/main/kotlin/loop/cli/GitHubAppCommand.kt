@@ -4,6 +4,7 @@ import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.subcommands
+import com.github.ajalt.clikt.core.terminal
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
 import com.github.ajalt.clikt.parameters.options.default
@@ -106,17 +107,20 @@ class GitHubAppCreateCommand(
                 .joinToString(" and ")
                 .ifEmpty { null }
         val provider = repos.firstOrNull()?.first ?: providers.firstOrNull() ?: WorkflowGitHubApps.PROVIDER
-        val setup = GitHubAppSetup(host, transport, browse, timeout, scope, { echo(it) }, { echo(it, err = true) })
+        val page = Page(terminal, host.rawEnv, ::redact, prompt = { echo(it, trailingNewline = false) }) { echo(it) }
+        page.header("loop github-app create", repo ?: host.workingDir.fileName?.toString())
+        val setup = GitHubAppSetup(host, transport, browse, timeout, scope, page) { page.above { echo(it, err = true) } }
         val made =
             try {
                 setup.create(GitHubAppRequest(owners.firstOrNull(), org, name, port, noBrowser))
             } catch (e: GitHubAppFailure) {
                 fail(e.sentence)
             }
-        report(made, path, scalars, repo, provider)
+        report(page, made, path, scalars, repo, provider)
     }
 
     private fun report(
+        page: Page,
         made: MadeGitHubApp,
         path: Path?,
         scalars: Map<String, String>,
@@ -124,28 +128,31 @@ class GitHubAppCreateCommand(
         provider: String,
     ) {
         val app = made.app
-        echo("Made the GitHub App ${app.name}, owned by ${app.owner}: ${app.htmlUrl}")
+        page.done("Made the GitHub App ${app.name}, owned by ${app.owner}: ${app.htmlUrl}")
         when (val stored = made.local.stored) {
-            is StoredKey.InKeychain -> echo("Stored its private key in Loop's keychain file ${host.keychain.file} as ${stored.service}.")
+            is StoredKey.InKeychain ->
+                page.say(
+                    "Stored its private key in Loop's keychain file ${host.keychain.file} as ${stored.service}.",
+                )
             is StoredKey.InFile -> {
-                echo("Saved its private key to ${stored.file}, which only you can read. Give it to Loop with:")
-                echo("  ${GitHubAppSetup.exportLine(stored.file)}")
+                page.say("Saved its private key to ${stored.file}, which only you can read. Give it to Loop with:")
+                page.copy("  ${GitHubAppSetup.exportLine(stored.file)}")
             }
         }
         val install = GitHubAppManifest.installUrl(app.slug)
-        echo("Your browser went on to install it. If it did not, install it on ${repo ?: "your repository"} at $install")
-        echo("")
-        echo("Then write these lines in WORKFLOW.md, under $provider:")
-        echo("  app_client_id: ${app.clientId}")
-        echo("  app_private_key: ${made.local.stored.reference}")
-        echo("and list the GitHub logins whose comments count under channel, as Loop needs them to post as the App:")
+        page.say("Your browser went on to install it. If it did not, install it on ${repo ?: "your repository"} at $install")
+        page.gap()
+        page.title("What to write in WORKFLOW.md")
+        page.say("Then write these lines in WORKFLOW.md, under $provider:")
+        page.copy("  app_client_id: ${app.clientId}", "  app_private_key: ${made.local.stored.reference}")
+        page.say("and list the GitHub logins whose comments count under channel, as Loop needs them to post as the App:")
         // Under a person's account the App's owner is the one who made it, the operator.
-        echo("  approvers: [${if (made.local.inOrganization) "your-login" else app.owner}]")
+        page.copy("  approvers: [${if (made.local.inOrganization) "your-login" else app.owner}]")
         if (path != null) {
             if (scalars.containsKey("$provider.$TOKEN")) {
-                echo("$path still sets $provider.$TOKEN. Remove it: a tracker posts with a token or as an App, not both.")
+                page.warn("$path still sets $provider.$TOKEN. Remove it: a tracker posts with a token or as an App, not both.")
             }
-            if (scalars.keys.none { it == APPROVERS || it.startsWith("$APPROVERS[") }) echo("$path has no $APPROVERS yet.")
+            if (scalars.keys.none { it == APPROVERS || it.startsWith("$APPROVERS[") }) page.warn("$path has no $APPROVERS yet.")
         }
     }
 

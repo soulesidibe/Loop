@@ -1,0 +1,2 @@
+--- stderr
+loop init: ROOT/widgets/WORKFLOW.md exists, give --force to replace it.

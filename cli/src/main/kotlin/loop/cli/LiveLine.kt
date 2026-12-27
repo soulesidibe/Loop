@@ -66,6 +66,14 @@ internal class LiveLine(
             draw()
         }
 
+    /** The user pressed Enter, which moved the cursor to a new line: the old one goes too, and the cursor is back on it. */
+    fun entered() =
+        lock.withLock {
+            if (drawn) terminal.rawPrint(ERASE + UP + ERASE)
+            drawn = false
+            draw()
+        }
+
     /** The line goes, and the cursor is back. */
     override fun close() {
         erase()
@@ -144,6 +152,7 @@ internal class LiveLine(
         private val SECONDS_AFTER = 1.seconds
         private val SLOW_AFTER = 5.seconds
         private const val ERASE = "\r\u001b[2K"
+        private const val UP = "\u001b[1A"
         private const val ERASE_REST = "\u001b[K"
         private const val HIDE_CURSOR = "\u001b[?25l"
         private const val SHOW_CURSOR = "\u001b[?25h"

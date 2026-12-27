@@ -1,0 +1,23 @@
+Loop runs a coding agent on this Mac with nobody to approve its commands, so it runs the agent in a macOS sandbox.
+In it, the agent and your checks change files only in a copy of the repository, in temporary folders and in folders set aside for their tools.
+They cannot read your home folder, except the folders that they need. They reach only the agent's model service and the hosts that WORKFLOW.md lists. The agent can ask you to open another host.
+The sandbox is not a virtual machine: they can read files outside your home folder and reach servers that run on this Mac.
+Code that you merge and then run yourself runs outside the sandbox.
+
+Auto merge is off: Loop found no GitHub remote for this folder. Add one, then run loop init --force.
+
+The new WORKFLOW.md does not use the GitHub App Iv23liExample of the file before.
+That file held the private key of the App. If you have no other copy, make a new key on the page of the App.
+Wrote ROOT/widgets/WORKFLOW.md: the files tracker, the claude-code runner, a placeholder check that fails until you set it, delivered on your approval, auto merge off.
+ROOT/widgets is not a git repository with a commit, which the clone workspaces need.
+Run git init and commit, then run loop doctor.
+Running loop doctor on it.
+doctor checked ROOT/widgets/WORKFLOW.md
+The check is a placeholder that fails. Set the check command in WORKFLOW.md before the first run.
+Not set up yet for this project: the package hosts, the cache folder and the test guards.
+See https://github.com/soulesidibe/Loop/blob/main/docs/custom-language.md
+Sign the agent in for the sandbox with loop sign-in claude-code.
+Write an issue file under .loop/issues with a section "## Acceptance criteria". Give each criterion a command, such as: - [ ] `test -f hello.txt` passes
+Put the label ready-for-agent on the issue, run loop doctor, then loop run.
+Each verified result waits for loop approve <issue>.
+--- stderr

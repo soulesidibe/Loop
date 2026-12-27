@@ -1,0 +1,5 @@
+acme is an organization, so the App is made in it. Its owners must let you make Apps there.
+Open LINK in your browser, check the name and click Create GitHub App.
+Loop waits up to 0 minutes.
+--- stderr
+loop github-app create: GitHub did not come back within 0 minutes. If you made the App, delete it at https://github.com/organizations/acme/settings/apps, then run this command again.

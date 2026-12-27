@@ -119,7 +119,10 @@ internal class GradleProjectTest : InitCommandFixture() {
                     "README.md",
                 ),
         )
-        assertContains(AutoMergeQuestion.nextSteps(check), "The check does not build iosApp/, so a change there waits for you.")
+        assertContains(
+            XcodeProject.nextSteps(check, autoMerge = true),
+            "The check does not build iosApp/, so a change there waits for you.",
+        )
         assertEquals(listOf("iosApp/"), check.unbuilt)
     }
 
@@ -165,7 +168,7 @@ internal class GradleProjectTest : InitCommandFixture() {
                 ),
         )
         assertContains(
-            AutoMergeQuestion.nextSteps(check),
+            XcodeProject.nextSteps(check, autoMerge = true),
             "The check does not build the Xcode project at the top, so a change to a Swift, Objective-C, interface or settings file waits for you.",
         )
     }
@@ -180,6 +183,9 @@ internal class GradleProjectTest : InitCommandFixture() {
             )
         assertContains(check.protectedPaths, "ios/")
         assertContains(check.protectedPaths, "macos/")
-        assertContains(AutoMergeQuestion.nextSteps(check), "The check does not build ios/ and macos/, so a change there waits for you.")
+        assertContains(
+            XcodeProject.nextSteps(check, autoMerge = true),
+            "The check does not build ios/ and macos/, so a change there waits for you.",
+        )
     }
 }

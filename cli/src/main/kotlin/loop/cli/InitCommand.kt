@@ -93,11 +93,14 @@ class InitCommand(
     override fun help(context: Context): String =
         "Write a starter WORKFLOW.md in this folder from what it finds there, then run loop doctor on it"
 
+    private val page by lazy { Page(terminal, host.rawEnv, ::redact, prompt = { echo(it, trailingNewline = false) }) { echo(it) } }
+
     override fun body(scope: RedactorScope) {
         val folder = host.workingDir
         val path = folder.resolve(WORKFLOW)
         if (Files.exists(path) && !force) fail("$path exists, give --force to replace it")
-        val found = StarterFound.read(folder, host, tool, gitTimeout, ::parsedRuntimes)
+        page.header("loop init", folder.fileName?.toString())
+        val found = page.during(ReadProject) { StarterFound.read(folder, host, tool, gitTimeout, ::parsedRuntimes) }
         val oldApps = if (Files.exists(path)) appsOf(path) else emptyList()
         val choices = ask(found, oldApps, scope)
         val text = StarterWorkflow(choices, found, host).render()
@@ -108,16 +111,17 @@ class InitCommand(
             fail("cannot write $path: ${e.sentence()}")
         }
         val summary = "the ${choices.tracker.word} tracker, the ${choices.runner.kind} runner, ${choices.checkSummary()}"
-        echo("Wrote $path: $summary, ${deliverySummary(choices, found)}.")
+        page.done("Wrote $path: $summary, ${deliverySummary(choices, found)}.")
         if (!found.gitRepository) {
-            echo("$folder is not a git repository with a commit, which the clone workspaces need.")
-            echo("Run git init and commit, then run loop doctor.")
+            page.warn("$folder is not a git repository with a commit, which the clone workspaces need.")
+            page.say("Run git init and commit, then run loop doctor.")
         }
-        olderGitLines(found.gitVersion).forEach { echo(it) }
-        echo("Running loop doctor on it.")
+        olderGitLines(found.gitVersion).forEachIndexed { index, line -> if (index == 0) page.warn(line) else page.say(line) }
+        page.say("Running loop doctor on it.")
         val doctor = runDoctor(path)
         val signedIn = (doctor as? RunnerSignInReport)?.runnerSignedIn == true
-        nextSteps(choices, found, signedIn).forEach { echo(it) }
+        page.title("Next steps")
+        page.steps(nextSteps(choices, found, signedIn))
         (doctor as? PartsReport)?.printParts()
     }
 
@@ -165,11 +169,11 @@ class InitCommand(
             try {
                 Files.readString(path)
             } catch (e: IOException) {
-                echo("Loop cannot read the $WORKFLOW before, so it takes no GitHub App from it: ${e.sentence()}.")
+                page.warn("Loop cannot read the $WORKFLOW before, so it takes no GitHub App from it: ${e.sentence()}.")
                 return emptyList()
             }
         return WorkflowGitHubApps.of(text).getOrElse {
-            echo("Loop cannot read the $WORKFLOW before, so it takes no GitHub App from it: ${it.sentence()}.")
+            page.warn("Loop cannot read the $WORKFLOW before, so it takes no GitHub App from it: ${it.sentence()}.")
             emptyList()
         }
     }
@@ -180,8 +184,9 @@ class InitCommand(
         scope: RedactorScope,
     ): StarterChoices {
         if (isMac(host)) {
-            SANDBOX_TEXT.forEach { echo(it) }
-            if (!yes) echo()
+            page.title("Sandbox")
+            page.text(SANDBOX_TEXT)
+            if (!yes) page.gap()
         }
         val tracker =
             if (found.gitHubRepo == null) {
@@ -216,21 +221,25 @@ class InitCommand(
             }
         if (old == null) {
             oldApps.firstOrNull()?.let {
-                echo("The new $WORKFLOW does not use the GitHub App ${it.clientId} of the file before.")
+                page.say("The new $WORKFLOW does not use the GitHub App ${it.clientId} of the file before.")
                 if (it.literalKey) {
-                    echo("That file held the private key of the App. If you have no other copy, make a new key on the page of the App.")
+                    page.warn(
+                        "That file held the private key of the App. If you have no other copy, make a new key on the page of the App.",
+                    )
                 }
             }
         }
         if (repo == null) return null
-        val say = { line: String -> echo(redact(line)) }
-        val setup = GitHubAppSetup(host, gitHubApp.transport, gitHubApp.browse, gitHubApp.timeout, scope, say, say)
+        val setup = GitHubAppSetup(host, gitHubApp.transport, gitHubApp.browse, gitHubApp.timeout, scope, page, page::warn)
         val lines =
             object : InitGitHubApp.Terminal {
-                override fun say(line: String) = say(line)
+                override val page = this@InitCommand.page
 
-                override fun ask(question: String): String? {
-                    echo(question, trailingNewline = false)
+                override fun ask(
+                    question: String,
+                    default: String?,
+                ): String? {
+                    page.ask(question, default)
                     return readAnswer()
                 }
 
@@ -249,7 +258,7 @@ class InitCommand(
 
     /** The delivery with no sandbox, where init never offers auto merge. */
     private fun askDelivery(found: StarterFound): StarterDelivery {
-        if (noAutoMerge) echo("--no-auto-merge changes nothing here: loop init turns on auto merge only on macOS.")
+        if (noAutoMerge) page.warn("--no-auto-merge changes nothing here: loop init turns on auto merge only on macOS.")
         if (found.gitHubRepo == null) return StarterDelivery.HUMAN
         val question = "Delivery, human for your approval or pull-request for a pull request after it"
         return choose(question, listOf(StarterDelivery.HUMAN, StarterDelivery.PULL_REQUEST), StarterDelivery.HUMAN) { it.word }
@@ -262,7 +271,7 @@ class InitCommand(
         runner: StarterRunner,
         check: StarterCheck,
     ): StarterDelivery {
-        echo()
+        page.gap()
         val repo = found.gitHubRepo
         val base = found.baseBranch
         val off = if (repo == null) StarterDelivery.HUMAN else StarterDelivery.PULL_REQUEST
@@ -281,35 +290,35 @@ class InitCommand(
             }
         val on =
             if (reason != null || repo == null || base == null) {
-                reason?.let { echo(it) }
+                reason?.let(page::warn)
                 false
             } else {
                 agrees(AutoMergeQuestion(repo, base, tracker, runner, check, found.tests, found.workflows))
             }
-        if (on && found.tests.languages.isEmpty()) AutoMergeQuestion.HELD.forEach { echo(it) }
-        echo()
+        if (on && found.tests.languages.isEmpty()) AutoMergeQuestion.HELD.forEach(page::warn)
+        page.gap()
         return if (on) StarterDelivery.AUTO_MERGE else off
     }
 
     /** Whether the user lets Loop merge by itself, asked once the whole text is printed. `--yes` is a yes. */
     private fun agrees(autoMerge: AutoMergeQuestion): Boolean {
-        autoMerge.text().forEach { echo(it) }
+        page.text(autoMerge.text(), titled = true, risk = AutoMergeQuestion.RISK)
         if (yes) {
-            echo("Auto merge is on, because --yes agrees to it. To keep it off, run loop init --force --yes --no-auto-merge.")
+            page.say("Auto merge is on, because --yes agrees to it. To keep it off, run loop init --force --yes --no-auto-merge.")
             return true
         }
         val typed = typed()
         // A Return that was typed ahead answers nothing the person read.
         if (typed) dropTypedAhead()
         while (true) {
-            echo("${autoMerge.question} [yes]: ", trailingNewline = false)
+            page.ask(autoMerge.question, "yes")
             when (val answer = AutoMergeQuestion.answer(readAnswer(), typed)) {
                 AutoMergeAnswer.Yes -> return true
                 is AutoMergeAnswer.No -> {
-                    answer.reason?.let { echo(it) }
+                    answer.reason?.let(page::warn)
                     return false
                 }
-                AutoMergeAnswer.Unclear -> echo("Answer yes or no.")
+                AutoMergeAnswer.Unclear -> page.again("Answer yes or no.")
             }
         }
     }
@@ -324,11 +333,11 @@ class InitCommand(
         if (yes) return default
         val words = options.map(word)
         while (true) {
-            echo("$question [${word(default)}]: ", trailingNewline = false)
+            page.ask(question, word(default))
             val answer = readAnswer()?.lowercase()
             if (answer.isNullOrEmpty()) return default
             options.firstOrNull { word(it).lowercase() == answer || answer in aliases(word(it)) }?.let { return it }
-            echo("Answer ${words.joinedWith("or")}.")
+            page.again("Answer ${words.joinedWith("or")}.")
         }
     }
 
@@ -349,7 +358,7 @@ class InitCommand(
             return askIosCheck(default, plan)
         }
         val shown = default.displaySummary ?: "none found, a placeholder that fails until you set it"
-        echo("Check command, which builds and tests the project [$shown]: ", trailingNewline = false)
+        page.ask("Check command, which builds and tests the project", shown)
         val answer = readAnswer() ?: return default
         val isDefault = answer.isEmpty() || answer == default.command
         val check = if (isDefault) default else default.typed(answer, ProjectFolder(host.workingDir, host, ::parsedRuntimes, tool))
@@ -384,15 +393,15 @@ class InitCommand(
             }
         val chosenMode =
             if (effectivePlan.hasUiTests) {
-                echo()
-                XcodeProject.UI_TEST_MODE_TEXT.forEach { echo(it) }
+                page.gap()
+                page.text(XcodeProject.UI_TEST_MODE_TEXT)
                 choose("iOS UI test mode, sandboxed, unconfined or none", IosUiTestMode.entries, IosUiTestMode.SANDBOXED) { it.word }
             } else {
                 IosUiTestMode.NONE
             }
         val configured = XcodeProject.starterCheckFor(effectivePlan, chosenScheme, chosenMode, folder)
         val shown = configured.displaySummary ?: "none found, a placeholder that fails until you set it"
-        echo("Check command, or Return to keep [$shown]: ", trailingNewline = false)
+        page.ask("Check command, or Return to keep", shown)
         val answer = readAnswer() ?: return configured
         return if (answer.isEmpty() || answer == configured.command) {
             configured
@@ -415,7 +424,7 @@ class InitCommand(
             return check.withTool(guards = CustomTool.guardsExample(baseBranch?.let(::yamlWord)))
         }
         val custom = CustomTool(host, tool)
-        echo("Loop does not know the build tool of this project. Two questions for its sandbox follow, Return skips each.")
+        page.say("Loop does not know the build tool of this project. Two questions for its sandbox follow, Return skips each.")
         val hosts =
             askMore("Package hosts the build downloads from, such as registry.example.com:443, separated by commas", custom::hosts)
                 ?: return check
@@ -433,12 +442,12 @@ class InitCommand(
         read: (String) -> Read<List<T>>,
     ): List<T>? {
         while (true) {
-            echo("$question [none]: ", trailingNewline = false)
+            page.ask(question, "none")
             val answer = readAnswer() ?: return null
             if (answer.isEmpty() || answer.lowercase() == "none") return emptyList()
             when (val given = read(answer)) {
                 is Read.Given -> return given.value
-                is Read.Refused -> echo("${given.reason}.")
+                is Read.Refused -> page.again("${given.reason}.")
             }
         }
     }
@@ -477,8 +486,8 @@ class InitCommand(
         choices: StarterChoices,
         found: StarterFound,
         signedIn: Boolean,
-    ): List<String> {
-        val steps = mutableListOf<String>()
+    ): List<Step> {
+        val steps = mutableListOf<Step>()
         choices.app?.let { steps += appSteps(it, found) }
         if (choices.needsToken()) {
             if (isMac(host)) {
@@ -489,41 +498,54 @@ class InitCommand(
                         } else {
                             "loop keychain init, then loop keychain set $TOKEN_SERVICE"
                         }
-                    steps += "The GitHub token is not stored yet. Store it with $command."
-                    steps += "Make a fine grained GitHub token at $TOKEN_PAGE, limited to ${found.gitHubRepo}."
-                    steps += "Give it ${tokenPermissions(choices.tracker)}."
+                    steps +=
+                        Step(
+                            "The GitHub token is not stored yet. Store it with $command.",
+                            listOf(
+                                "Make a fine grained GitHub token at $TOKEN_PAGE, limited to ${found.gitHubRepo}.",
+                                "Give it ${tokenPermissions(choices.tracker)}.",
+                            ),
+                        )
                 }
             } else if (host.env(TOKEN_VARIABLE) == null) {
-                steps += "The GitHub token is not set. Export it in the shell that starts loop run: export $TOKEN_VARIABLE=<token>."
-                steps += KeychainSetCommand.TOKEN_HELP
+                steps +=
+                    Step(
+                        "The GitHub token is not set. Export it in the shell that starts loop run: export $TOKEN_VARIABLE=<token>.",
+                        KeychainSetCommand.TOKEN_HELP,
+                    )
             }
         }
         if (!choices.check.hasCheck) {
-            steps += "The check is a placeholder that fails. Set the check command in $WORKFLOW before the first run."
+            steps += Step("The check is a placeholder that fails. Set the check command in $WORKFLOW before the first run.")
         }
-        steps += choices.check.nextSteps
+        steps += choices.check.nextSteps.map { Step(it) }
         if (choices.check.sandbox.gitIdentity && found.gitIdentity == null) {
-            steps += "Set your name and your email in sandbox.env of $WORKFLOW, where the comment asks: the commits of the agent need them."
+            steps +=
+                Step(
+                    "Set your name and your email in sandbox.env of $WORKFLOW, where the comment asks: the commits of the agent need them.",
+                )
         }
-        if (choices.check.custom) steps += CustomTool.nextSteps(choices.check, isMac(host), found.tests.languages.isNotEmpty())
-        steps +=
-            if (choices.delivery == StarterDelivery.AUTO_MERGE) {
-                AutoMergeQuestion.nextSteps(choices.check)
-            } else {
-                XcodeProject.nextSteps(choices.check, autoMerge = false)
-            }
-        if (isMac(host) && !signedIn) steps += "Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}."
+        if (choices.check.custom) {
+            val missing = CustomTool.nextSteps(choices.check, isMac(host), found.tests.languages.isNotEmpty())
+            if (missing.isNotEmpty()) steps += Step(missing.first(), missing.drop(1))
+        }
+        val auto = choices.delivery == StarterDelivery.AUTO_MERGE
+        steps += XcodeProject.nextSteps(choices.check, autoMerge = auto).map { Step(it, note = true) }
+        if (auto) steps += AutoMergeQuestion.unknownFiles(choices.check).map { Step(it) }
+        if (isMac(host) && !signedIn) steps += Step("Sign the agent in for the sandbox with loop sign-in ${choices.runner.signIn}.")
         steps +=
             if (isMac(host)) {
                 firstIssue(choices, found)
             } else if (choices.tracker == StarterTracker.GITHUB) {
                 // Loop-518: a new repository has no ready-for-agent label, and Loop never creates it.
                 listOf(
-                    "Then create the label ready-for-agent on the repository when it is missing, put it on an issue and run " +
-                        "loop run --once.",
+                    Step(
+                        "Then create the label ready-for-agent on the repository when it is missing, put it on an issue and run " +
+                            "loop run --once.",
+                    ),
                 )
             } else {
-                listOf("Then label an issue ready-for-agent and run loop run --once.")
+                listOf(Step("Then label an issue ready-for-agent and run loop run --once."))
             }
         return steps
     }
@@ -532,44 +554,49 @@ class InitCommand(
     private fun appSteps(
         app: StarterApp,
         found: StarterFound,
-    ): List<String> {
+    ): List<Step> {
         val variable = app.privateKey.takeIf { it.startsWith("$") }?.removePrefix("$")
         val key =
             when {
                 variable == null -> emptyList()
                 app.keyFile != null ->
                     listOf(
-                        "Give the key of the GitHub App to Loop: run this line in the shell that starts loop run.",
-                        "  ${GitHubAppSetup.exportLine(app.keyFile)}",
+                        Step(
+                            "Give the key of the GitHub App to Loop: run this line in the shell that starts loop run.",
+                            copy = "  ${GitHubAppSetup.exportLine(app.keyFile)}",
+                        ),
                     )
                 host.env(variable) == null ->
-                    listOf("Export $variable, the private key of the GitHub App, in the shell that starts loop run.")
+                    listOf(Step("Export $variable, the private key of the GitHub App, in the shell that starts loop run."))
                 else -> emptyList()
             }
-        return key + listOfNotNull(app.installUrl?.let { "Install the GitHub App on ${found.gitHubRepo} at $it" })
+        return key + listOfNotNull(app.installUrl?.let { Step("Install the GitHub App on ${found.gitHubRepo} at $it") })
     }
 
     /** The first issue on macOS, where Loop works only one with acceptance criteria, then the run and who merges. */
     private fun firstIssue(
         choices: StarterChoices,
         found: StarterFound,
-    ): List<String> {
+    ): List<Step> {
         val gitHub = choices.tracker == StarterTracker.GITHUB
         val issue = if (gitHub) "an issue" else "an issue file under $ISSUES_DIR"
         val label = if (gitHub) "the label" else "the label ready-for-agent"
-        val steps = mutableListOf<String>()
+        val steps = mutableListOf<Step>()
         // Loop-518: a new repository has no ready-for-agent label, and Loop never creates it.
-        if (gitHub) steps += "Create the label ready-for-agent on the repository when it is missing."
-        steps += "Write $issue with a section \"## Acceptance criteria\". Give each criterion a command, such as: " +
-            "- [ ] `test -f hello.txt` passes"
+        if (gitHub) steps += Step("Create the label ready-for-agent on the repository when it is missing.")
         val auto = choices.delivery == StarterDelivery.AUTO_MERGE
-        if (auto) steps += "A criterion with no command is fine, but its result then waits for loop approve <issue>."
-        steps += "Put $label on the issue, run loop doctor, then loop run."
+        steps +=
+            Step(
+                "Write $issue with a section \"## Acceptance criteria\". Give each criterion a command, such as: " +
+                    "- [ ] `test -f hello.txt` passes",
+                listOfNotNull("A criterion with no command is fine, but its result then waits for loop approve <issue>.".takeIf { auto }),
+            )
+        steps += Step("Put $label on the issue, run loop doctor, then loop run.")
         if (!auto) {
             val merge = " Loop then opens the pull request, and you merge it on GitHub.".takeIf { found.gitHubRepo != null }
-            steps += "Each verified result waits for loop approve <issue>." + merge.orEmpty()
+            steps += Step("Each verified result waits for loop approve <issue>." + merge.orEmpty(), note = true)
             if (found.gitHubRepo != null && found.baseBranch != null && choices.check.noAutoMerge == null) {
-                steps += "To turn auto merge on, run loop init --force and answer yes. It replaces $WORKFLOW."
+                steps += Step("To turn auto merge on, run loop init --force and answer yes. It replaces $WORKFLOW.", note = true)
             }
         }
         return steps
@@ -592,6 +619,12 @@ class InitCommand(
 
         fun isMac(host: Host): Boolean = host.osName.startsWith("Mac")
     }
+}
+
+/** What `loop init` does before its first question. */
+private object ReadProject : LiveStep {
+    override val text = "Reading the project"
+    override val slow = "it has many files"
 }
 
 internal enum class StarterTracker(
