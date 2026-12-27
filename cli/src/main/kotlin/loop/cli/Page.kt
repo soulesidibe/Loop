@@ -29,7 +29,7 @@ internal class Page(
 ) {
     /** The line of a wait, which stays under what is printed meanwhile. */
     @Volatile private var live: LiveLine? = null
-    private val shown = TerminalText(terminal, redact, symbols, prompt = prompt) { line -> above { print(line) } }
+    private val shown = TerminalText(terminal, redact, symbols, { live }, prompt, print)
     private val laidOut get() = shown.laidOut
 
     private fun plain(line: String) = print(redact(line))
@@ -132,6 +132,11 @@ internal class Page(
                 live = null
             }
         }
+
+    /** The user pressed Enter during a wait. */
+    fun entered() {
+        live?.entered()
+    }
 
     /** Runs [print], which writes lines to the same terminal, with the live line out of their way. */
     fun above(print: () -> Unit) {

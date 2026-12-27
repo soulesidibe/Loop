@@ -253,7 +253,8 @@ internal class InitGitHubAppTest : InitCommandFixture() {
 
     @Test
     fun `on Linux the key goes to a file, and the last lines print the export and no token step`() {
-        val result = ask("yes", "", osName = LINUX)
+        // Not joined, since a line to copy that Loop breaks is a defect.
+        val result = ask("yes", "", osName = LINUX, joined = false)
 
         val file = apps.resolve("loop-octocat.pem")
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))

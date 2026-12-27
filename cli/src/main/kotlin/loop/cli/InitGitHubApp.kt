@@ -398,7 +398,10 @@ internal class InitGitHubApp(
         while (end.hasNotPassedNow()) {
             val next = TimeSource.Monotonic.markNow() + tools.installEvery
             while (next.hasNotPassedNow()) {
-                if (tools.returnPressed()) return setup.isInstalled(app, repo)
+                if (tools.returnPressed()) {
+                    page.entered()
+                    return setup.isInstalled(app, repo)
+                }
                 Thread.sleep(minOf(TICK, tools.installEvery).inWholeMilliseconds.coerceAtLeast(1))
             }
             if (setup.isInstalled(app, repo)) return true

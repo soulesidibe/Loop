@@ -93,8 +93,8 @@ internal class TerminalText(
     private val redact: (String) -> String,
     /** Whether the terminal can show a [Sign.symbol], [canShowSymbols]. */
     private val symbols: Boolean = true,
-    /** The line under the text while the command works. */
-    private val live: LiveLine? = null,
+    /** The line under the text while the command works, if there is one now. */
+    private val live: () -> LiveLine? = { null },
     /** Prints with no line break after it, for a question. */
     private val prompt: (String) -> Unit = {},
     private val print: (String) -> Unit,
@@ -260,7 +260,7 @@ internal class TerminalText(
             spaced = false
             lines.forEach { print(it) }
         }
-        live?.above(print) ?: print()
+        live()?.above(print) ?: print()
     }
 
     /**

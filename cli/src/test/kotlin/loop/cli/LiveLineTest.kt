@@ -67,6 +67,21 @@ class LiveLineTest {
     }
 
     @Test
+    fun `Enter leaves no copy of the line, and nothing is erased when no line is drawn`() {
+        val (terminal, recorder) = terminal()
+        LiveLine(terminal, moves = true, symbols = true, time).use { live ->
+            live.entered()
+            assertEquals("", recorder.stdout())
+
+            live.show(Step.FIRST)
+            live.entered()
+
+            assertContains(recorder.stdout(), "$ESC[K\r$ESC[2K$ESC[1A\r$ESC[2K\r  ")
+            assertEquals("Asking GitHub", recorder.last())
+        }
+    }
+
+    @Test
     fun `it hides the cursor, gives it back at the end, and draws nothing after`() {
         val (terminal, recorder) = terminal()
         val live = LiveLine(terminal, moves = true, symbols = true, time)

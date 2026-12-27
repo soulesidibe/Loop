@@ -217,7 +217,7 @@ class DoctorCommand(
         val hide = { text: String -> redact(values.redact(text)) }
         val symbols = symbols()
         LiveLine(terminal, LiveLine.movesOn(terminal, host.rawEnv), symbols).use { live ->
-            check(scope, Report(TerminalText(terminal, hide, symbols, live) { echo(it) }, live, values, hide), started)
+            check(scope, Report(TerminalText(terminal, hide, symbols, { live }) { echo(it) }, live, values, hide), started)
         }
     }
 
