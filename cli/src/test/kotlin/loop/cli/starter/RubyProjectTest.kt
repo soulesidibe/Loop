@@ -266,7 +266,7 @@ internal class RubyProjectTest : ProjectTypeFixture() {
 
         check(toolPaths = mapOf("ruby" to ruby(".rubies/ruby-3.4.7/bin")))
         assertContains(sandboxBlock(), "  read_home:\n    - ~/.rubies/ruby-3.4.7/bin\n    - ~/.rubies/ruby-3.4.7\n")
-        assertContains(sandboxBlock(), "may read: the agent CLI and Ruby.")
+        assertContains(sandboxBlock(), "may read: Ruby.")
 
         check(toolPaths = mapOf("ruby" to ruby(".rbenv/shims")))
         assertContains(sandboxBlock(), "  read_home:\n    - ~/.rbenv\n")

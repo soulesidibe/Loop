@@ -97,7 +97,7 @@ Key roles at a glance:
 - `env`: environment variables given to every sandboxed process (agents, checks, holdout checks, approved commands, and workspace hooks). Useful for isolating tool caches from your own home folder.
 - `writable`: extra host folders sandboxed processes may write to (must be real paths, not symlinks; a leading `~/` resolves to your home folder and a relative path resolves against the workflow's folder, while `$VAR` and `~user` forms are refused).
 - `read_only`: paths kept unwritable even inside a writable parent.
-- `read_home`: folders under `$HOME` that sandboxed processes may read. If your agent CLI is installed under `$HOME` (for example Claude Code's native installer at `~/.local/bin/claude`, which links into `~/.local/share/claude`), add those folders to `read_home` so `sandbox-exec` can execute it.
+- `read_home`: folders under `$HOME` that sandboxed processes may read. If your agent CLI is a script under `$HOME` (for example an npm install), add its folder, so the CLI can read the files beside the script. Do not add the folder of a version of a native Claude Code, such as `~/.local/share/claude/versions`: Loop opens the file of the installed version by itself at each launch.
 - `network.allow` and `network.ask`: outbound hosts permitted through the per-attempt proxy, or hosts the agent may ask you to open mid-run. Each runner's model API hosts are allowed automatically.
 
 On Linux, or when you explicitly accept running agents without an OS sandbox (for example with the `command` runner), set:

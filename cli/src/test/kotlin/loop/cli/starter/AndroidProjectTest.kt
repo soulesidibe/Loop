@@ -144,7 +144,7 @@ internal class AndroidProjectTest : InitCommandFixture() {
             |    - ~/.gradle-loop/init.gradle
             |    - ~/.gradle-loop/init.gradle.kts
             |    - ~/.gradle-loop/gradle.properties
-            |  # Folders of your home the sandboxed processes may read: the agent CLI and the JDKs.
+            |  # Folders of your home the sandboxed processes may read: the JDKs.
             |  read_home:
             |    - ~/Library/Java/JavaVirtualMachines
             |  # The hosts the sandboxed processes reach, beside the model API of the runner. Add the registries your build uses.

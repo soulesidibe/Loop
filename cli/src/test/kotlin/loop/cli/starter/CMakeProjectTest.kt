@@ -194,7 +194,7 @@ internal class CMakeProjectTest : ProjectTypeFixture() {
         init("--yes", toolPaths = mapOf("cmake" to cmake))
 
         assertContains(sandboxBlock(), "  read_home:\n    - ~/.local/bin\n    - ~/.local/share/cmake-4.5\n")
-        assertContains(sandboxBlock(), "may read: the agent CLI and CMake.")
+        assertContains(sandboxBlock(), "may read: CMake.")
         assertLoads(MAC)
     }
 

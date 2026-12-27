@@ -238,7 +238,7 @@ internal class DotNetProjectTest : ProjectTypeFixture() {
         check(toolPaths = mapOf("dotnet" to dotnet))
 
         assertContains(sandboxBlock(), "  read_home:\n    - ~/.dotnet\n")
-        assertContains(sandboxBlock(), "may read: the agent CLI and .NET.")
+        assertContains(sandboxBlock(), "may read: .NET.")
     }
 
     @Test

@@ -57,7 +57,7 @@ internal class RustProjectTest : InitCommandFixture() {
 
         assertContains(sandboxBlock(), "    RUSTUP_HOME: ~/.rustup\n")
         assertContains(sandboxBlock(), "  read_home:\n    - ~/.cargo/bin\n    - ~/.rustup\n")
-        assertContains(sandboxBlock(), "the agent CLI and Rust.")
+        assertContains(sandboxBlock(), "may read: Rust.")
         assertFalse("- ~/.cargo\n" in sandboxBlock(), sandboxBlock())
         assertLoads(MAC)
     }

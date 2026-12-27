@@ -8,6 +8,7 @@ import loop.cli.Host
 import loop.cli.InitCommand
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.HexFormat
 import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
@@ -95,6 +96,15 @@ internal fun leavesProject(path: String): Boolean =
 /** The folders of the executable [tool] under the home folder, as `~/...`: its own and its real file's. */
 internal fun Host.toolFolders(tool: Path): List<String> =
     listOfNotNull(tool.parent, runCatching { tool.toRealPath().parent }.getOrNull()).mapNotNull(::underHome)
+
+/** Whether [file], its link followed, is a program built for macOS and not a script. False when it cannot be read. */
+internal fun isMachO(file: Path): Boolean {
+    val start = runCatching { Files.newInputStream(file).use { it.readNBytes(Int.SIZE_BYTES) } }.getOrNull() ?: return false
+    return HexFormat.of().formatHex(start) in MACH_O_STARTS
+}
+
+/** How a Mach-O file starts: 64 bit, then universal with 32 bit and with 64 bit offsets. */
+private val MACH_O_STARTS = setOf("cffaedfe", "cafebabe", "cafebabf")
 
 /**
  * The folder [tool] is installed in, as `~/...`, when its real file is `<folder>/bin/<tool>` under the home folder and one
