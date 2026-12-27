@@ -1,15 +1,11 @@
 package loop.runner.codex
 
 import loop.api.AttemptContext
-import loop.api.IncompleteDenialsException
 import loop.api.RunnerEvent
 import loop.api.RunnerProcess
 import loop.api.RunnerSandbox
-import loop.api.SandboxCommand
-import loop.api.SandboxDenial
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
-import loop.api.SandboxedCommand
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.process.ProcessEvent
@@ -421,43 +417,20 @@ class CodexSandbox(
         val UNIX_SOCKETS: List<String> = listOf("/private/var/run/mDNSResponder")
 
         /**
-         * The events of what the sandbox denied an app server that [exited]: one [RunnerEvent.SandboxDenied] per denial,
-         * then a [RunnerEvent.SandboxDenialsIncomplete] when the denials are not all known, of [sessionId] and [turnId].
+         * The reports of what the sandbox denied a process that [exited], each made with the ids of its turn: one
+         * [RunnerEvent.SandboxDenied] per denial, then a [RunnerEvent.SandboxDenialsIncomplete] when the denials are not
+         * all known.
          */
-        fun denials(
-            exited: ProcessEvent.Exited,
-            sessionId: SessionId,
-            turnId: TurnId,
-        ): List<RunnerEvent> =
-            exited.denials.map { RunnerEvent.SandboxDenied(sessionId, turnId, it.operation, it.target) } +
-                listOfNotNull(exited.incomplete?.let { RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, it.dropped, it.reason) })
-
-        /**
-         * The events of what the sandbox denied the process of [wrapped], once it ended, of [sessionId] and [turnId]: its
-         * denials, then a [RunnerEvent.SandboxDenialsIncomplete] when the read was incomplete or failed. Frees [wrapped].
-         */
-        fun denials(
-            wrapped: SandboxedCommand,
-            sessionId: SessionId,
-            turnId: TurnId,
-        ): List<RunnerEvent> =
-            try {
-                val read = runCatching { wrapped.denials() }
-                val denials: List<SandboxDenial> = read.getOrElse { (it as? IncompleteDenialsException)?.denials.orEmpty() }
-                denials.map { RunnerEvent.SandboxDenied(sessionId, turnId, it.operation, it.target) } +
-                    listOfNotNull(
-                        read.exceptionOrNull()?.let {
-                            RunnerEvent.SandboxDenialsIncomplete(sessionId, turnId, null, it.message ?: it::class.simpleName.orEmpty())
-                        },
-                    )
-            } finally {
-                wrapped.release()
-            }
-
-        /** Wraps [command] by the sandbox of [launch] under its profile. Throws when the sandbox cannot apply it. */
-        fun wrap(
-            launch: SandboxLaunch,
-            command: SandboxCommand,
-        ): SandboxedCommand = launch.sandbox.wrap(command, launch.profile)
+        fun denials(exited: ProcessEvent.Exited): List<(SessionId, TurnId) -> RunnerEvent> =
+            exited.denials.map { denial ->
+                { session: SessionId, turn: TurnId -> RunnerEvent.SandboxDenied(session, turn, denial.operation, denial.target) }
+            } +
+                listOfNotNull(
+                    exited.incomplete?.let { gap ->
+                        { session: SessionId, turn: TurnId ->
+                            RunnerEvent.SandboxDenialsIncomplete(session, turn, gap.dropped, gap.reason)
+                        }
+                    },
+                )
     }
 }

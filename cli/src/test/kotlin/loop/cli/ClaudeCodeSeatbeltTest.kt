@@ -1339,11 +1339,10 @@ class ClaudeCodeSeatbeltTest {
     }
 
     /**
-     * Starts, through the real process group launcher wrapped by [profile], the perl [script] with [args], which double
-     * forks and calls `setsid`, then writes its pid to the file named by its last argument, [pidFile], and gives the pid
-     * once its start has `Exited`. Uses [NoDenialsSandbox] because callers never inspect denials, and retries up to
-     * [WATCHER_ATTEMPTS] times if the launcher's periodic descendant snapshot catches the grandchild before the middle
-     * child finishes reparenting it on a loaded runner.
+     * Starts, through the real process group launcher wrapped by [profile], the perl [script] with [args] and, last,
+     * [pidFile], and gives the pid of the watcher it leaves once its start has `Exited`. The script starts with [LEAVE],
+     * so the watcher is out of the launcher's reach, its pid written, before the start ends. The caller checks that it is
+     * alive, when it must be. Uses [NoDenialsSandbox] because callers never inspect denials.
      */
     private fun leave(
         profile: SandboxProfile,
@@ -1353,38 +1352,24 @@ class ClaudeCodeSeatbeltTest {
         args: List<String>,
         pidFile: Path,
     ): Long {
-        val quietSandbox = NoDenialsSandbox(sandbox)
         val argv = listOf("/usr/bin/perl", "-MPOSIX", "-e", script) + args + pidFile.toString()
-        var lastPid = -1L
-        repeat(WATCHER_ATTEMPTS) {
-            Files.deleteIfExists(pidFile)
-            val events =
-                runBlocking {
-                    kotlinx.coroutines.withTimeout(PROBE_SECONDS * 1000) {
-                        ProcessGroupLauncher()
-                            .launch(LaunchSpec(argv, workspace, env, sandbox = SandboxLaunch(quietSandbox, profile)))
-                            .toList()
-                    }
+        val events =
+            runBlocking {
+                kotlinx.coroutines.withTimeout(PROBE_SECONDS * 1000) {
+                    ProcessGroupLauncher()
+                        .launch(LaunchSpec(argv, workspace, env, sandbox = SandboxLaunch(NoDenialsSandbox(sandbox), profile)))
+                        .toList()
                 }
-            val exited = events.filterIsInstance<ProcessEvent.Exited>().singleOrNull() ?: fail("the watcher's start did not exit: $events")
-            assertEquals(0, exited.exitCode, "the watcher's start: $events")
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
-            while (!pidFile.exists()) {
-                if (System.nanoTime() > deadline) fail("the watcher wrote no pid file: $events")
-                Thread.sleep(RACE_PAUSE_MS)
             }
-            lastPid = pidFile.readText().trim().toLong()
-            if (ProcessHandle.of(lastPid).map { it.isAlive }.orElse(false)) return lastPid
-        }
-        return lastPid
+        val exited = events.filterIsInstance<ProcessEvent.Exited>().singleOrNull() ?: fail("the watcher's start did not exit: $events")
+        assertEquals(0, exited.exitCode, "the watcher's start: $events")
+        return pidFile.readText().trim().toLong()
     }
 
     /**
-     * Starts, through the real process group launcher wrapped by [profile], a perl that double forks and calls `setsid`,
-     * as an agent's background command may, then swaps `config` of [session] for a link to [owner] and back for at most
-     * [WATCHER_SECONDS], until a swap is denied, and gives the watcher's pid once its start has `Exited`. Uses
-     * [NoDenialsSandbox] because no caller reads denials, and retries if the launcher's descendant snapshot catches the
-     * grandchild before reparenting on a loaded runner.
+     * Leaves ([leave]) a watcher that double forked and called `setsid`, as an agent's background command may, then swaps
+     * `config` of [session] for a link to [owner] and back for at most [WATCHER_SECONDS], until a swap is denied, and
+     * gives its pid once its start has `Exited`.
      */
     private fun leaveWatcher(
         profile: SandboxProfile,
@@ -1397,10 +1382,8 @@ class ClaudeCodeSeatbeltTest {
         // before left, which stopped on its denial, is already in `tmp` and must never be read as this watcher's (Loop-253).
         val pidFile = session.resolve("tmp").createDirectories().resolve("watcher-${UUID.randomUUID()}.pid")
         val script =
-            "my (\$root, \$owner, \$pidFile, \$seconds) = @ARGV;\n" +
-                "fork and exit; POSIX::setsid(); fork and exit;\n" +
-                "open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');\n" +
-                "open(my \$f, '>', \"\$pidFile.tmp\") or die; print \$f \"\$\$\\n\"; close(\$f); rename(\"\$pidFile.tmp\", \$pidFile);\n" +
+            "my (\$root, \$owner, \$seconds, \$pidFile) = @ARGV;\n" +
+                LEAVE +
                 "chdir(\$root) or die;\n" +
                 "my \$end = time + \$seconds;\n" +
                 "while (time < \$end) {\n" +
@@ -1420,31 +1403,7 @@ class ClaudeCodeSeatbeltTest {
                 "USER" to user,
                 "TMPDIR" to session.resolve("tmp").toString(),
             )
-        val quietSandbox = NoDenialsSandbox(sandbox)
-        val argv =
-            listOf("/usr/bin/perl", "-MPOSIX", "-e", script, session.toString(), owner.toString(), pidFile.toString(), "$WATCHER_SECONDS")
-        var lastPid = -1L
-        repeat(WATCHER_ATTEMPTS) {
-            Files.deleteIfExists(pidFile)
-            val events =
-                runBlocking {
-                    kotlinx.coroutines.withTimeout(PROBE_SECONDS * 1000) {
-                        ProcessGroupLauncher()
-                            .launch(LaunchSpec(argv, workspace, env, sandbox = SandboxLaunch(quietSandbox, profile)))
-                            .toList()
-                    }
-                }
-            val exited = events.filterIsInstance<ProcessEvent.Exited>().singleOrNull() ?: fail("the watcher's start did not exit: $events")
-            assertEquals(0, exited.exitCode, "the watcher's start: $events")
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_SECONDS)
-            while (!pidFile.exists()) {
-                if (System.nanoTime() > deadline) fail("the watcher wrote no pid file: $events")
-                Thread.sleep(RACE_PAUSE_MS)
-            }
-            lastPid = pidFile.readText().trim().toLong()
-            if (ProcessHandle.of(lastPid).map { it.isAlive }.orElse(false)) return lastPid
-        }
-        return lastPid
+        return leave(profile, workspace, env, script, listOf(session.toString(), owner.toString(), "$WATCHER_SECONDS"), pidFile)
     }
 
     /** Wraps [delegate] with `recordDenials = false` for launcher helpers that discard denial events. */
@@ -1850,14 +1809,43 @@ class ClaudeCodeSeatbeltTest {
         const val DELETE_TRIES = 20
         const val DELETE_WAIT_MS = 250L
 
-        /** How long the test lets a watcher swap before the next start, and its poll for the watcher's pid file. */
+        /** How long the test lets a watcher swap before the next start, and its poll of what a watcher does. */
         const val RACE_PAUSE_MS = 50L
 
         /** The most a watcher runs, should the test fail to kill it. */
         const val WATCHER_SECONDS = 120
 
-        /** Attempts to spawn an escaped watcher if the launcher's descendant snapshot catches it before reparenting. */
-        const val WATCHER_ATTEMPTS = 3
+        /** The most the start of a watcher waits for its pid file ([LEAVE]), below [PROBE_SECONDS], the bound of the start. */
+        const val PID_FILE_SECONDS = 30
+
+        /**
+         * The perl a watcher's script runs first, once it read `$pidFile`: what follows runs in a process out of the
+         * launcher's reach, which has written its pid there. The first process stays until that file exists, so the
+         * launcher's clean up, which starts at its end, never meets a watcher half way. That clean up ends the process
+         * group, a child not yet at its `setsid` included, and each descendant a snapshot saw, wherever it is by then. So
+         * the child leaves the descendants first, its parent gone, then the group, then forks the watcher, which was never
+         * in either (as `DETACH` of AgySeatbeltTest, Loop-275). A step that fails says so on stderr.
+         */
+        val LEAVE =
+            "my \$middle = fork // die \"fork: \$!\\n\";\n" +
+                "if (\$middle) {\n" +
+                "  waitpid(\$middle, 0); die \"the middle process failed\\n\" if \$?;\n" +
+                "  my \$until = time + $PID_FILE_SECONDS;\n" +
+                "  until (-e \$pidFile) {\n" +
+                "    die \"the watcher wrote no pid file\\n\" if time > \$until;\n" +
+                "    select(undef, undef, undef, 0.01);\n" +
+                "  }\n" +
+                "  exit;\n" +
+                "}\n" +
+                "my \$parent = \$\$;\n" +
+                "my \$child = fork // die \"fork: \$!\\n\"; POSIX::_exit(0) if \$child;\n" +
+                "select(undef, undef, undef, 0.01) while getppid() == \$parent;\n" +
+                "POSIX::setsid() > 0 or die \"setsid: \$!\\n\";\n" +
+                "my \$watcher = fork // die \"fork: \$!\\n\"; POSIX::_exit(0) if \$watcher;\n" +
+                "open(my \$f, '>', \"\$pidFile.tmp\") or die \"open: \$!\\n\";\n" +
+                "print \$f \"\$\$\\n\"; close(\$f) or die \"close: \$!\\n\";\n" +
+                "open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null');\n" +
+                "rename(\"\$pidFile.tmp\", \$pidFile) or die \"rename: \$!\\n\"; open(STDERR, '>', '/dev/null');\n"
 
         /** The most times a case's denied operation runs while the denial it expects is missing from the stored log (m5-38). */
         const val DENIAL_TRIES = 3
@@ -1878,9 +1866,7 @@ class ClaudeCodeSeatbeltTest {
          */
         val KEYCHAIN_FLIP =
             "my (\$kc, \$owner, \$away, \$out, \$pidFile) = @ARGV;\n" +
-                "fork and exit; POSIX::setsid(); fork and exit;\n" +
-                "open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');\n" +
-                "open(my \$f, '>', \"\$pidFile.tmp\") or die; print \$f \"\$\$\\n\"; close(\$f); rename(\"\$pidFile.tmp\", \$pidFile);\n" +
+                LEAVE +
                 "my (\$moved, \$refused) = (0, 0); my \$end = time + 20;\n" +
                 "while (time < \$end && \$refused < 20) {\n" +
                 "  if (rename(\$kc, \$away)) {\n" +

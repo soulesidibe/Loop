@@ -136,6 +136,7 @@ class CommandRunner internal constructor(
                             },
                         )
                     is ProcessEvent.Line -> emit(RunnerEvent.Output(event.stream, event.text))
+                    is ProcessEvent.Ended -> Unit
                     is ProcessEvent.Exited -> emit(turnResult(sessionId, turnId, event.exitCode))
                 }
             }

@@ -168,10 +168,11 @@ class CodexRealSandboxTest {
                     val folder = box.issueFolder(ctx).also { folders.add(it.root) }
                     box.prepare(folder, reviewed = null, workspace = ctx.workspace)
                     val environment = box.environment(ctx, env, folder) + (REFRESH_URL to token.url)
+                    val launch = box.agent(ctx, folder)
                     val wrapped =
-                        CodexSandbox.wrap(
-                            box.agent(ctx, folder),
+                        launch.sandbox.wrap(
                             SandboxCommand(listOf(program) + argv.drop(1), ctx.workspace, environment),
+                            launch.profile,
                         )
                     folder to
                         CompletableFuture.supplyAsync {

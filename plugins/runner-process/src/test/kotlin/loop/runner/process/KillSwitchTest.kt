@@ -272,6 +272,69 @@ class KillSwitchTest {
     }
 
     @Test
+    fun `the end of the process comes with its exit code after its last line and before its denials are read`() {
+        val read = CompletableDeferred<Unit>()
+        val spec = spec(KillSwitch(), Recording { runBlocking { read.await() }.let { listOf(denial) } }, "echo why >&2; exit 4")
+
+        val events =
+            runBlocking {
+                // The read ends only once the end was heard, so this never ends when it comes after the read.
+                withTimeout(20.seconds) {
+                    ProcessGroupLauncher().launch(spec).onEach { if (it is ProcessEvent.Ended) read.complete(Unit) }.toList()
+                }
+            }
+
+        assertEquals(
+            listOf(ProcessEvent.Line(Stream.Stderr, "why"), ProcessEvent.Ended(4), ProcessEvent.Exited(4, listOf(denial))),
+            events.drop(1),
+        )
+    }
+
+    @Test
+    fun `without a switch only the exit is told`() {
+        val spec = spec(KillSwitch(), Recording { emptyList() }, "exit 4").copy(kill = null)
+
+        val events = runBlocking { withTimeout(20.seconds) { ProcessGroupLauncher().launch(spec).toList() } }
+
+        assertEquals(listOf<ProcessEvent>(ProcessEvent.Exited(4)), events.drop(1))
+    }
+
+    @Test
+    fun `the read limit of an ending ends the read with what it had`() {
+        val stopped = { throw IncompleteDenialsException("stopped", listOf(denial)) }
+        val sandbox =
+            Recording {
+                try {
+                    Thread.sleep(600_000)
+                    emptyList()
+                } catch (e: InterruptedException) {
+                    stopped()
+                }
+            }
+
+        val events =
+            runBlocking {
+                withTimeout(30.seconds) {
+                    val events = Channel<ProcessEvent>(Channel.UNLIMITED)
+                    val ending = ProcessEnding(events, sandboxed = true, readLimit = 300.milliseconds)
+                    ending.job =
+                        launch(Dispatchers.IO) {
+                            ProcessGroupLauncher().launch(spec(ending.switch, sandbox, "exit 0")).collect {
+                                ending.observe(it)
+                                events.send(it)
+                            }
+                        }
+                    ending.exit(20.seconds)
+                    ending.drain()
+                }
+            }
+
+        val exited = assertIs<ProcessEvent.Exited>(events.last())
+        assertEquals(listOf(denial), exited.denials)
+        assertTrue("before Loop stopped waiting" in exited.incomplete?.reason.orEmpty(), exited.toString())
+    }
+
+    @Test
     fun `a read ended before it began leaves the denials unknown, and the end still comes`() {
         val kill = KillSwitch()
 

@@ -683,7 +683,7 @@ class ClaudeCodeRunner internal constructor(
                             return gone(process)
                         }
                         is ProcessEvent.SpawnFailed -> return gone(process)
-                        is ProcessEvent.Started -> Unit
+                        is ProcessEvent.Started, is ProcessEvent.Ended -> Unit
                     }
                 }
             }
@@ -865,7 +865,7 @@ class ClaudeCodeRunner internal constructor(
                         return false
                     }
                     when (val event = next.getOrThrow()) {
-                        is ProcessEvent.Started -> Unit
+                        is ProcessEvent.Started, is ProcessEvent.Ended -> Unit
                         is ProcessEvent.SpawnFailed -> {
                             val reason =
                                 if (sandbox != null &&
