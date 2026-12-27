@@ -32,7 +32,7 @@ Let GitHub notify you when Loop needs you, yes, no or existing [yes]:
 | `existing` | It asks for the client ID of an App that you already have. Use this answer on a second machine, or when an owner of your organization made the App. |
 
 - **The permissions.** You set none. Loop asks GitHub for the permissions that it needs, and shows them before the page opens.
-- **The repository.** On the page that installs the App, choose **Only select repositories** and select your repository.
+- **The repository.** On the page that installs the App, choose **Only select repositories** and select your repository. If your account already has the App, for another repository, add the new repository and click **Save**.
 - **Your login.** When the App belongs to your account, Loop notifies you. When it belongs to an organization, `loop init` asks for your GitHub login. The default is the login of `gh`.
 - **The key of an existing App.** Loop first looks for the key on this machine. If it is not there, make a new private key on the page of the App, and give the path of the `.pem` file. One App can have several keys. Loop checks the key, the owner and the permissions with GitHub before it stores the key. Then delete the `.pem` file.
 - **An App that you made before.** Loop notes each App in `~/.loop/github-apps/<name>.json`. The note says where the key is, and holds no secret. On yes, `loop init` offers an App of the same owner again.

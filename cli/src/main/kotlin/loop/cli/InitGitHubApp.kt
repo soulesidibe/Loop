@@ -346,6 +346,10 @@ internal class InitGitHubApp(
                 terminal.say("")
                 terminal.say("Now install the App ${app.slug} on $repo at $url")
                 terminal.say(selectRepository())
+                // GitHub shows the settings of an installation in place of the install page.
+                if (openPage) {
+                    terminal.say("If $owner has the App already, add ${repo.substringAfter('/')} to its repositories, and click Save.")
+                }
                 if (opens) {
                     if (!opened(app)) {
                         terminal.say("The App is not installed on $repo yet.")

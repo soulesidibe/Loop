@@ -199,6 +199,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
 
         for (answers in listOf(listOf("yes", "yes"), listOf("yes", "yes", "what", "later"))) {
             val result = ask(*answers.toTypedArray())
+            assertContains(result.stdout, "If octocat has the App already, add widgets to its repositories, and click Save.")
             assertContains(result.stdout, "Press Enter to open this page, or type later to install the App later: ")
             assertContains(result.stdout, "The App is not installed on octocat/widgets yet.")
             assertEquals(emptyList(), github.opened)
@@ -209,6 +210,31 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         github.notInstalledFor = 2
         assertContains(ask("yes", "yes", "").stdout, "The App loop-octocat is installed on octocat/widgets.")
         assertEquals(listOf("https://github.com/apps/loop-octocat/installations/new"), github.opened)
+    }
+
+    @Test
+    fun `over SSH and with no-browser Loop gives the links, and asks for no Enter where it opens nothing`() {
+        val ssh = mapOf("SSH_CONNECTION" to "192.0.2.1 50000 192.0.2.2 22")
+        val short = tools(timeout = 200.milliseconds, installTimeout = 50.milliseconds)
+        val made = ask("yes", "", "token", env = ssh, tools = short)
+        assertContains(made.stdout, "Press Enter to get the link, or type token to go on with your token: ")
+        assertContains(made.stdout, "  ssh -L ")
+        assertEquals(emptyList(), github.opened)
+
+        ask("yes", "")
+        github.opened.clear()
+        github.notInstalledFor = Int.MAX_VALUE
+        for ((env, args) in listOf(ssh to listOf("--force"), emptyMap<String, String>() to listOf("--force", "--no-browser"))) {
+            Files.delete(workflow)
+            val saved = ask("yes", "yes", env = env, args = args, tools = short)
+            assertContains(
+                saved.stdout,
+                "Now install the App loop-octocat on octocat/widgets at https://github.com/apps/loop-octocat/installations/new",
+            )
+            assertFalse("Press Enter to open" in saved.stdout, saved.output)
+            assertEquals(emptyList(), github.opened)
+            assertApp()
+        }
     }
 
     @Test
@@ -414,6 +440,14 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         ask("no", terminal = true)
 
         assertEquals(2, typedAheadDrops, "once before the auto merge question and once before this one")
+
+        ask("yes", "")
+        assertEquals(2 + 3, typedAheadDrops, "and once before the Enter that opens GitHub")
+
+        Files.delete(workflow)
+        github.notInstalledFor = Int.MAX_VALUE
+        ask("yes", "yes", "later")
+        assertEquals(2 + 3 + 3, typedAheadDrops, "and once before the Enter that opens the install page")
     }
 
     // Existing.
