@@ -85,7 +85,8 @@ internal class Page(
     ) {
         if (!laidOut) return lines.forEach(::plain)
         var left = lines
-        if (titled) {
+        // A secret can stand on both sides of the colon, and shows in two parts as no part of it matches.
+        if (titled && redact(lines.first()) == lines.first()) {
             title(lines.first().substringBefore(": "))
             left = listOf(lines.first().substringAfter(": ")) + lines.drop(1)
         }

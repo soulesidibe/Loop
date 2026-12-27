@@ -47,6 +47,16 @@ internal class InitOutputTest : InitCommandFixture() {
         files("main.zig" to "pub fn main() void {}\n")
         gitRepository("git@github.com:octocat/widgets.git")
         assertPiped("init-custom", init("--force", stdin = "\n\nzig build test\nyes\n"))
+        // A person types, and the output goes to a file.
+        assertPiped(
+            "init-custom-typed",
+            init(
+                "--force",
+                stdin = "\n\nzig build test\nnot a host\nziglang.org\nZIG_GLOBAL_CACHE_DIR\nyes\n",
+                terminal = true,
+                outputTerminal = false,
+            ),
+        )
         assertEquals(1, init().statusCode)
         PipedOutput.assertSame("init-refused", init(), root)
     }

@@ -162,7 +162,15 @@ internal class TerminalText(
     ) {
         val end = default?.let { " [$it]" }.orEmpty() + ":"
         val whole = question + end
-        val spans = if (changes(whole)) listOf(Span(safe(whole))) else listOf(Span(flat(visible(question), false), Look.STRONG), Span(end))
+        val spans =
+            if (changes(
+                    whole,
+                )
+            ) {
+                listOf(Span(safe(whole)))
+            } else {
+                listOf(Span(flat(visible(question), false), Look.STRONG), Span(flat(visible(end), false)))
+            }
         val lines = lines(listOf(Block(MARGIN, Span("? ", Look.COMMAND), spans)))
         space()
         if (lines.size > 1) put(lines.dropLast(1))

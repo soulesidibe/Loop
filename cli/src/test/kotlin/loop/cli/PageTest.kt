@@ -177,6 +177,16 @@ class PageTest {
     }
 
     @Test
+    fun `a value in a default does not move the cursor, and a title does not cut a secret in two`() {
+        val asked = shown { ask("Check command", "npm \u001b[2Jtest\u0007") }
+        assertEquals("  ? Check command [npm test]: ", asked.trimStart('\n'))
+
+        secret = "first: second"
+        val titled = shown { text(listOf("It is first: second here."), titled = true) }
+        assertEquals("  It is *** here.\n", titled.trimStart('\n'))
+    }
+
+    @Test
     fun `a secret over a line break of the layout or with a hidden character in it stays hidden at a terminal`() {
         secret = "first second"
 
