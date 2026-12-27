@@ -22,6 +22,7 @@ import loop.api.SandboxNeeds
 import loop.api.SandboxNetwork
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
+import loop.core.audit.ForbiddenFirstSandbox
 import loop.core.broker.BrokerEnv
 import loop.core.events.EventDefinition
 import loop.core.events.SandboxDenialsIncomplete
@@ -65,7 +66,7 @@ import kotlin.time.Clock
  * network of that workspace incomplete (review round 2 of #277).
  */
 class HostRunnerSandbox(
-    override val sandbox: Sandbox,
+    sandbox: Sandbox,
     private val config: SandboxConfig,
     private val deny: DenyList,
     override val loopHome: Path,
@@ -76,6 +77,9 @@ class HostRunnerSandbox(
     private val networkHosts: (AttemptId, List<String>) -> Unit = { _, _ -> },
     private val openReview: (key: String) -> Unit = {},
 ) : RunnerSandbox {
+    /** The provider's sandbox, a process's forbidden denials first ([ForbiddenFirstSandbox]), so the cap never cuts them off. */
+    override val sandbox: Sandbox = ForbiddenFirstSandbox.of(sandbox, config, deny, loopHome) { host }
+
     override val userTemp: Path get() = host.userTemp
 
     override fun environment(

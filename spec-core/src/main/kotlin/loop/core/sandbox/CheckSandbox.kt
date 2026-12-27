@@ -11,6 +11,7 @@ import loop.api.Sandbox
 import loop.api.SandboxDenial
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
+import loop.core.audit.ForbiddenFirstSandbox
 import loop.core.verify.CheckProcess
 import java.nio.file.Files
 import java.nio.file.Path
@@ -29,7 +30,7 @@ import kotlin.time.Duration.Companion.minutes
  * A check that holds a resource gets what the [resources] of its kind need (m5-26).
  */
 class CheckSandbox(
-    val sandbox: Sandbox,
+    sandbox: Sandbox,
     private val config: SandboxConfig,
     private val deny: DenyList,
     private val loopHome: Path,
@@ -39,6 +40,9 @@ class CheckSandbox(
     private val projectObjects: Path? = null,
     private val resources: CheckResources = CheckResources.NONE,
 ) {
+    /** The provider's sandbox, a check's forbidden denials first ([ForbiddenFirstSandbox]), so [MAX_DENIALS] never cuts them off. */
+    val sandbox: Sandbox = ForbiddenFirstSandbox.of(sandbox, config, deny, loopHome) { host }
+
     /**
      * The profile of a check of the kind [process] in [workspace], with its own temporary folder [temp], holding a
      * resource of the kind [resource], null for none. With [networkProxy], the check runs behind its attempt's network

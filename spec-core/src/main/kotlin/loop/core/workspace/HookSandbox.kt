@@ -3,6 +3,7 @@ package loop.core.workspace
 import loop.api.Sandbox
 import loop.api.SandboxProfile
 import loop.api.SandboxProvider
+import loop.core.audit.ForbiddenFirstSandbox
 import loop.core.sandbox.AttemptPaths
 import loop.core.sandbox.DenyList
 import loop.core.sandbox.HostPaths
@@ -30,7 +31,7 @@ import kotlin.io.path.deleteRecursively
  * profile denies, whatever `TMPDIR` Loop itself was given. [ShellHookRunner] wraps only the hooks of [HOOKS] with it.
  */
 class HookSandbox(
-    val sandbox: Sandbox,
+    sandbox: Sandbox,
     private val config: SandboxConfig,
     private val deny: DenyList,
     private val project: Path,
@@ -39,6 +40,9 @@ class HookSandbox(
     private val host: () -> Result<HostPaths>,
     private val tempRoot: Path? = null,
 ) {
+    /** The provider's sandbox, a hook's forbidden denials first ([ForbiddenFirstSandbox]), so the cap never cuts them off. */
+    val sandbox: Sandbox = ForbiddenFirstSandbox.of(sandbox, config, deny, loopHome) { host().getOrThrow() }
+
     private val swept = AtomicBoolean(false)
     private val warnedMissingGit = AtomicBoolean(false)
 

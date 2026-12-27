@@ -5,6 +5,7 @@ import loop.api.Sandbox
 import loop.api.SandboxCommand
 import loop.api.SandboxDenial
 import loop.api.SandboxedCommand
+import loop.core.audit.ForbiddenFirstSandbox
 import loop.core.verify.GitSandbox
 import loop.core.verify.GitSandboxes
 import loop.core.verify.GitWrap
@@ -56,7 +57,7 @@ data class GitDenials(
  * [denialsTimeout], and handed to [record]: a gap, never an error.
  */
 class GitProfileSandbox(
-    val sandbox: Sandbox,
+    sandbox: Sandbox,
     private val config: SandboxConfig,
     private val deny: DenyList,
     private val loopHome: Path,
@@ -68,6 +69,9 @@ class GitProfileSandbox(
     private val tempRoot: Path? = null,
     private val denialsTimeout: Duration = CheckSandbox.DENIALS_TIMEOUT,
 ) : GitSandbox {
+    /** The provider's sandbox, a git's forbidden denials first ([ForbiddenFirstSandbox]), so the cap never cuts them off. */
+    val sandbox: Sandbox = ForbiddenFirstSandbox.of(sandbox, config, deny, loopHome) { host().getOrThrow() }
+
     override val kind: String get() = sandbox.kind
 
     override fun enclosing(root: Path): Path? = locate(root)?.first
