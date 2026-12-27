@@ -136,7 +136,11 @@ class ClaudeCodeSeatbeltTest {
         for ((keychain, home) in keychains.filter { it.first.exists() }) {
             runCatching { security(home, "delete-keychain", keychain.toString()) }.onFailure { failures.add(it) }
         }
-        runCatching { if (::base.isInitialized) base.toFile().deleteRecursively() }.onFailure { failures.add(it) }
+        // Again for a while: a watcher of a race test that timed out can still write in it as it ends.
+        if (::base.isInitialized) {
+            repeat(DELETE_TRIES) { if (!base.toFile().deleteRecursively()) Thread.sleep(DELETE_WAIT_MS) }
+            runCatching { assertFalse(base.exists(), "$base stays") }.onFailure { failures.add(it) }
+        }
         runCatching {
             if (::ownerKeychains.isInitialized) {
                 assertEquals(
@@ -1843,6 +1847,8 @@ class ClaudeCodeSeatbeltTest {
         const val RACE_STARTS = 10
 
         /** How long the test lets a watcher swap before the next start, and its poll for the watcher's pid file. */
+        const val DELETE_TRIES = 20
+        const val DELETE_WAIT_MS = 250L
         const val RACE_PAUSE_MS = 50L
 
         /** The most a watcher runs, should the test fail to kill it. */
