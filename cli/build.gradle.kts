@@ -178,12 +178,15 @@ tasks.startScripts {
         // DEFAULT_JVM_OPTS is single quoted in the unix script: close the quote, expand
         // APP_HOME (computed earlier in the script), reopen.
         val unix = scripts.unixScript
-        // bl-159: the Java of `$APP_HOME/runtime/` first (Homebrew links its JDK there), then JAVA_HOME, then
-        // java on the PATH. Nothing is exported: agents inherit Loop's environment and must keep their own JAVA_HOME.
+        // bl-159: the Java of `$APP_HOME/runtime/` first (Homebrew links its JDK there), then LOOP_JAVA_HOME, which
+        // `loop run` gives its agents so their `loop tool` commands run on Loop's own Java, then JAVA_HOME, then java on
+        // the PATH. Nothing is exported: agents inherit Loop's environment and must keep their own JAVA_HOME.
         val javaAnchor = "if [ -n \"\$JAVA_HOME\" ] ; then\n"
         val runtimeJava =
             "if [ -x \"\$APP_HOME/runtime/bin/java\" ] ; then\n" +
                 "    JAVACMD=\$APP_HOME/runtime/bin/java\n" +
+                "elif [ -n \"\$LOOP_JAVA_HOME\" ] && [ -x \"\$LOOP_JAVA_HOME/bin/java\" ] ; then\n" +
+                "    JAVACMD=\$LOOP_JAVA_HOME/bin/java\n" +
                 "elif [ -n \"\$JAVA_HOME\" ] ; then\n"
         // r1-02: the Java version check goes right after JAVACMD is chosen and checked.
         val checkAnchor = "\n# Increase the maximum file descriptors if we can.\n"
@@ -257,6 +260,8 @@ val generateTestCdsArchive =
             outFile.delete()
             exec.standardOutput = OutputStream.nullOutputStream()
             exec.environment("JAVA_HOME", javaHome.get())
+            // Set when an agent of `loop run` builds Loop, and read before JAVA_HOME.
+            exec.environment.remove("LOOP_JAVA_HOME")
             exec.environment(
                 "LOOP_OPTS",
                 "-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx256m \"-XX:ArchiveClassesAtExit=${outFile.absolutePath}\"",

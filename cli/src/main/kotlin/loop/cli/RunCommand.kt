@@ -589,6 +589,7 @@ class RunCommand(
                     launcher = launcher,
                     loopHome = host.loopHome,
                     hostPath = host.path,
+                    javaHome = host.javaHome,
                     templates = templates,
                     // m5-13: a reload can read a Keychain item and then fail, so every tick learns the values read, whatever its result,
                     // before the orchestrator logs or records it.
