@@ -18,7 +18,9 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteRecursively
 
 /**
  * Whether an agent of a workflow can start Loop's own launcher in its sandbox, which `loop tool mcp` and every `loop tool`
@@ -38,6 +40,7 @@ internal class AgentLoopCheck(
     )
 
     /** Null when there is nothing to check: no sandbox, one that cannot be built, said on the runner's lines, or no launcher. */
+    @OptIn(ExperimentalPathApi::class)
     fun run(
         workflow: WorkflowFile,
         agentHostEnv: Map<String, String>,
@@ -49,7 +52,8 @@ internal class AgentLoopCheck(
             return runCatching { start(workflow, sandbox, launcher, folder, agentHostEnv) }
                 .getOrElse { Found(launcher, started = false, said = it.sentence()) }
         } finally {
-            folder.toFile().deleteRecursively()
+            // By the path, which never follows a link.
+            runCatching { folder.deleteRecursively() }
         }
     }
 
