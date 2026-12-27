@@ -52,7 +52,7 @@ internal class LiveLine(
             this.step = step
             since = time.markNow()
             measure()
-            if (first) start()
+            if (first && !start()) return
             draw()
         }
     }
@@ -81,8 +81,12 @@ internal class LiveLine(
             ended.signalAll()
         }
 
-    private fun start() {
-        Runtime.getRuntime().addShutdownHook(hook)
+    /** False, with nothing drawn from then on, when the JVM already shuts down and could not give the cursor back. */
+    private fun start(): Boolean {
+        if (runCatching { Runtime.getRuntime().addShutdownHook(hook) }.isFailure) {
+            closed = true
+            return false
+        }
         terminal.rawPrint(HIDE_CURSOR)
         thread(isDaemon = true, name = "loop-live-line") {
             lock.withLock {
@@ -94,6 +98,7 @@ internal class LiveLine(
                 }
             }
         }
+        return true
     }
 
     /** Reads the width, which changes when the user resizes the window. Not at each frame, since mordant can start a program for it. */

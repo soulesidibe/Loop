@@ -182,7 +182,7 @@ Each line starts with a symbol in place of the word:
 | `○` | `off` |
 | `?` | `unknown` |
 
-The details of a check that passed are gray. A line that starts with `→` is a fix. When the work is done, the result line gives the number of checks that failed, warned and passed, and the time. In `loop init`, the result line comes before the next steps. A line where Loop hides a secret has no separate fix line.
+The details of a check that passed, and of each part, are gray. A line that starts with `→` is a fix. When the work is done, the result line gives the number of checks that failed, warned and passed, and the time. In `loop init`, the result line comes before the next steps. A line where Loop hides a secret has no separate fix line.
 
 - To turn the colors off, set `NO_COLOR` to any value. The symbols and the spinner stay.
 - There is no spinner when `CI` has a value other than `false`, or when `TERM` is `dumb` or not set.

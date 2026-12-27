@@ -367,8 +367,6 @@ class DoctorCommand(
         val failed = report.count(Status.FAIL)
         val warned = report.count(Status.WARN)
         val result = { text.result(failed, warned, report.count(Status.OK), started.elapsedNow()) }
-        // The parts of `loop init` come after its next steps, so the result stays with the checks.
-        if (text.laidOut && partsHeld) result()
         if (path != null) {
             report.step(DoctorStep.PARTS)
             // Read here, so that the redactor knows each secret of the read before the first line prints.
@@ -384,6 +382,11 @@ class DoctorCommand(
             parts = { printParts(found, text, report.hide) }
         }
         report.worked()
+        // The parts of `loop init` come after its next steps, so the result stays with the checks.
+        if (text.laidOut && partsHeld) {
+            result()
+            echo()
+        }
         if (!text.laidOut) {
             report.lines.forEach { echo(report.hide(it.render())) }
             echo(summary(failed, warned))

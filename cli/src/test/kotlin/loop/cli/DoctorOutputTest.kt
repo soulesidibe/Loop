@@ -8,8 +8,6 @@ import com.github.ajalt.clikt.core.terminal
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
 import com.github.ajalt.mordant.rendering.AnsiLevel
-import com.github.ajalt.mordant.terminal.Terminal
-import com.github.ajalt.mordant.terminal.TerminalRecorder
 import loop.api.AgentEnvPolicy
 import loop.api.AgentRunner
 import loop.api.RunnerDoctorCheck
@@ -242,11 +240,11 @@ class DoctorOutputTest {
     @Test
     fun `at a terminal each line prints as soon as its check ends, over a line that says what the doctor does`() {
         project()
-        val recorder = TerminalRecorder(AnsiLevel.NONE, WIDTH, inputInteractive = true, outputInteractive = true)
+        val recorder = LiveRecorder(width = WIDTH)
         var before = ""
 
         val command = command(env = mapOf("TERM" to "xterm"), freeBytes = { 1L.also { before = recorder.stdout() } })
-        command.context { terminal = Terminal(ansiLevel = AnsiLevel.NONE, terminalInterface = recorder) }
+        command.context { terminal = recorder.terminal }
         try {
             command.parse(emptyList())
         } catch (e: ProgramResult) {
@@ -297,9 +295,9 @@ class DoctorOutputTest {
     @Test
     fun `a check that throws leaves no live line and gives the cursor back`() {
         project()
-        val recorder = TerminalRecorder(AnsiLevel.NONE, WIDTH, inputInteractive = true, outputInteractive = true)
+        val recorder = LiveRecorder(width = WIDTH)
         val command = command(env = mapOf("TERM" to "xterm"), freeBytes = { error("the disk broke") })
-        command.context { terminal = Terminal(ansiLevel = AnsiLevel.NONE, terminalInterface = recorder) }
+        command.context { terminal = recorder.terminal }
 
         runCatching { command.parse(emptyList()) }
 
@@ -382,7 +380,7 @@ class DoctorOutputTest {
         val shown = doctor(terminal = AnsiLevel.NONE, held = true).stdout
 
         assertContains(named(piped), "\n2 checks failed, 1 warning.\nthe steps of init\nWhat is on in this project:\non       Issues: ")
-        assertContains(shown, "s\nthe steps of init\n\n  What is on in this project\n\n  ● Issues  ")
+        assertContains(shown, "s\n\nthe steps of init\n\n  What is on in this project\n\n  ● Issues  ")
         assertFalse("loop doctor  " in shown, shown)
         assertEquals(1, Regex(" failed .* passed ").findAll(shown).count(), shown)
         for (output in listOf(piped, shown)) assertEquals(2, output.split("What is on in this project").size)

@@ -1,12 +1,8 @@
 package loop.cli
 
 import com.github.ajalt.mordant.rendering.AnsiLevel
-import com.github.ajalt.mordant.rendering.Size
 import com.github.ajalt.mordant.terminal.Terminal
-import com.github.ajalt.mordant.terminal.TerminalInterface
-import com.github.ajalt.mordant.terminal.TerminalRecorder
 import java.nio.file.Path
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -32,13 +28,10 @@ class LiveLineTest {
         width: Int = 60,
         interactive: Boolean = true,
         level: AnsiLevel = AnsiLevel.NONE,
-    ): Pair<Terminal, TerminalRecorder> {
-        val recorder = TerminalRecorder(level, width, inputInteractive = true, outputInteractive = interactive)
-        return Terminal(ansiLevel = level, terminalInterface = recorder) to recorder
-    }
+    ): Pair<Terminal, LiveRecorder> = LiveRecorder(level, width, interactive).let { it.terminal to it }
 
     /** The last thing drawn, without the spinner. The thread of the line can draw at any time, but only the present step. */
-    private fun TerminalRecorder.last(): String = stdout().substringAfterLast("\r").substringBefore("$ESC[K").drop(4)
+    private fun LiveRecorder.last(): String = stdout().substringAfterLast("\r").substringBefore("$ESC[K").drop(4)
 
     @Test
     fun `it says the step, then the seconds after one, then what is slow after five`() {
@@ -129,15 +122,10 @@ class LiveLineTest {
 
     @Test
     fun `it follows a window that gets smaller during a step`() {
-        val recorder = TerminalRecorder(AnsiLevel.NONE, 60, inputInteractive = true, outputInteractive = true)
-        val columns = AtomicInteger(60)
-        val window =
-            object : TerminalInterface by recorder {
-                override fun getTerminalSize(): Size = Size(columns.get(), 24)
-            }
-        LiveLine(Terminal(ansiLevel = AnsiLevel.NONE, terminalInterface = window), moves = true, symbols = true, time).use { live ->
+        val (terminal, recorder) = terminal()
+        LiveLine(terminal, moves = true, symbols = true, time).use { live ->
             live.show(Step.FIRST)
-            columns.set(12)
+            recorder.width = 12
             val end = System.nanoTime() + 20_000_000_000
             while (recorder.last() != "Asking " && System.nanoTime() < end) Thread.sleep(20)
             assertEquals("Asking ", recorder.last())
@@ -170,6 +158,32 @@ class LiveLineTest {
             assertTrue(output.readText().endsWith("\r$ESC[2K$ESC[?25h"))
         } finally {
             process.destroyForcibly()
+        }
+    }
+
+    @Test
+    fun `a step that starts while the process already stops shows nothing and does not fail`() {
+        val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
+        val process =
+            ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), LateCommand::class.java.name)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+
+        assertEquals("one\nno failure\n", process.inputStream.bufferedReader().readText())
+    }
+
+    /** A command whose first step comes after its process started to stop. */
+    object LateCommand {
+        @JvmStatic
+        fun main(args: Array<String>) {
+            val terminal = Terminal(ansiLevel = AnsiLevel.NONE, width = 60, interactive = true)
+            val late = {
+                LiveLine(terminal, moves = true, symbols = false).use { live ->
+                    live.show(Step.FIRST)
+                    live.above { println("one") }
+                }
+            }
+            Runtime.getRuntime().addShutdownHook(Thread { println(runCatching(late).exceptionOrNull() ?: "no failure") })
         }
     }
 
