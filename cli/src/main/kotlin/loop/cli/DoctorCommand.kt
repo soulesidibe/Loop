@@ -2,6 +2,7 @@ package loop.cli
 
 import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.ProgramResult
+import com.github.ajalt.clikt.core.terminal
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
 import kotlinx.coroutines.runBlocking
@@ -188,8 +189,9 @@ class DoctorCommand(
 
     override var partsHeld: Boolean = false
 
-    override var parts: List<String> = emptyList()
-        private set
+    private var parts: () -> Unit = {}
+
+    override fun printParts() = parts()
 
     /** The tests that [guardLines] counted for the `code` kind, null when it could not. */
     private var codeCounts: List<TestCount>? = null
@@ -265,6 +267,8 @@ class DoctorCommand(
                         .filterValues { it.length >= SecretRedactor.MIN_SECRET_LENGTH },
                 )
             }
+        val hide = { text: String -> redact(values.redact(text)) }
+        val text = TerminalText(terminal, hide) { echo(it) }
         // Read here, so that the redactor knows each secret of the read before the first line prints.
         if (path != null) {
             val found =
@@ -276,14 +280,44 @@ class DoctorCommand(
                     // The checks below still print. By its class alone, since a message could hold a value.
                     listOf(WorkflowParts.notRead(e))
                 }
-            parts = listOf(WorkflowParts.TITLE) + found.map { line -> line.render { redact(values.redact(it)) } }
+            parts = { printParts(found, text, hide) }
         }
-        lines.forEach { echo(redact(values.redact(it.render()))) }
         val failed = lines.count { it.status == Status.FAIL }
-        echo(summary(failed, lines.count { it.status == Status.WARN }))
+        val warned = lines.count { it.status == Status.WARN }
+        if (text.laidOut) {
+            if (path == null) text.space()
+            text.states(lines.map { it.styled() })
+            text.paragraph(
+                summary(failed, warned),
+                if (failed > 0) {
+                    Look.FAILURE
+                } else if (warned > 0) {
+                    Look.WARNING
+                } else {
+                    Look.GOOD
+                },
+            )
+        } else {
+            lines.forEach { echo(hide(it.render())) }
+            echo(summary(failed, warned))
+        }
         // They say what the workflow does, not whether a check passed, so they change neither the summary nor the exit code.
-        if (!partsHeld) parts.forEach { echo(it) }
+        if (!partsHeld) printParts()
         if (failed > 0) throw ProgramResult(EXIT_STARTUP)
+    }
+
+    private fun printParts(
+        lines: List<PartLine>,
+        text: TerminalText,
+        hide: (String) -> String,
+    ) {
+        if (text.laidOut) {
+            text.paragraph(WorkflowParts.TITLE, Look.STRONG)
+            text.states(lines.map { it.styled() })
+        } else {
+            echo(WorkflowParts.TITLE)
+            lines.forEach { echo(it.render(hide)) }
+        }
     }
 
     /** What the lines of the parts of [workflow] need from the project, the machine and GitHub, read only. */
@@ -1080,6 +1114,18 @@ private class DoctorLine(
     fun render(): String {
         val head = "${status.word.padEnd(STATUS_WIDTH)}$name: $found"
         return if (status == Status.OK || fix == null) head else "$head. Fix: $fix."
+    }
+
+    /** The line for a terminal, not redacted, which [TerminalText] does. */
+    fun styled(): StateLine {
+        val look =
+            when (status) {
+                Status.OK -> Look.OK
+                Status.WARN -> Look.WARNING
+                Status.FAIL -> Look.FAIL
+            }
+        val ok = status == Status.OK
+        return StateLine(Span(status.word, look), STATUS_WIDTH, name, found, fix.takeIf { !ok }, apart = !ok)
     }
 
     private companion object {

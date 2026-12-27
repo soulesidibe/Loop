@@ -5101,6 +5101,22 @@ Tests: the `Loop-640` tests of `AsksTest.kt`, `PullRequestDeliveryOrchestratorTe
 
 Tests: `InitGitHubAppTest.kt`, `SavedGitHubAppsTest.kt`, `GitHubAppCreateCommandTest.kt` and the `Loop-641` tests of `WorkflowPartsTest.kt` in `cli`.
 
+### The styles of the terminal output (extension, Loop-645)
+
+The output of Loop had no color and almost no space. A `fail` line looked the same as an `ok` line. Now a command can print its text with space and styles. `loop doctor` is the first command that does this.
+
+**One place.** `TerminalText.kt` in `cli` holds the styles, the empty lines and the line breaks. No other file names a color.
+
+**Only at a terminal.** A script can read the output of `loop doctor`. So in a pipe or a file, the output is the same as before, byte for byte. The terminal library, mordant, adds color to a pipe when `FORCE_COLOR` is set. So Loop also checks that the output is a terminal. With `NO_COLOR`, or on a `dumb` terminal, the space stays and the colors go. Errors on stderr stay plain, because Loop cannot tell if stderr goes to a file.
+
+**Fixed colors.** Loop uses numbered colors of the 256 color palette, and not the 16 colors of the terminal theme. Many terminals draw a bold theme color in a bright shade, which is hard to read on white. Each color of Loop has a contrast of about 3 to 1 or more on white and on black. A terminal with only 16 colors shows the nearest ones.
+
+**Secrets.** The redactor reads the whole line first. Then Loop removes the escape codes and the control characters of the values, and redacts the line again. An escape code directly before a token can hide the token from the first pass. The styles and the line breaks come last. If one of these steps changes the line, only its state word gets a style.
+
+**The parts in `loop init`.** `loop init` asks the doctor to print the lines of the parts after the next steps. Only the doctor knows each secret that it read, so the lines do not go through `loop init`.
+
+The tests are in `TerminalTextTest.kt` and `DoctorOutputTest.kt`.
+
 ## Spec changes log
 
 Each change of the pinned spec commit adds one entry, newest first: the date, the old and new commits, what changed upstream, and what Loop changed in response.

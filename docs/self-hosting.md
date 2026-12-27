@@ -167,6 +167,14 @@ The runner lines (r1-10) come from the runner plugin, through its `RunnerProvide
 
 A runner plugin built before r1-10 has no checks: `loop doctor` then prints one `warn` line, `runner <kind>: the runner plugin has no checks`.
 
+#### The output at a terminal and in a pipe
+
+At a terminal, `loop doctor` puts an empty line on each side of a `warn` or `fail` line, and puts each fix on a line of its own. It breaks long lines between words, and never inside a command or a link. Each state has its own style, and the commands and links have one too. The text always says the state, so you do not need the colors.
+
+To turn the colors off, set `NO_COLOR` to any value. The space stays.
+
+In a pipe or a file, each check and each part is one line with no style, also when `FORCE_COLOR` is set. The examples in these docs show this form. In a script, read this form.
+
 #### The parts that are on and off
 
 After its checks, `loop doctor` prints one line for each part of Loop. `loop init` ends with the same lines. They say what the workflow does in this project, not if a check passed. So they never change the summary or the exit code.

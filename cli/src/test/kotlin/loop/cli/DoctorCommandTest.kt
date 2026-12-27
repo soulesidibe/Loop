@@ -99,10 +99,6 @@ class DoctorCommandTest {
     private var readsRules = false
     private var failure: Exception? = null
 
-    /** Whether the doctor leaves the lines of the parts to its caller, as `loop init` asks, and the lines it gave. */
-    private var partsHeld = false
-    private var parts: List<String> = emptyList()
-
     private fun CliktCommandTestResult.part(name: String): String =
         stdout.lines().firstOrNull { it.drop(PART_WIDTH).startsWith("$name:") } ?: kotlin.test.fail("no part $name in\n$output")
 
@@ -134,8 +130,7 @@ class DoctorCommandTest {
             )
         val rules = { _: WorkflowFile, _: String, _: (Map<String, String>) -> Unit -> failure?.let { throw it } ?: branchRules }
         val command = if (readsRules) DoctorCommand(host, { machine }) else DoctorCommand(host, { machine }, branchRules = rules)
-        command.partsHeld = partsHeld
-        return command.test(args.toList()).also { parts = command.parts }
+        return command.test(args.toList())
     }
 
     private fun CliktCommandTestResult.line(name: String): String =
@@ -226,17 +221,6 @@ class DoctorCommandTest {
         assertContains(result.stdout, "ok    git: ")
         assertContains(result.stdout, "this project:\nunknown  All parts: Loop could not read them, IllegalStateException\n")
         assertFalse(value in result.output, result.output)
-    }
-
-    @Test
-    fun `a doctor that loop init runs hands the parts over and does not print them`() {
-        partsHeld = true
-
-        val result = doctor()
-
-        assertTrue(result.stdout.trimEnd().endsWith("Every check passed."), result.output)
-        assertEquals("What is on in this project:", parts.first())
-        assertEquals(11, parts.size)
     }
 
     @Test

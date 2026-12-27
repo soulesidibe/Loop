@@ -49,21 +49,35 @@ internal class PartLine(
         return state.word.padEnd(STATE_WIDTH) + PrintableText.oneLine(redact(if (fix == null) head else "$head. Fix: $fix."))
     }
 
+    /** The line for a terminal, not redacted, which [TerminalText] does. */
+    fun styled(): StateLine {
+        val look =
+            when (state) {
+                PartState.ON -> Look.GOOD
+                PartState.OFF -> Look.OFF
+                PartState.UNKNOWN -> null
+            }
+        return StateLine(Span(state.word, look), STATE_WIDTH, name, found, fix, oneLine = true)
+    }
+
     private companion object {
         const val STATE_WIDTH = 9
     }
 }
 
 /**
- * What a `loop doctor` run hands to `loop init`, which prints the lines of the parts itself, after its next steps, so
+ * What a `loop doctor` run gives `loop init`, which asks for the lines of the parts itself, after its next steps, so
  * they are the last lines of both commands.
  */
 internal interface PartsReport {
-    /** Set before the run, so that the doctor does not print [parts]. */
+    /** Set before the run, so that the doctor does not print the lines of the parts. */
     var partsHeld: Boolean
 
-    /** The lines to print, redacted; empty before the run and with no workflow. */
-    val parts: List<String>
+    /**
+     * Prints the lines, on the terminal of the run. The doctor does it, since it alone knows each secret that it read. Prints
+     * nothing before the run and with no workflow.
+     */
+    fun printParts()
 }
 
 /**
