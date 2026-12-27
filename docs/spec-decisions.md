@@ -1650,9 +1650,9 @@ The delivery policy is human: m2-24 moves to review once an operator approves it
 `loop show <attempt_id> --evidence --check <n>` prints the evidence of check n.
 ```
 
-The summary addresses the operator. Under a sandbox, it also names the command, before the `loop show` line: ``To approve it, run `loop approve m2-24` in the project folder on the machine where Loop runs.`` The command holds the issue as Loop shows it, with the tracker id when the project lists more than one tracker. The comment of an auto merge that falls back ([m2-28](#conditional-auto-merge-and-merge-risk-extension-m2-28)) ends with the same command.
+The summary addresses the operator. Under a sandbox, it also names the command, before the `loop show` line: ``To approve it, run `loop approve m2-24` in the project folder on the machine where Loop runs.`` The command holds the issue as Loop shows it, with the tracker id when the project lists more than one tracker. The comment of an auto merge that falls back ([m2-28](#conditional-auto-merge-and-merge-risk-extension-m2-28)) also names the command.
 
-Without a sandbox (`sandbox.kind: none`, or no `sandbox:` block), neither comment names the command. The comment stays on the Issue, where a rework Attempt reads it in its prompt, and approving is the operator's. `loop approve` refuses inside an Attempt, but an agent can unset `LOOP_ATTEMPT_ID`. Only the sandbox stops that agent, because its profile closes `LOOP_HOME`, where the store is.
+Without a sandbox (`sandbox.kind: none`, or no `sandbox:` block), neither comment names the command. The comment stays on the Issue, where a rework Attempt reads it in its prompt, and approving is the operator's. `loop approve` refuses inside an Attempt, but an agent can unset `LOOP_ATTEMPT_ID`. Only the sandbox stops that agent, because its profile closes `LOOP_HOME`, where the store is. The known limits of the sandbox in [`SECURITY.md`](../SECURITY.md) apply here too.
 
 In the summary, a command shows its first line, cut to 200 characters. A check that passed on its rerun (m2-08) reads `passed on its rerun`. A holdout check (m2-14) reads `hidden check <n>: passed`, with no command, exit code, duration or evidence. A restored wait with no Attempt id posts no summary.
 
