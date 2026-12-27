@@ -5092,7 +5092,8 @@ Tests: the `Loop-640` tests of `AsksTest.kt`, `PullRequestDeliveryOrchestratorTe
 
 - **The question comes last, and only at a terminal.** The answers to the other questions keep their order for a script. `--yes` does not agree, because a person must click on GitHub.
 - **No failure ends `loop init`.** The file is written once, after the question. The user can go on with the token at each failure.
-- **The wait for the installation stops after 2 minutes.** Return stops it before. The file gets the App in each case, and the last lines give the install link.
+- **No page opens before Enter.** `loop init` first shows the steps, the permissions and the repository to select. At this point, the user can still take the token. After a failure, it does not show the steps again.
+- **The wait for the installation stops after 2 minutes.** Enter stops it before. The file gets the App in each case, and the last lines give the install link.
 - **The approver comes from GitHub or from the user.** For a personal App, it is the owner that GitHub gives. For an organization, Loop asks. Without a login, the file gets the token, because `loop run` refuses an App with no `channel.approvers`.
 - **`existing` is stricter on what is missing than on what is extra.** Loop refuses a missing permission and another owner. An extra write permission is only a warning, because the user gives the key. An App that comes from the browser flow with an extra write permission is still refused.
 - **`--force` keeps an App only as a reference.** The owner must be the same, on github.com. Loop does not copy a key that the file holds itself. On Linux, a `keychain:` reference is not kept.

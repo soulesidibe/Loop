@@ -127,7 +127,7 @@ internal class InitGitHubApp(
         val yes =
             when {
                 kept != null -> "yes keeps the GitHub App ${kept.clientId} of the ${InitCommand.WORKFLOW} before."
-                else -> "yes makes the App now: you click Create and Install on GitHub, and Loop writes its settings."
+                else -> "yes makes the App now. Loop shows you the steps first, and opens GitHub only when you press Enter."
             }
         return listOfNotNull(
             "Notifications: GitHub does not notify you of your own comments, and with your token Loop writes in your name.",
@@ -195,10 +195,64 @@ internal class InitGitHubApp(
                 false -> Unit
             }
         }
-        return untilDone {
-            ready(setup.create(GitHubAppRequest(owner, noBrowser = noBrowser, fromInit = true)).local, openPage = false)
+        // Once is enough: after a failure, the user asks to try again.
+        var explained = false
+        val beforePage = { name: String? ->
+            if (!explained) explainPages(name)
+            explained = true
+        }
+        return try {
+            untilDone {
+                val request = GitHubAppRequest(owner, noBrowser = noBrowser, fromInit = true, beforePage = beforePage)
+                ready(setup.create(request).local, openPage = false)
+            }
+        } catch (e: TokenChosen) {
+            tokenInstead(e.reason)
+            null
         }
     }
+
+    /** What the user does on GitHub to make the App [name], then the wait for Enter, so that no page opens before it is read. */
+    private fun explainPages(name: String?) {
+        val named = name?.let { "Loop has filled in the name, $it" } ?: "Type a name for the App"
+        val byLevel = GitHubAppManifest.PERMISSIONS.entries.groupBy({ it.value }, { it.key.replace('_', ' ') })
+        val permissions =
+            byLevel.entries.joinToString("; ") { (level, names) ->
+                "${if (level == "write") "read and write" else level} for ${names.joinToString(", ")}"
+            }
+        listOf(
+            "",
+            "What you do on GitHub:",
+            "",
+            "  1. Create the App. $named.",
+            "     You set no permission: Loop asks for the ones that it needs.",
+            "     They are $permissions.",
+            "     Click Create GitHub App.",
+            "",
+            "  2. Install the App. GitHub opens this page next.",
+            "     ${selectRepository()}",
+            "",
+            "  3. Come back here. Loop sees the installation, then writes the settings in ${InitCommand.WORKFLOW}.",
+            "",
+        ).forEach(terminal::say)
+        terminal.dropTypedAhead()
+        val action = if (setup.opensBrowser(noBrowser)) "open GitHub" else "get the link"
+        while (true) {
+            when (terminal.ask("Press Enter to $action, or type token to go on with your token: ")?.lowercase()) {
+                "" -> return
+                null -> throw TokenChosen("No answer")
+                "token", "no", "n" -> throw TokenChosen("No App was made")
+                else -> terminal.say("Press Enter, or type token.")
+            }
+        }
+    }
+
+    private fun selectRepository(): String = "Choose Only select repositories, select ${repo.substringAfter('/')}, and click Install."
+
+    /** The user goes on with the token before a page opens. */
+    private class TokenChosen(
+        val reason: String,
+    ) : Exception()
 
     private fun existing(): StarterApp? =
         untilDone {
@@ -288,9 +342,17 @@ internal class InitGitHubApp(
         val url = GitHubAppManifest.installUrl(app.slug)
         try {
             if (!setup.isInstalled(app, repo)) {
-                if (openPage) setup.openInstallPage(app.slug, noBrowser)
+                val opens = openPage && setup.opensBrowser(noBrowser)
+                terminal.say("")
                 terminal.say("Now install the App ${app.slug} on $repo at $url")
-                terminal.say("Loop waits up to ${tools.installTimeout.inWholeMinutes} minutes. Press Return to go on without the wait.")
+                terminal.say(selectRepository())
+                if (opens) {
+                    if (!opened(app)) {
+                        terminal.say("The App is not installed on $repo yet.")
+                        return false
+                    }
+                }
+                terminal.say("Loop waits up to ${tools.installTimeout.inWholeMinutes} minutes. Press Enter to go on without the wait.")
                 terminal.dropTypedAhead()
                 if (!waited(app)) {
                     terminal.say("The App is not installed on $repo yet.")
@@ -303,6 +365,21 @@ internal class InitGitHubApp(
         }
         terminal.say("The App ${app.slug} is installed on $repo.")
         return true
+    }
+
+    /** Opens the page that installs [app] once the user pressed Enter, false when the user installs it later. */
+    private fun opened(app: LocalGitHubApp): Boolean {
+        terminal.dropTypedAhead()
+        while (true) {
+            when (terminal.ask("Press Enter to open this page, or type later to install the App later: ")?.lowercase()) {
+                "" -> {
+                    setup.openInstallPage(app.slug)
+                    return true
+                }
+                null, "later" -> return false
+                else -> terminal.say("Press Enter, or type later.")
+            }
+        }
     }
 
     private fun waited(app: LocalGitHubApp): Boolean {

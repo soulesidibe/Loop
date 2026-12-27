@@ -68,6 +68,8 @@ internal class GitHubAppRequest(
     val noBrowser: Boolean = false,
     /** Whether `loop init` asks, which has no `--org` and offers to try again by itself. */
     val fromInit: Boolean = false,
+    /** Called with the App's name, null when GitHub asks for one, right before the page opens; a throw opens nothing. */
+    val beforePage: (String?) -> Unit = {},
 )
 
 /** The App [create][GitHubAppSetup.create] made, with GitHub's own words about it. */
@@ -107,6 +109,7 @@ internal class GitHubAppSetup(
         val keychain = keychainReady()
         // op-14: on macOS too, since a key the keychain file does not take after all goes to a file.
         keyFolderReady()
+        request.beforePage(appName)
         val callback =
             try {
                 ManifestCallback.open(request.port)
@@ -201,14 +204,14 @@ internal class GitHubAppSetup(
         say("Loop waits up to ${timeout.inWholeMinutes} minutes.")
     }
 
+    /** Whether Loop opens pages in the browser itself: not with [noBrowser], nor over SSH, where the browser is elsewhere. */
+    fun opensBrowser(noBrowser: Boolean): Boolean = !noBrowser && !overSsh()
+
     private fun overSsh(): Boolean = host.rawEnv["SSH_CONNECTION"] != null
 
-    /** Opens the page that installs the App [slug], unless [noBrowser] or over SSH, where the browser is elsewhere. */
-    fun openInstallPage(
-        slug: String,
-        noBrowser: Boolean,
-    ) {
-        if (!noBrowser && !overSsh()) browse(GitHubAppManifest.installUrl(slug))
+    /** Opens the page that installs the App [slug], where Loop [opensBrowser]. */
+    fun openInstallPage(slug: String) {
+        browse(GitHubAppManifest.installUrl(slug))
     }
 
     /** Trades [code] for the App, checks it is the one Loop asked for, and stores its key. */

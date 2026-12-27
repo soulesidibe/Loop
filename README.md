@@ -316,7 +316,7 @@ loop init
 
   The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch. When the GitHub remote is not named `origin`, `loop init` also writes its name in `delivery.pull_request.remote`.
 
-- **GitHub notifications:** with the `github` tracker and at a terminal, `loop init` asks last if GitHub should notify you when Loop needs you. On yes, `loop init` makes a [GitHub App of your own](docs/github-app.md) and writes its settings. You click **Create GitHub App** and **Install** on GitHub. On no, Loop posts with your token, and GitHub does not notify you. With `--yes`, `loop init` does not ask. It uses the token, or keeps the GitHub App of the file that `--force` replaces.
+- **GitHub notifications:** with the `github` tracker and at a terminal, `loop init` asks last if GitHub should notify you when Loop needs you. On yes, `loop init` makes a [GitHub App of your own](docs/github-app.md) and writes its settings. `loop init` first explains what you do on GitHub, and opens the page when you press Enter. There, you click **Create GitHub App** and **Install**. On no, Loop posts with your token, and GitHub does not notify you. With `--yes`, `loop init` does not ask. It uses the token, or keeps the GitHub App of the file that `--force` replaces.
 
 `loop init` writes a commented `WORKFLOW.md`. The front matter of this file configures Loop, and its body is the prompt.
 

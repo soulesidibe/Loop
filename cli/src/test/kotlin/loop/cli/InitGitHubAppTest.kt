@@ -142,7 +142,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
     fun `yes makes the App, waits for its installation and writes it with the owner as approver`() {
         github.notInstalledFor = 2
 
-        val result = ask("")
+        val result = ask("", "")
 
         assertContains(result.stdout, question.second)
         assertTrue(result.stdout.indexOf(question.first) < result.stdout.indexOf(question.second), result.output)
@@ -160,11 +160,63 @@ internal class InitGitHubAppTest : InitCommandFixture() {
     }
 
     @Test
+    fun `yes explains each step on GitHub, and no page opens before Enter`() {
+        val end = ask("yes")
+
+        val steps =
+            listOf(
+                "What you do on GitHub:",
+                "1. Create the App. Loop has filled in the name, loop-octocat.",
+                "You set no permission: Loop asks for the ones that it needs.",
+                "They are read and write for issues, pull requests, contents; read for actions, metadata.",
+                "2. Install the App.",
+                "Choose Only select repositories, select widgets, and click Install.",
+                "3. Come back here.",
+                "Press Enter to open GitHub, or type token to go on with your token: ",
+            ).map { step -> end.stdout.indexOf(step).also { assertTrue(it >= 0, "$step is missing: ${end.output}") } }
+        assertEquals(steps.sorted(), steps)
+        assertContains(end.stdout, "No answer. So Loop posts with your token")
+        assertToken()
+
+        val token = ask("yes", "what", "token")
+        assertContains(token.stdout, "Press Enter, or type token.")
+        assertContains(token.stdout, "No App was made. So Loop posts with your token")
+        assertToken()
+        assertEquals(emptyList(), github.opened)
+        assertFalse(apps.exists() && Files.list(apps).use { it.findAny().isPresent }, "no App was kept")
+
+        val opened = ask("yes", "")
+        assertTrue(opened.stdout.indexOf("Press Enter to open GitHub") < opened.stdout.indexOf("Opened http://127.0.0.1"), opened.output)
+        assertEquals(1, github.opened.size)
+    }
+
+    @Test
+    fun `the page that installs an App of before opens only after Enter, and later leaves it for later`() {
+        ask("yes", "")
+        Files.delete(workflow)
+        github.opened.clear()
+        github.notInstalledFor = Int.MAX_VALUE
+
+        for (answers in listOf(listOf("yes", "yes"), listOf("yes", "yes", "what", "later"))) {
+            val result = ask(*answers.toTypedArray())
+            assertContains(result.stdout, "Press Enter to open this page, or type later to install the App later: ")
+            assertContains(result.stdout, "The App is not installed on octocat/widgets yet.")
+            assertEquals(emptyList(), github.opened)
+            assertApp()
+            Files.delete(workflow)
+        }
+
+        github.notInstalledFor = 2
+        assertContains(ask("yes", "yes", "").stdout, "The App loop-octocat is installed on octocat/widgets.")
+        assertEquals(listOf("https://github.com/apps/loop-octocat/installations/new"), github.opened)
+    }
+
+    @Test
     fun `auto merge with an App has no token either`() {
         project("octocat")
 
         val result =
-            init(stdin = "\n\n\nyes\nyes", security = security, terminal = true, gitHubApp = tools())
+            init(stdin = "\n\n\nyes\nyes\n", security = security, terminal = true, gitHubApp = tools())
 
         assertEquals(0, result.statusCode, result.output)
         assertContains(written(), "policy: auto\n")
@@ -173,7 +225,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
 
     @Test
     fun `on Linux the key goes to a file, and the last lines print the export and no token step`() {
-        val result = ask("yes", osName = LINUX)
+        val result = ask("yes", "", osName = LINUX)
 
         val file = apps.resolve("loop-octocat.pem")
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
@@ -198,7 +250,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
             DoctorCommand(host, { machine }, { Result.success(null) }, { _, _, _ -> BranchRules.Unreadable("no request in this test") })
         }
 
-        val app = ask("yes", osName = LINUX, doctor = doctor)
+        val app = ask("yes", "", osName = LINUX, doctor = doctor)
         val token = ask("no", osName = LINUX, doctor = doctor)
 
         assertTrue(app.stdout.endsWith("\non       Notifications: Loop posts as a GitHub App and mentions @octocat\n"), app.output)
@@ -214,7 +266,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
     @Test
     fun `an organization asks for the login, with the one of gh as the default`() {
         ghLogin = "hubot"
-        val first = ask("yes", "", owner = "acme")
+        val first = ask("yes", "", "", owner = "acme")
 
         assertContains(first.stdout, "Its owners must let you make Apps there.")
         assertContains(first.stdout, "Your GitHub login, which Loop notifies [hubot]: ")
@@ -222,14 +274,14 @@ internal class InitGitHubAppTest : InitCommandFixture() {
 
         ghLogin = null
         Files.delete(workflow)
-        val second = ask("yes", "no", "", "not a login", "@alice, bob", owner = "acme")
+        val second = ask("yes", "no", "", "", "not a login", "@alice, bob", owner = "acme")
         assertContains(second.stdout, "Answer with a GitHub login, such as octocat.")
         assertApp(key = "keychain:github-app-loop-acme", approvers = "alice, bob")
     }
 
     @Test
     fun `with no login for an organization the file keeps the token`() {
-        val result = ask("yes", owner = "acme")
+        val result = ask("yes", "", owner = "acme")
 
         assertContains(result.stdout, "Loop has no GitHub login to notify. The App loop-acme stays")
         assertToken()
@@ -239,13 +291,13 @@ internal class InitGitHubAppTest : InitCommandFixture() {
     fun `Return, the time limit and an error of GitHub end the wait, and the file still gets the App`() {
         github.notInstalledFor = Int.MAX_VALUE
         pressReturn = true
-        val skipped = ask("yes")
+        val skipped = ask("yes", "")
         pressReturn = false
         Files.delete(workflow)
-        val late = ask("yes", "yes", tools = tools(installTimeout = 50.milliseconds))
+        val late = ask("yes", "yes", "", tools = tools(installTimeout = 50.milliseconds))
         github.installationStatus = 500
         Files.delete(workflow)
-        val failed = ask("yes", "no")
+        val failed = ask("yes", "no", "")
 
         for (result in listOf(skipped, late)) assertContains(result.stdout, "The App is not installed on octocat/widgets yet.")
         assertContains(failed.stdout, "Loop cannot tell whether the App is installed on octocat/widgets: ")
@@ -262,10 +314,11 @@ internal class InitGitHubAppTest : InitCommandFixture() {
     fun `a browser flow with no App offers to try again, and keeps the other answers`() {
         github.conversionsToFail = 1
 
-        val result = ask("yes", "again")
+        val result = ask("yes", "", "again")
 
         assertContains(result.stdout, "The GitHub App is not set up: GitHub did not give the App: ")
         assertContains(result.stdout, "Try again, or go on with your token, again or token [again]: ")
+        assertEquals(1, Regex("What you do on GitHub:").findAll(result.stdout).count(), "explained once")
         assertContains(written(), "policy: human\n")
         assertApp()
     }
@@ -274,9 +327,9 @@ internal class InitGitHubAppTest : InitCommandFixture() {
     fun `after a failure token and the end of the input go on with the token`() {
         github.conversionsToFail = 2
 
-        assertContains(ask("yes", "token").stdout, "Loop posts with your token, so GitHub does not notify you")
+        assertContains(ask("yes", "", "token").stdout, "Loop posts with your token, so GitHub does not notify you")
         assertToken()
-        ask("yes")
+        ask("yes", "")
         assertToken()
     }
 
@@ -285,7 +338,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         project("octocat")
         github.appOwner = "mallory"
 
-        val result = init(stdin = "\n\n\nno\nyes\ntoken", security = security, terminal = true, gitHubApp = tools())
+        val result = init(stdin = "\n\n\nno\nyes\n\ntoken", security = security, terminal = true, gitHubApp = tools())
 
         assertContains(result.stdout, "it belongs to mallory, not to octocat")
         assertToken()
@@ -294,7 +347,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
 
     @Test
     fun `an App made before is offered again only while its key is here and GitHub takes it`() {
-        ask("yes")
+        ask("yes", "")
         github.opened.clear()
 
         val again = ask("yes", "yes", args = listOf("--force"))
@@ -314,14 +367,15 @@ internal class InitGitHubAppTest : InitCommandFixture() {
 
         Files.delete(workflow)
         host(MAC, security = security).keychain.remove("github-app-loop-octocat").getOrThrow()
-        assertFalse("Use the GitHub App" in ask("yes").stdout)
+        assertFalse("Use the GitHub App" in ask("yes", "").stdout)
         assertEquals(1, github.opened.size)
     }
 
     @Test
     fun `no-browser prints the link`() {
-        val result = ask("yes", "token", args = listOf("--force", "--no-browser"), tools = tools(timeout = 200.milliseconds))
+        val result = ask("yes", "", "token", args = listOf("--force", "--no-browser"), tools = tools(timeout = 200.milliseconds))
 
+        assertContains(result.stdout, "Press Enter to get the link, or type token to go on with your token: ")
         assertContains(result.stdout, "Open http://127.0.0.1:")
         assertContains(
             result.stdout,

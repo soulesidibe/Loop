@@ -27,10 +27,12 @@ Let GitHub notify you when Loop needs you, yes, no or existing [yes]:
 
 | Your answer | What `loop init` does |
 |---|---|
-| `yes` | It opens the page that makes the App, and waits up to 2 minutes for you to install it. Then it writes the App and your login in `WORKFLOW.md`, with no token. |
+| `yes` | It explains each step first, and opens GitHub only when you press Enter. Then it waits up to 2 minutes for you to install the App. At the end, it writes the App and your login in `WORKFLOW.md`, with no token. |
 | `no` | It writes the token. GitHub does not notify you of what Loop writes. |
 | `existing` | It asks for the client ID of an App that you already have. Use this answer on a second machine, or when an owner of your organization made the App. |
 
+- **The permissions.** You set none. Loop asks GitHub for the permissions that it needs, and shows them before the page opens.
+- **The repository.** On the page that installs the App, choose **Only select repositories** and select your repository.
 - **Your login.** When the App belongs to your account, Loop notifies you. When it belongs to an organization, `loop init` asks for your GitHub login. The default is the login of `gh`.
 - **The key of an existing App.** Loop first looks for the key on this machine. If it is not there, make a new private key on the page of the App, and give the path of the `.pem` file. One App can have several keys. Loop checks the key, the owner and the permissions with GitHub before it stores the key. Then delete the `.pem` file.
 - **An App that you made before.** Loop notes each App in `~/.loop/github-apps/<name>.json`. The note says where the key is, and holds no secret. On yes, `loop init` offers an App of the same owner again.
