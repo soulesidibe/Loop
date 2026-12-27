@@ -58,7 +58,7 @@ class ZshHeredocSeatbeltTest {
     private lateinit var logHold: RealSeatbelt.LogHold
 
     /** The folders the runners make in the JVM's temporary folder, deleted at the class's end. */
-    private val made = mutableListOf<Path>()
+    private val tempFolders = mutableListOf<Path>()
 
     private val ctx: AttemptContext
         get() =
@@ -124,7 +124,7 @@ class ZshHeredocSeatbeltTest {
     @AfterAll
     fun tearDown() {
         try {
-            made.forEach { it.toFile().deleteRecursively() }
+            tempFolders.forEach { it.toFile().deleteRecursively() }
             if (::root.isInitialized) root.toFile().deleteRecursively()
         } finally {
             if (::logHold.isInitialized) logHold.release()
@@ -134,7 +134,7 @@ class ZshHeredocSeatbeltTest {
     @Test
     fun `a claude-code agent's heredoc writes its text, and an empty file without TMPPREFIX`() {
         val box = ClaudeSandbox(runnerSandbox, env, prepareHome = { Result.success(Unit) })
-        val session = box.issueSession(ctx).also { made.add(it.root) }
+        val session = box.issueSession(ctx).also { tempFolders.add(it.root) }
         assertEquals(null, box.prepare(session))
         val agentEnv = box.environment(ctx, env, session)
         val launch = box.agent(ctx, session, emptyList())
@@ -152,7 +152,7 @@ class ZshHeredocSeatbeltTest {
         val box = CodexSandbox(runnerSandbox)
         box.agentHome.writeConfig()
         box.agentHome.login.writeText("{}\n")
-        val folder = box.issueFolder(ctx).also { made.add(it.root) }
+        val folder = box.issueFolder(ctx).also { tempFolders.add(it.root) }
         box.prepare(folder, reviewed = null, workspace = workspace)
 
         val output = zsh(box.agent(ctx, folder), box.environment(ctx, env, folder), "codex.txt")
@@ -163,7 +163,7 @@ class ZshHeredocSeatbeltTest {
     @Test
     fun `an ACP agent's heredoc writes its text`() {
         // What the acp runner gives an agent of no preset: a `loop-agy-` folder and no needs of its own.
-        val temp = Files.createTempDirectory("loop-agy-heredoc-").toRealPath().also { made.add(it) }
+        val temp = Files.createTempDirectory("loop-agy-heredoc-").toRealPath().also { tempFolders.add(it) }
         val launch = SandboxLaunch(runnerSandbox.sandbox, runnerSandbox.agent(ctx, RunnerProcess(temp)))
 
         val output = zsh(launch, runnerSandbox.environment(ctx, env, temp), "acp.txt")
