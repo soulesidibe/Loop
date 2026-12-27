@@ -736,7 +736,7 @@ class AcpRunner internal constructor(
                         return fail(null, "port_exit: no exit code, no turn result")
                     }
                     when (val event = next.getOrThrow()) {
-                        is ProcessEvent.Started -> Unit
+                        is ProcessEvent.Started, is ProcessEvent.Ended -> Unit
                         is ProcessEvent.SpawnFailed -> {
                             if (live === process) live = null
                             val sandboxFailed =

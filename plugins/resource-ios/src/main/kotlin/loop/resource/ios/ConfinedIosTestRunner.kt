@@ -674,7 +674,7 @@ public class ConfinedIosTestRunner(
                         }
                         is ProcessEvent.Exited -> exitCode = event.exitCode
                         is ProcessEvent.SpawnFailed -> spawnFailed = event.message
-                        is ProcessEvent.Started -> Unit
+                        is ProcessEvent.Started, is ProcessEvent.Ended -> Unit
                     }
                 }
             } != null
