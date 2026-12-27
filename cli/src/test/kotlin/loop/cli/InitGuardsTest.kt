@@ -281,7 +281,7 @@ internal class InitGuardsTest : InitCommandFixture() {
         files("go.mod" to GO_MOD, "add_test.go" to GO_TEST)
         gitRepository()
 
-        val result = init(stdin = "\nmake check\n\n\n", terminal = true)
+        val result = init(stdin = "\nmake check\n\n\n", terminal = true).joined()
 
         val block = verifyBlock()
         assertContains(block, "        # For tests in a language that Loop does not know, see https://github.com/soulesidibe/Loop")
@@ -291,7 +291,7 @@ internal class InitGuardsTest : InitCommandFixture() {
         assertFalse("To turn on the test guards" in result.stdout, result.output)
         assertLoads(MAC)
 
-        val all = init("--force", stdin = "\nmake check\nexample.com\nTOOL_CACHE_DIR\n", terminal = true)
+        val all = init("--force", stdin = "\nmake check\nexample.com\nTOOL_CACHE_DIR\n", terminal = true).joined()
         assertFalse("Not set up yet" in all.stdout, all.output)
     }
 

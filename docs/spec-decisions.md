@@ -5103,11 +5103,11 @@ Tests: `InitGitHubAppTest.kt`, `SavedGitHubAppsTest.kt`, `GitHubAppCreateCommand
 
 ### The styles of the terminal output (extension, Loop-645)
 
-The output of Loop had no color and almost no space. A `fail` line looked the same as an `ok` line. Now a command can print its text with space and styles. `loop doctor` is the first command that does this.
+The output of Loop had no color and almost no space. A `fail` line looked the same as an `ok` line. Now a command can print its text with space and styles. `loop doctor`, `loop init` and `loop github-app create` do this.
 
 **One place.** `TerminalText.kt` in `cli` holds the styles, the symbols, the empty lines and the line breaks. No other file names a color.
 
-**Only at a terminal.** A script can read the output of `loop doctor`. So in a pipe or a file, the output is the same as before, byte for byte. The terminal library, mordant, adds color to a pipe when `FORCE_COLOR` is set. So Loop also checks that the output is a terminal. With `NO_COLOR`, or on a `dumb` terminal, the space and the symbols stay and the colors go.
+**Only at a terminal.** A script can read the output of a command. So in a pipe or a file, the output is the same as before, byte for byte. The terminal library, mordant, adds color to a pipe when `FORCE_COLOR` is set. So Loop also checks that the output is a terminal. With `NO_COLOR`, or on a `dumb` terminal, the space and the symbols stay and the colors go.
 
 The error lines that Loop writes itself stay plain, because Loop cannot tell if stderr goes to a file. The command line library writes the usage errors and `--help`, and it has its own colors.
 
@@ -5125,7 +5125,13 @@ At a terminal, the redactor reads the whole line first. Then Loop removes the es
 
 **The parts in `loop init`.** `loop init` asks the doctor to print the lines of the parts after the next steps. Only the doctor knows each secret that it read, so the lines do not go through `loop init`.
 
-The tests are in `TerminalTextTest.kt`, `LiveLineTest.kt` and `DoctorOutputTest.kt`.
+**The commands that ask and explain.** `Page.kt` prints the texts of `loop init` and `loop github-app create`. The commands give it each text once, with what the text is: a warning, a question, a step or a line to copy. In a pipe, it prints the plain line. At a terminal, it gives the text its place and its style. The words are the same in both, but the terminal also gets titles and the numbers of the steps. The `WORKFLOW.md` that `loop init` writes is the same too.
+
+**Secrets of `loop init`.** Before, some lines of these commands did not go through a redactor. Now each line on stdout does, in a pipe too. `Page.kt` asks for the redactor at each line, since Loop learns the key of the App during the command.
+
+**The waits of `loop init`.** The live line also shows while Loop reads the project, and while it waits for the App or for its installation. A line that Loop prints during a wait goes above it.
+
+The tests are in `TerminalTextTest.kt`, `LiveLineTest.kt`, `DoctorOutputTest.kt`, `PageTest.kt` and `InitOutputTest.kt`. The files in `cli/src/test/resources/piped-output` hold whole outputs in a pipe, from before the new look.
 
 ## Spec changes log
 

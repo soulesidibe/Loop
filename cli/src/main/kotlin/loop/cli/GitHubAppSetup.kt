@@ -57,6 +57,12 @@ internal class LocalGitHubApp(
     val stored: StoredKey,
 )
 
+/** The wait for the click of the user on GitHub. */
+private object WaitForApp : LiveStep {
+    override val text = "Waiting for the App"
+    override val slow = "click Create GitHub App in your browser"
+}
+
 /** What `loop github-app create` and `loop init` ask of [GitHubAppSetup.create]. */
 internal class GitHubAppRequest(
     /** The account that owns the workflow's repository, null when no workflow names one. */
@@ -94,7 +100,8 @@ internal class GitHubAppSetup(
     private val browse: (String) -> Boolean,
     private val timeout: Duration,
     private val scope: RedactorScope,
-    private val say: (String) -> Unit,
+    private val page: Page,
+    /** Where a line goes that is not on what the command made. */
     private val warn: (String) -> Unit,
 ) {
     private val saved = SavedGitHubApps(host.loopHome.resolve(KEY_FOLDER))
@@ -117,28 +124,30 @@ internal class GitHubAppSetup(
                 fail("port ${request.port} on ${ManifestCallback.HOST} is in use, pass another --port")
             }
         val again = if (request.fromInit) "try again" else "run this command again"
-        return callback.use { page ->
+        return callback.use { local ->
             val form =
                 ManifestCallback.formPage(
-                    GitHubAppManifest.formUrl(madeIn, page.state),
-                    GitHubAppManifest.manifest(appName, page.callbackUrl),
+                    GitHubAppManifest.formUrl(madeIn, local.state),
+                    GitHubAppManifest.manifest(appName, local.callbackUrl),
                 )
-            tellWhereToGo(page, request.noBrowser)
+            tellWhereToGo(local, request.noBrowser)
             var outcome: Result<MadeGitHubApp>? = null
             val answer =
-                page.await(timeout, form) { code ->
-                    learn(CODE_NAME, code)
-                    val made =
-                        try {
-                            Result.success(make(code, madeIn ?: owner, madeIn != null, keychain, again))
-                        } catch (e: GitHubAppFailure) {
-                            Result.failure(e)
-                        }
-                    outcome = made
-                    made.fold(
-                        { ManifestCallback.Answer.Redirect(GitHubAppManifest.installUrl(it.app.slug)) },
-                        { ManifestCallback.Answer.Failed("Loop did not keep the App: ${(it as GitHubAppFailure).sentence}.") },
-                    )
+                page.during(WaitForApp) {
+                    local.await(timeout, form) { code ->
+                        learn(CODE_NAME, code)
+                        val made =
+                            try {
+                                Result.success(make(code, madeIn ?: owner, madeIn != null, keychain, again))
+                            } catch (e: GitHubAppFailure) {
+                                Result.failure(e)
+                            }
+                        outcome = made
+                        made.fold(
+                            { ManifestCallback.Answer.Redirect(GitHubAppManifest.installUrl(it.app.slug)) },
+                            { ManifestCallback.Answer.Failed("Loop did not keep the App: ${(it as GitHubAppFailure).sentence}.") },
+                        )
+                    }
                 }
             val done = outcome
             if (done == null && answer == null) {
@@ -172,7 +181,7 @@ internal class GitHubAppSetup(
                 fail("cannot tell whether $owner is an organization: ${e.sentence()}$hint")
             }
         if (kind != GitHubAppManifest.OwnerKind.Organization) return null
-        say("$owner is an organization, so the App is made in it. Its owners must let you make Apps there.")
+        page.say("$owner is an organization, so the App is made in it. Its owners must let you make Apps there.")
         return owner
     }
 
@@ -181,7 +190,7 @@ internal class GitHubAppSetup(
         if (!InitCommand.isMac(host)) return false
         val worst = SERVICE_PREFIX + "x".repeat(GitHubAppManifest.MAX_NAME)
         if (!host.keychain.fits(worst, WORST_KEY_BYTES)) {
-            say("Loop's keychain file ${host.keychain.file} has too long a path for an App key, so the key goes to a file.")
+            page.say("Loop's keychain file ${host.keychain.file} has too long a path for an App key, so the key goes to a file.")
             return false
         }
         host.keychain.create().getOrElse { fail("Loop's keychain file cannot take the App's key: ${it.sentence()}") }
@@ -189,19 +198,22 @@ internal class GitHubAppSetup(
     }
 
     private fun tellWhereToGo(
-        page: ManifestCallback,
+        callback: ManifestCallback,
         noBrowser: Boolean,
     ) {
         when {
             overSsh() -> {
-                say("This is an SSH session, so open the page from your own computer. Forward its port first:")
-                say("  ssh -L ${page.port}:${ManifestCallback.HOST}:${page.port} <this machine>")
-                say("Then open ${page.link} in your browser.")
+                page.say("This is an SSH session, so open the page from your own computer. Forward its port first:")
+                page.copy("  ssh -L ${callback.port}:${ManifestCallback.HOST}:${callback.port} <this machine>")
+                page.say("Then open ${callback.link} in your browser.")
             }
-            !noBrowser && browse(page.link) -> say("Opened ${page.link} in your browser. Check the name and click Create GitHub App.")
-            else -> say("Open ${page.link} in your browser, check the name and click Create GitHub App.")
+            !noBrowser &&
+                browse(
+                    callback.link,
+                ) -> page.say("Opened ${callback.link} in your browser. Check the name and click Create GitHub App.")
+            else -> page.say("Open ${callback.link} in your browser, check the name and click Create GitHub App.")
         }
-        say("Loop waits up to ${timeout.inWholeMinutes} minutes.")
+        page.quiet("Loop waits up to ${timeout.inWholeMinutes} minutes.")
     }
 
     /** Whether Loop opens pages in the browser itself: not with [noBrowser], nor over SSH, where the browser is elsewhere. */
@@ -279,7 +291,7 @@ internal class GitHubAppSetup(
             val key = keyAt(place) ?: continue
             val info = accepted(clientId, key) ?: continue
             refusal(info, owner)?.let { fail(it) }
-            say("Loop has the key of the App ${info.slug} on this machine already.")
+            page.say("Loop has the key of the App ${info.slug} on this machine already.")
             warnExtra(info)
             return local(info, key, place).also(::remember)
         }
@@ -299,7 +311,7 @@ internal class GitHubAppSetup(
                 fail("Loop could not save the App's key: ${e.sentence()}")
             }
         val where = if (stored is StoredKey.InKeychain) "in Loop's keychain file" else "in a file that only you can read"
-        say("Stored the key of the App ${info.slug} $where. Delete $file now.")
+        page.say("Stored the key of the App ${info.slug} $where. Delete $file now.")
         return local(info, key, stored).also(::remember)
     }
 

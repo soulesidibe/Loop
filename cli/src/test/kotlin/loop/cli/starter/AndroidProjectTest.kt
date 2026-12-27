@@ -243,7 +243,7 @@ internal class AndroidProjectTest : InitCommandFixture() {
         assertContains(check.protectedPaths, "**/*.m")
         assertContains(check.protectedPaths, "**/*.mm")
         assertContains(
-            AutoMergeQuestion.nextSteps(check),
+            XcodeProject.nextSteps(check, autoMerge = true),
             "The check does not build the Xcode project at the top, so a change to a Swift, Objective-C, interface or settings file waits for you.",
         )
     }

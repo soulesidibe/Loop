@@ -528,7 +528,7 @@ class DoctorRunnerChecksTest {
     }
 
     @Test
-    fun `Loop-645 the agent tools check ends before those of the runner start, and its line keeps its place after them`() {
+    fun `Loop-645 the step of the agent tools comes before the one of the agent CLI, and their lines keep the order of before`() {
         workflow("codex-app-server", "codex: {}", sandbox = "seatbelt")
         fakeCodex()
         val launcher = root.resolve("install/bin").createDirectories().resolve("loop")
@@ -539,13 +539,12 @@ class DoctorRunnerChecksTest {
         val piped = doctor(launcher = launcher, runnerSandbox = sandbox)
         val shown = doctor(launcher = launcher, runnerSandbox = sandbox, extraEnv = mapOf("TERM" to "xterm"), atTerminal = true)
 
+        val lines = listOf("workflow", "runner codex-app-server cli", "runner codex-app-server sign in", "agent tools", "disk")
         for (output in listOf(piped.stdout, shown.stdout)) {
-            val places =
-                listOf(" workflow", "runner codex-app-server cli", "runner codex-app-server sign in", "agent tools", " disk").map {
-                    output.indexOf(it)
-                }
-            assertEquals(places.sorted(), places, output)
-            assertFalse(-1 in places, output)
+            // After its sign, so the text of a live line is no match.
+            val names = lines.joinToString("|") { Regex.escape(it) }
+            val found = Regex("(?:ok|warn|fail|[✓▲✗]) +($names)(?::|  )").findAll(output).map { it.groupValues[1] }.toList()
+            assertEquals(lines, found, output)
         }
         val steps =
             listOf(

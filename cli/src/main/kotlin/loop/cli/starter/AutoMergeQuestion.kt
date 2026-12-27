@@ -44,7 +44,7 @@ internal class AutoMergeQuestion(
             listOf(
                 "If your check or the command of a criterion fails, or a test is lost, the work goes back to the agent. Any other " +
                     "result waits for you, with the reason on the issue.",
-                "The risk: a wrong change can pass all of this, above all when your tests are weak. A change with no new test can " +
+                RISK + "a wrong change can pass all of this, above all when your tests are weak. A change with no new test can " +
                     "be rated low.",
                 "A merge also starts what your repository runs on a push to $base, such as a deployment.",
                 when (tracker) {
@@ -107,11 +107,11 @@ internal class AutoMergeQuestion(
                 "Auto merge is held: each result waits for you until guards.deny is on in ${InitCommand.WORKFLOW}. The file says how.",
             )
 
-        /** The last lines after a yes: the iOS code that the [check] does not build, and the build files Loop does not know. */
-        fun nextSteps(check: StarterCheck): List<String> = XcodeProject.nextSteps(check, autoMerge = true) + unknownFiles(check)
+        /** How the line on the risk starts. */
+        const val RISK = "The risk: "
 
-        /** The line on the build files that Loop does not know, or none for a [check] whose tool it knows. */
-        private fun unknownFiles(check: StarterCheck): List<String> =
+        /** After a yes, the line on the build files that Loop does not know, or none for a [check] whose tool it knows. */
+        fun unknownFiles(check: StarterCheck): List<String> =
             when {
                 !check.custom -> emptyList()
                 check.typeFiles ->

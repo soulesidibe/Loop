@@ -13,6 +13,12 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
+/** The wait for the user who installs the App on GitHub. */
+private object WaitForInstallation : LiveStep {
+    override val text = "Waiting for the installation"
+    override val slow = "press Enter to go on without it"
+}
+
 /** What `loop init` reaches outside this process to set up a GitHub App; tests give fakes. */
 class GitHubAppTools(
     internal val transport: GitHubTransport = JdkGitHubTransport(),
@@ -60,15 +66,19 @@ internal class InitGitHubApp(
 ) {
     /** The terminal of `loop init`. */
     interface Terminal {
-        fun say(line: String)
+        val page: Page
 
-        /** Prints [question] and gives the typed line, trimmed, null at the end of the input. */
-        fun ask(question: String): String?
+        /** Prints [question] with its [default] and gives the typed line, trimmed, null at the end of the input. */
+        fun ask(
+            question: String,
+            default: String? = null,
+        ): String?
 
         /** Forgets what was typed before now. */
         fun dropTypedAhead()
     }
 
+    private val page = terminal.page
     private val owner = repo.substringBefore('/')
 
     /** The App of [old] when the new file can name it as it is. A `keychain:` reference means nothing off macOS. */
@@ -77,9 +87,9 @@ internal class InitGitHubApp(
 
     /** With `--no-github-app`. */
     fun refused(): StarterApp? {
-        terminal.say("Loop posts with your token, because of --no-github-app, so GitHub does not notify you of what Loop writes.")
-        if (old?.literalKey == true) terminal.say("${notKept()}.")
-        if (old != null) terminal.say("The GitHub App ${old.clientId} stays on GitHub.")
+        page.say("Loop posts with your token, because of --no-github-app, so GitHub does not notify you of what Loop writes.")
+        if (old?.literalKey == true) page.warn("${notKept()}.")
+        if (old != null) page.say("The GitHub App ${old.clientId} stays on GitHub.")
         return null
     }
 
@@ -89,7 +99,7 @@ internal class InitGitHubApp(
         if (app != null) return app
         when {
             old == null ->
-                terminal.say(
+                page.say(
                     "GitHub does not notify you of what Loop writes with your token. To change this, run loop init --force at a " +
                         "terminal and take the GitHub App at the last question.",
                 )
@@ -100,23 +110,21 @@ internal class InitGitHubApp(
     }
 
     fun ask(): StarterApp? {
-        // On macOS, the auto merge question before ends with an empty line.
-        if (!InitCommand.isMac(host)) terminal.say("")
-        text().forEach(terminal::say)
+        page.text(text(), titled = true)
         terminal.dropTypedAhead()
         while (true) {
-            when (terminal.ask(QUESTION)?.lowercase()) {
+            when (terminal.ask(QUESTION, "yes")?.lowercase()) {
                 null -> {
-                    terminal.say("No answer.")
+                    page.warn("No answer.")
                     return unasked()
                 }
                 "", "yes", "y" -> return if (kept != null) keepAsked(kept) else make()
                 "no", "n" -> {
-                    terminal.say("Loop posts with your token, so GitHub does not notify you of what Loop writes.")
+                    page.say("Loop posts with your token, so GitHub does not notify you of what Loop writes.")
                     return null
                 }
                 "existing" -> return existing()
-                else -> terminal.say("Answer yes, no or existing.")
+                else -> page.again("Answer yes, no or existing.")
             }
         }
     }
@@ -153,7 +161,7 @@ internal class InitGitHubApp(
     }
 
     private fun tokenInstead(reason: String) {
-        terminal.say("$reason. So Loop posts with your token, and GitHub does not notify you of what Loop writes.")
+        page.warn("$reason. So Loop posts with your token, and GitHub does not notify you of what Loop writes.")
     }
 
     // The App of the file before.
@@ -169,11 +177,11 @@ internal class InitGitHubApp(
         approvers: List<String>,
     ): StarterApp? {
         if (approvers.isEmpty()) return null
-        terminal.say("Loop keeps posting as the GitHub App ${app.clientId}, and notifies ${approvers.shown()}.")
+        page.say("Loop keeps posting as the GitHub App ${app.clientId}, and notifies ${approvers.shown()}.")
         val reference = app.reference.orEmpty()
         val file = setup.savedFile(app.clientId).takeIf { reference == "$" + GitHubAppSetup.KEY_VARIABLE }
         val installUrl = setup.missingInstallation(app.clientId, reference, repo)
-        if (installUrl != null) terminal.say("The App is not installed on $repo yet.")
+        if (installUrl != null) page.warn("The App is not installed on $repo yet.")
         return StarterApp(app.clientId, reference, approvers, file, installUrl)
     }
 
@@ -186,7 +194,7 @@ internal class InitGitHubApp(
     private fun make(): StarterApp? {
         val saved = setup.savedOf(owner)
         if (saved != null) {
-            when (yes("Use the GitHub App ${saved.slug} that you already made, yes or no [yes]: ")) {
+            when (yes("Use the GitHub App ${saved.slug} that you already made, yes or no")) {
                 true -> return ready(saved, openPage = true)
                 null -> {
                     tokenInstead("No answer")
@@ -220,29 +228,30 @@ internal class InitGitHubApp(
             byLevel.entries.joinToString("; ") { (level, names) ->
                 "${if (level == "write") "read and write" else level} for ${names.joinToString(", ")}"
             }
-        listOf(
-            "",
-            "What you do on GitHub:",
-            "",
-            "  1. Create the App. $named.",
-            "     You set no permission: Loop asks for the ones that it needs.",
-            "     They are $permissions.",
-            "     Click Create GitHub App.",
-            "",
-            "  2. Install the App. GitHub opens this page next.",
-            "     ${selectRepository()}",
-            "",
-            "  3. Come back here. Loop sees the installation, then writes the settings in ${InitCommand.WORKFLOW}.",
-            "",
-        ).forEach(terminal::say)
+        page.title("What you do on GitHub")
+        page.steps(
+            listOf(
+                Step(
+                    "Create the App. $named.",
+                    listOf(
+                        "You set no permission: Loop asks for the ones that it needs.",
+                        "They are $permissions.",
+                        "Click Create GitHub App.",
+                    ),
+                    named = true,
+                ),
+                Step("Install the App. GitHub opens this page next.", listOf(selectRepository()), named = true),
+                Step("Come back here. Loop sees the installation, then writes the settings in ${InitCommand.WORKFLOW}.", named = true),
+            ),
+        )
         terminal.dropTypedAhead()
         val action = if (setup.opensBrowser(noBrowser)) "open GitHub" else "get the link"
         while (true) {
-            when (terminal.ask("Press Enter to $action, or type token to go on with your token: ")?.lowercase()) {
+            when (terminal.ask("Press Enter to $action, or type token to go on with your token")?.lowercase()) {
                 "" -> return
                 null -> throw TokenChosen("No answer")
                 "token", "no", "n" -> throw TokenChosen("No App was made")
-                else -> terminal.say("Press Enter, or type token.")
+                else -> page.again("Press Enter, or type token.")
             }
         }
     }
@@ -257,15 +266,14 @@ internal class InitGitHubApp(
     private fun existing(): StarterApp? =
         untilDone {
             val default = old?.clientId
-            val shown = default?.let { " [$it]" }.orEmpty()
-            val typed = terminal.ask("Client ID of the App, from its page in the developer settings of GitHub$shown: ")
+            val typed = terminal.ask("Client ID of the App, from its page in the developer settings of GitHub", default)
             val clientId = typed?.ifEmpty { default } ?: throw GitHubAppFailure("no client ID was given")
             ready(setup.existing(clientId, owner, ::askKeyFile), openPage = true)
         }
 
     /** The file that the user names, as typed or as a terminal writes a dropped file. */
     private fun askKeyFile(): Path? {
-        val typed = terminal.ask("Path of a private key of the App, the .pem file that its page makes: ")?.ifEmpty { null } ?: return null
+        val typed = terminal.ask("Path of a private key of the App, the .pem file that its page makes")?.ifEmpty { null } ?: return null
         val quoted = typed.length > 1 && typed.first() == typed.last() && typed.first() in "'\""
         val path = if (quoted) typed.drop(1).dropLast(1) else ESCAPED.replace(typed, "$1")
         return try {
@@ -281,11 +289,11 @@ internal class InitGitHubApp(
             try {
                 return attempt()
             } catch (e: GitHubAppFailure) {
-                terminal.say("The GitHub App is not set up: ${e.sentence}.")
+                page.failed("The GitHub App is not set up: ${e.sentence}.")
             }
             terminal.dropTypedAhead()
             if (!again()) {
-                terminal.say("Loop posts with your token, so GitHub does not notify you of what Loop writes.")
+                page.say("Loop posts with your token, so GitHub does not notify you of what Loop writes.")
                 return null
             }
         }
@@ -293,10 +301,10 @@ internal class InitGitHubApp(
 
     private fun again(): Boolean {
         while (true) {
-            when (terminal.ask("Try again, or go on with your token, again or token [again]: ")?.lowercase()) {
+            when (terminal.ask("Try again, or go on with your token, again or token", "again")?.lowercase()) {
                 null, "token" -> return false
                 "", "again" -> return true
-                else -> terminal.say("Answer again or token.")
+                else -> page.again("Answer again or token.")
             }
         }
     }
@@ -304,11 +312,11 @@ internal class InitGitHubApp(
     /** Null at the end of the input. */
     private fun yes(question: String): Boolean? {
         while (true) {
-            when (terminal.ask(question)?.lowercase()) {
+            when (terminal.ask(question, "yes")?.lowercase()) {
                 "", "yes", "y" -> return true
                 "no", "n" -> return false
                 null -> return null
-                else -> terminal.say("Answer yes or no.")
+                else -> page.again("Answer yes or no.")
             }
         }
     }
@@ -324,7 +332,7 @@ internal class InitGitHubApp(
             tokenInstead("Loop has no GitHub login to notify. The App ${app.slug} stays, and loop init --force offers it again")
             return null
         }
-        terminal.say("Loop posts as ${app.slug}[bot], and notifies ${approvers.shown()}.")
+        page.say("Loop posts as ${app.slug}[bot], and notifies ${approvers.shown()}.")
         return StarterApp(
             clientId = app.clientId,
             privateKey = app.stored.reference,
@@ -343,31 +351,30 @@ internal class InitGitHubApp(
         try {
             if (!setup.isInstalled(app, repo)) {
                 val opens = openPage && setup.opensBrowser(noBrowser)
-                terminal.say("")
-                terminal.say("Now install the App ${app.slug} on $repo at $url")
-                terminal.say(selectRepository())
+                page.say("Now install the App ${app.slug} on $repo at $url")
+                page.say(selectRepository())
                 // GitHub shows the settings of an installation in place of the install page.
                 if (openPage) {
-                    terminal.say("If $owner has the App already, add ${repo.substringAfter('/')} to its repositories, and click Save.")
+                    page.say("If $owner has the App already, add ${repo.substringAfter('/')} to its repositories, and click Save.")
                 }
                 if (opens) {
                     if (!opened(app)) {
-                        terminal.say("The App is not installed on $repo yet.")
+                        page.warn("The App is not installed on $repo yet.")
                         return false
                     }
                 }
-                terminal.say("Loop waits up to ${tools.installTimeout.inWholeMinutes} minutes. Press Enter to go on without the wait.")
+                page.quiet("Loop waits up to ${tools.installTimeout.inWholeMinutes} minutes. Press Enter to go on without the wait.")
                 terminal.dropTypedAhead()
-                if (!waited(app)) {
-                    terminal.say("The App is not installed on $repo yet.")
+                if (!page.during(WaitForInstallation) { waited(app) }) {
+                    page.warn("The App is not installed on $repo yet.")
                     return false
                 }
             }
         } catch (e: TrackerError) {
-            terminal.say("Loop cannot tell whether the App is installed on $repo: ${e.sentence()}.")
+            page.warn("Loop cannot tell whether the App is installed on $repo: ${e.sentence()}.")
             return false
         }
-        terminal.say("The App ${app.slug} is installed on $repo.")
+        page.done("The App ${app.slug} is installed on $repo.")
         return true
     }
 
@@ -375,13 +382,13 @@ internal class InitGitHubApp(
     private fun opened(app: LocalGitHubApp): Boolean {
         terminal.dropTypedAhead()
         while (true) {
-            when (terminal.ask("Press Enter to open this page, or type later to install the App later: ")?.lowercase()) {
+            when (terminal.ask("Press Enter to open this page, or type later to install the App later")?.lowercase()) {
                 "" -> {
                     setup.openInstallPage(app.slug)
                     return true
                 }
                 null, "later" -> return false
-                else -> terminal.say("Press Enter, or type later.")
+                else -> page.again("Press Enter, or type later.")
             }
         }
     }
@@ -402,20 +409,19 @@ internal class InitGitHubApp(
     /** The logins to notify, asked with [person] or the login of `gh` as the default, empty at the end of the input. */
     private fun login(person: String?): List<String> {
         val default = person ?: tools.login(host)?.let { WorkflowGitHubApps.logins(listOf(it)).firstOrNull() }
-        val shown = default?.let { " [$it]" }.orEmpty()
         while (true) {
-            val typed = terminal.ask("Your GitHub login, which Loop notifies$shown: ") ?: return emptyList()
+            val typed = terminal.ask("Your GitHub login, which Loop notifies", default) ?: return emptyList()
             if (typed.isEmpty() && default != null) return listOf(default)
             val logins = WorkflowGitHubApps.logins(typed.split(',').map { it.trim().removePrefix("@") })
             if (logins.isNotEmpty()) return logins
-            terminal.say("Answer with a GitHub login, such as octocat.")
+            page.again("Answer with a GitHub login, such as octocat.")
         }
     }
 
     private fun List<String>.shown(): String = joinToString(", ") { "@$it" }
 
     private companion object {
-        const val QUESTION = "Let GitHub notify you when Loop needs you, yes, no or existing [yes]: "
+        const val QUESTION = "Let GitHub notify you when Loop needs you, yes, no or existing"
 
         /** A space that a terminal escapes in the path of a dropped file. */
         val ESCAPED = Regex("""\\(.)""")

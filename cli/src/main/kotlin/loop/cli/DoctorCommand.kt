@@ -383,10 +383,7 @@ class DoctorCommand(
         }
         report.worked()
         // The parts of `loop init` come after its next steps, so the result stays with the checks.
-        if (text.laidOut && partsHeld) {
-            result()
-            echo()
-        }
+        if (text.laidOut && partsHeld) result()
         if (!text.laidOut) {
             report.lines.forEach { echo(report.hide(it.render())) }
             echo(summary(failed, warned))

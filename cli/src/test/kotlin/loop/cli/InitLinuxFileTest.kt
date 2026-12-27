@@ -36,7 +36,7 @@ internal class InitLinuxFileTest : InitCommandFixture() {
         gitRepository()
         repo.git("branch", "-m", "trunk")
 
-        val result = init(osName = LINUX, stdin = "\nzig build test\n", terminal = true)
+        val result = init(osName = LINUX, stdin = "\nzig build test\n", terminal = true).joined()
 
         assertEquals(0, result.statusCode, result.output)
         assertEquals(saved("unknown-tool.md"), written())

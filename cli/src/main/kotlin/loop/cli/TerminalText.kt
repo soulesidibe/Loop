@@ -95,6 +95,8 @@ internal class TerminalText(
     private val symbols: Boolean = true,
     /** The line under the text while the command works. */
     private val live: LiveLine? = null,
+    /** Prints with no line break after it, for a question. */
+    private val prompt: (String) -> Unit = {},
     private val print: (String) -> Unit,
 ) {
     /** Whether a person reads the output. mordant alone would also color a pipe, with `FORCE_COLOR` for example. */
@@ -118,6 +120,74 @@ internal class TerminalText(
         text: String,
         look: Look? = null,
     ) = paragraph(listOf(Span(safe(text), look)))
+
+    /** [text] as a paragraph, its links and its commands styled, and with [label] the start of it: up to a colon, a comma or a period. */
+    fun sentence(
+        text: String,
+        label: Look? = null,
+    ) = paragraph(spans(text, label))
+
+    /** [text] right under what the user typed. */
+    fun under(text: String) = put(Block(MARGIN + 2, Span(""), spans(text)))
+
+    fun list(items: List<String>) {
+        space()
+        put(*items.map { Block(MARGIN, Span("- "), spans(it)) }.toTypedArray())
+        space()
+    }
+
+    /** [steps] with a number each. */
+    fun steps(steps: List<Step>) {
+        val width = "${steps.size}. ".length
+        steps.forEachIndexed { index, step ->
+            space()
+            val first = Block(MARGIN, Span("${index + 1}. ".padStart(width)), spans(step.text, Look.STRONG.takeIf { step.named }))
+            put(first, *step.under.map { Block(MARGIN + width, Span(""), spans(it)) }.toTypedArray())
+            step.copy?.let { copy(listOf(it)) }
+        }
+        space()
+    }
+
+    /** [lines] as they are, from the first column and never broken, since the user copies them. */
+    fun copy(lines: List<String>) {
+        space()
+        put(lines.map { safe(it) })
+        space()
+    }
+
+    /** [question] with its [default], and the cursor after it. */
+    fun ask(
+        question: String,
+        default: String?,
+    ) {
+        val end = default?.let { " [$it]" }.orEmpty() + ":"
+        val whole = question + end
+        val spans = if (changes(whole)) listOf(Span(safe(whole))) else listOf(Span(flat(visible(question), false), Look.STRONG), Span(end))
+        val lines = lines(listOf(Block(MARGIN, Span("? ", Look.COMMAND), spans)))
+        space()
+        if (lines.size > 1) put(lines.dropLast(1))
+        if (spaced) print("")
+        spaced = false
+        prompt(lines.last() + " ")
+    }
+
+    /** [text] for a sentence, or as one text with no style when the redactor changes it. */
+    private fun spans(
+        text: String,
+        label: Look? = null,
+    ): List<Span> {
+        if (changes(text)) return listOf(Span(safe(text)))
+        val shown = flat(visible(text), false)
+        val end = if (label == null) 0 else LABEL_END.find(shown)?.let { it.range.first + 1 } ?: shown.length
+        return listOf(Span(shown.take(end), label)) +
+            marked(shown.drop(end), null, LINK, BACKQUOTED, SHELL, GIT_CONFIG, LOOP, BUTTON, ANSWER)
+    }
+
+    /** Whether the redactor finds a secret in [text], as it is or as a terminal would show it. */
+    private fun changes(
+        text: String,
+        oneLine: Boolean = false,
+    ): Boolean = visible(text).let { seen -> listOf(text, seen, flat(seen, oneLine)) }.any { redact(it) != it }
 
     /** How many checks failed, warned and passed, none of them named when it is 0, and how long they [took]. */
     fun result(
@@ -170,16 +240,20 @@ internal class TerminalText(
         return listOfNotNull(first, fix?.let { Block(first.textAt, arrow, it) })
     }
 
-    private fun put(vararg blocks: Block) {
+    private fun put(vararg blocks: Block) = put(lines(blocks.toList()))
+
+    private fun lines(blocks: List<Block>): List<String> {
         val width = width()
-        val lines =
-            blocks.flatMap { block ->
-                lines(block.spans, width - block.textAt).mapIndexed { index, line ->
-                    if (index > 0) return@mapIndexed " ".repeat(block.textAt) + line
-                    val lead = block.lead.text.trimEnd()
-                    " ".repeat(block.at) + (block.lead.look?.invoke(lead) ?: lead) + block.lead.text.drop(lead.length) + line
-                }
+        return blocks.flatMap { block ->
+            lines(block.spans, width - block.textAt).mapIndexed { index, line ->
+                if (index > 0) return@mapIndexed " ".repeat(block.textAt) + line
+                val lead = block.lead.text.trimEnd()
+                " ".repeat(block.at) + (block.lead.look?.invoke(lead) ?: lead) + block.lead.text.drop(lead.length) + line
             }
+        }
+    }
+
+    private fun put(lines: List<String>) {
         // The terminal gets them at once, so the live line is drawn again only after the last one.
         val print = {
             if (spaced) print("")
@@ -386,6 +460,19 @@ internal class TerminalText(
                     """)(?![\w-])(?: --[a-z][a-z-]*| <[a-z-]+>| [a-z][\w-]*:[\w-]*\w)*+""",
                 ).let(::Regex),
             )
+
+        /** Where the label of a sentence ends, before the space. */
+        private val LABEL_END = Regex("[:,.] ")
+
+        /** The commands of other tools in the texts of `loop init`, which a person copies. */
+        private val SHELL = Mark(Look.COMMAND, Regex("sudo add-apt-repository .* install git|export [A-Z_]+=<token>"))
+
+        /** What the user clicks on GitHub. */
+        private val BUTTON =
+            Mark(Look.STRONG, Regex("(?<=[Cc]lick )(?:Create GitHub App|Install|Save)|(?<=Choose )Only select repositories"))
+
+        /** The answers that the text of a question explains. */
+        private val ANSWER = Mark(Look.STRONG, Regex("^(?:yes|existing)(?= (?:makes|keeps|takes) )|(?<=[.] )no(?= keeps your token)"))
 
         /** The command of the fix of the git identity line. */
         private val GIT_CONFIG = Mark(Look.COMMAND, Regex("git config --global [a-zA-Z.]+ <[a-z]+>"))

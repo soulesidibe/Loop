@@ -4,6 +4,7 @@ import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
+import com.github.ajalt.mordant.rendering.AnsiLevel
 import loop.cli.starter.StarterCheck
 import loop.core.secrets.KeychainSecrets
 import loop.core.template.TemplateEngine
@@ -131,6 +132,8 @@ internal abstract class InitCommandFixture {
         iosRuntimes: () -> List<String>? = { null },
         /** What the setup of a GitHub App reaches: by default, a GitHub that does not answer and no browser. */
         gitHubApp: GitHubAppTools = NO_GITHUB,
+        /** The colors of the terminal. */
+        colors: AnsiLevel = AnsiLevel.NONE,
     ): CliktCommandTestResult {
         val host = host(osName, env, security)
         val command =
@@ -143,7 +146,19 @@ internal abstract class InitCommandFixture {
                 iosRuntimes = iosRuntimes,
                 gitHubApp = gitHubApp,
             )
-        return command.test(args.toList(), stdin = stdin, inputInteractive = terminal, outputInteractive = outputTerminal)
+        return command.test(
+            args.toList(),
+            stdin = stdin,
+            ansiLevel = colors,
+            inputInteractive = terminal,
+            outputInteractive = outputTerminal,
+        )
+    }
+
+    /** The output at a terminal with the lines that Loop broke at the width joined again, so a test finds a whole sentence. */
+    protected fun CliktCommandTestResult.joined(): CliktCommandTestResult {
+        val join = { text: String -> text.replace(Regex("(?<=\\S)\n {2,}(?=\\S)"), " ") }
+        return copy(stdout = join(stdout), output = join(output))
     }
 
     protected val workflow: Path get() = project.resolve("WORKFLOW.md")

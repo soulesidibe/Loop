@@ -57,6 +57,8 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         terminal: Boolean = true,
         tools: GitHubAppTools = tools(),
         doctor: ((Host) -> CliktCommand)? = null,
+        /** Whether a sentence that Loop breaks at the width is one line in the result. */
+        joined: Boolean = true,
     ): CliktCommandTestResult {
         project(owner)
         github.appOwner = owner
@@ -76,7 +78,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         github.awaitBrowser()
         assertEquals(0, result.statusCode, result.output)
         assertFalse(github.pem.lines()[1] in result.output + written(), "the key is shown")
-        return result
+        return if (joined) result.joined() else result
     }
 
     /** A Go project, whose check asks nothing more, with a remote of [owner]. */
@@ -165,7 +167,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
 
         val steps =
             listOf(
-                "What you do on GitHub:",
+                "What you do on GitHub",
                 "1. Create the App. Loop has filled in the name, loop-octocat.",
                 "You set no permission: Loop asks for the ones that it needs.",
                 "They are read and write for issues, pull requests, contents; read for actions, metadata.",
@@ -282,8 +284,8 @@ internal class InitGitHubAppTest : InitCommandFixture() {
             )
         }
 
-        val app = ask("yes", "", osName = LINUX, doctor = doctor)
-        val token = ask("no", osName = LINUX, doctor = doctor)
+        val app = ask("yes", "", osName = LINUX, doctor = doctor, joined = false)
+        val token = ask("no", osName = LINUX, doctor = doctor, joined = false)
 
         assertTrue(app.stdout.endsWith("\n  ● Notifications  Loop posts as a GitHub App and mentions @octocat\n"), app.output)
         // The terminal is 79 wide, and its fix is a line of its own.
@@ -352,7 +354,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
 
         assertContains(result.stdout, "The GitHub App is not set up: GitHub did not give the App: ")
         assertContains(result.stdout, "Try again, or go on with your token, again or token [again]: ")
-        assertEquals(1, Regex("What you do on GitHub:").findAll(result.stdout).count(), "explained once")
+        assertEquals(1, Regex("What you do on GitHub").findAll(result.stdout).count(), "explained once")
         assertContains(written(), "policy: human\n")
         assertApp()
     }
@@ -372,7 +374,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         project("octocat")
         github.appOwner = "mallory"
 
-        val result = init(stdin = "\n\n\nno\nyes\n\ntoken", security = security, terminal = true, gitHubApp = tools())
+        val result = init(stdin = "\n\n\nno\nyes\n\ntoken", security = security, terminal = true, gitHubApp = tools()).joined()
 
         assertContains(result.stdout, "it belongs to mallory, not to octocat")
         assertToken()
@@ -603,7 +605,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         val other = ask(args = listOf("--force", "--yes"))
         assertContains(
             other.stdout,
-            "does not use the GitHub App Iv23liExample of the file before.\nThat file held the private key of the App.",
+            "does not use the GitHub App Iv23liExample of the file before.\n\n  That file held the private key of the App.",
         )
         assertFalse(line in other.output + written())
         before(key = line)
