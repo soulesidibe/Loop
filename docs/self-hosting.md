@@ -169,7 +169,7 @@ A runner plugin built before r1-10 has no checks: `loop doctor` then prints one 
 
 #### The output at a terminal and in a pipe
 
-At a terminal, `loop doctor` prints each result as soon as its check ends. The last line has a spinner and says what the doctor does now. It shows the seconds after 1 second, and what is slow after 5 seconds.
+At a terminal, `loop doctor` prints each result as soon as its check ends. The line under the results has a spinner and says what the doctor does now. It shows the seconds after 1 second, and what is slow after 5 seconds.
 
 Each line starts with a symbol in place of the word:
 
@@ -182,10 +182,10 @@ Each line starts with a symbol in place of the word:
 | `○` | `off` |
 | `?` | `unknown` |
 
-The details of a check that passed are gray. A line that starts with `→` is a fix. The last line gives the number of checks that failed, warned and passed, and the time. In `loop init`, this line comes before the next steps. A line where Loop hides a secret has no separate fix line.
+The details of a check that passed are gray. A line that starts with `→` is a fix. When the work is done, the result line gives the number of checks that failed, warned and passed, and the time. In `loop init`, the result line comes before the next steps. A line where Loop hides a secret has no separate fix line.
 
 - To turn the colors off, set `NO_COLOR` to any value. The symbols and the spinner stay.
-- With `CI` set, or with `TERM=dumb`, there is no spinner.
+- There is no spinner when `CI` has a value other than `false`, or when `TERM` is `dumb` or not set.
 - A terminal that does not use UTF-8 gets the words, and a spinner of ASCII characters.
 
 In a pipe or a file, each check and each part is one line with no style, also when `FORCE_COLOR` is set. The examples in these docs show this form. In a script, read this form.

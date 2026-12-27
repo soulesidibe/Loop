@@ -46,8 +46,9 @@ class DoctorOutputTest {
         held: Boolean = false,
         security: Path = root.resolve("no-security"),
         runners: Result<RunnerPlugins>? = null,
+        symbols: Boolean = true,
     ): CliktCommandTestResult {
-        val doctor = command(env, rules, security, runners)
+        val doctor = command(env, rules, security, runners, symbols = symbols)
         val command = if (held) PartsHolder(doctor) else doctor
         return command.test(emptyList(), ansiLevel = terminal ?: AnsiLevel.NONE, width = WIDTH, outputInteractive = terminal != null)
     }
@@ -58,6 +59,7 @@ class DoctorOutputTest {
         security: Path = root.resolve("no-security"),
         runners: Result<RunnerPlugins>? = null,
         freeBytes: (Path) -> Long? = { 100L * 1024 * 1024 * 1024 },
+        symbols: Boolean = true,
     ): DoctorCommand {
         val processEnv =
             mapOf(
@@ -87,7 +89,7 @@ class DoctorOutputTest {
                 toolVersion = { "git version 2.50.0" },
                 freeBytes = freeBytes,
             )
-        return DoctorCommand(host, { machine }, branchRules = { _, _, _ -> rules }, symbols = { true })
+        return DoctorCommand(host, { machine }, branchRules = { _, _, _ -> rules }, symbols = { symbols })
     }
 
     /** Runs [doctor] as `loop init` does, with a line of its own before the parts. */
@@ -257,11 +259,12 @@ class DoctorOutputTest {
         val steps =
             Regex("\r {2}[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ([A-Z][^$ESC]*)")
                 .findAll(before)
-                .map { it.groupValues[1] }
+                // Without the seconds, which a slow machine adds.
+                .map { it.groupValues[1].substringBefore("  ") }
                 .distinct()
                 .toList()
         val expected = listOf("Reading the workflow", "Checking the tools", "Checking the secrets", "Checking the workflow")
-        assertEquals(expected + listOf("Starting Loop in the sandbox", "Checking the agent CLI", "Counting the tests"), steps)
+        assertEquals(expected + listOf("Checking the agent CLI", "Counting the tests"), steps)
         val all = recorder.stdout()
         // The live line is gone and the cursor is back before the last part prints.
         assertContains(all, "Checking what is on in this project")
@@ -277,10 +280,38 @@ class DoctorOutputTest {
     }
 
     @Test
+    fun `a CI job gets the layout with no live line, and a terminal with no symbols gets ASCII`() {
+        project()
+        val term = mapOf("TERM" to "xterm")
+
+        val job = doctor(env = term + ("CI" to "true"), terminal = AnsiLevel.NONE).stdout
+        val plain = doctor(env = term, terminal = AnsiLevel.NONE, symbols = false).stdout
+
+        assertContains(job, "\n  ✓ git  git version 2.50.0 at /usr/bin/git\n")
+        assertFalse(ESC in job, job)
+        assertContains(plain, "\r  | Reading the workflow$ESC[K")
+        assertContains(plain, "  ok    git  git version 2.50.0 at /usr/bin/git\n")
+        assertTrue(plain.all { it.code < 128 }, plain)
+    }
+
+    @Test
+    fun `a check that throws leaves no live line and gives the cursor back`() {
+        project()
+        val recorder = TerminalRecorder(AnsiLevel.NONE, WIDTH, inputInteractive = true, outputInteractive = true)
+        val command = command(env = mapOf("TERM" to "xterm"), freeBytes = { error("the disk broke") })
+        command.context { terminal = Terminal(ansiLevel = AnsiLevel.NONE, terminalInterface = recorder) }
+
+        runCatching { command.parse(emptyList()) }
+
+        assertContains(recorder.stdout(), "Counting the tests")
+        assertTrue(recorder.stdout().endsWith("\r$ESC[2K$ESC[?25h"), recorder.stdout().takeLast(80))
+    }
+
+    @Test
     fun `a variable of the workflow is hidden from the first line on, whatever check says it`() {
         val runners = RunnerPlugins.of(listOf(RunnerPlugins.Found(SayingProvider("it said $SECRET"), "saying.jar")))
 
-        // Without a sandbox block the startup checks fail, so the redactor of the project never exists.
+        // Without a sandbox block the startup checks fail, so no redactor learns the values of a loaded workflow.
         for (sandbox in listOf("none", null)) {
             project(token = "\$LOOP_OTHER_NAME", sandbox = sandbox)
             val env = mapOf("LOOP_OTHER_NAME" to SECRET, "TERM" to "xterm")
@@ -293,7 +324,7 @@ class DoctorOutputTest {
     }
 
     @Test
-    fun `a secret that a check read stays hidden in the lines that print after it, and in the live line`() {
+    fun `a secret of the Keychain is hidden in the lines that print after its read, whether the workflow passes or not`() {
         val security =
             root.resolve("security").also {
                 it.writeText("#!/bin/sh\n[ \"$1\" = unlock-keychain ] || echo '$SECRET'\n")
@@ -302,7 +333,7 @@ class DoctorOutputTest {
         Files.createFile(root.resolve("no-keychain"))
         val runners = RunnerPlugins.of(listOf(RunnerPlugins.Found(SayingProvider("it said $SECRET"), "saying.jar")))
 
-        // Without a sandbox block the startup checks fail, so the redactor of the project never exists.
+        // Without a sandbox block the startup checks fail.
         for ((env, sandbox) in listOf(emptyMap<String, String>() to "none", mapOf("TERM" to "xterm") to null)) {
             project(token = "keychain:doctor-item", sandbox = sandbox)
             val result = doctor(env = env, terminal = AnsiLevel.ANSI256, security = security, runners = runners)

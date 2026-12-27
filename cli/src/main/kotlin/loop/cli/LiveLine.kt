@@ -51,8 +51,7 @@ internal class LiveLine(
             val first = this.step == null
             this.step = step
             since = time.markNow()
-            // Not at each frame, since mordant can start a program to read it.
-            width = terminal.updateSize().width
+            measure()
             if (first) start()
             draw()
         }
@@ -90,10 +89,16 @@ internal class LiveLine(
                 while (!closed) {
                     ended.await(TICK.inWholeMilliseconds, TimeUnit.MILLISECONDS)
                     frame++
+                    if (frame % FRAMES_PER_MEASURE == 0) measure()
                     draw()
                 }
             }
         }
+    }
+
+    /** Reads the width, which changes when the user resizes the window. Not at each frame, since mordant can start a program for it. */
+    private fun measure() {
+        width = terminal.updateSize().width.takeIf { it > 0 } ?: UNKNOWN_WIDTH
     }
 
     private fun draw() {
@@ -125,6 +130,12 @@ internal class LiveLine(
         /** The columns before the text: the margin, the spinner and a space. */
         private const val LEAD = 4
         private val TICK = 80.milliseconds
+
+        /** About one second. */
+        private const val FRAMES_PER_MEASURE = 12
+
+        /** For a terminal that says 0. */
+        private const val UNKNOWN_WIDTH = 80
         private val SECONDS_AFTER = 1.seconds
         private val SLOW_AFTER = 5.seconds
         private const val ERASE = "\r\u001b[2K"

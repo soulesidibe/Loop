@@ -1,8 +1,12 @@
 package loop.cli
 
 import com.github.ajalt.mordant.rendering.AnsiLevel
+import com.github.ajalt.mordant.rendering.Size
 import com.github.ajalt.mordant.terminal.Terminal
+import com.github.ajalt.mordant.terminal.TerminalInterface
 import com.github.ajalt.mordant.terminal.TerminalRecorder
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -102,13 +106,81 @@ class LiveLineTest {
 
     @Test
     fun `it is never wider than the terminal, where it could not be erased`() {
-        for (width in listOf(0, 3, 10, 20, 30)) {
+        for (width in listOf(3, 10, 20, 30)) {
             val (terminal, recorder) = terminal(width)
             LiveLine(terminal, moves = true, symbols = true, time).use { live ->
                 live.show(Step.FIRST)
                 time += 6.seconds
                 live.above {}
                 assertTrue(recorder.last().length <= maxOf(width - 5, 0), "$width: ${recorder.last()}")
+            }
+        }
+    }
+
+    @Test
+    fun `a width that the terminal does not know still gives the whole text`() {
+        val (terminal, recorder) = terminal(width = 0)
+        LiveLine(terminal, moves = true, symbols = true, time).use { live ->
+            live.show(Step.FIRST)
+            live.above {}
+            assertEquals("Asking GitHub", recorder.last())
+        }
+    }
+
+    @Test
+    fun `it follows a window that gets smaller during a step`() {
+        val recorder = TerminalRecorder(AnsiLevel.NONE, 60, inputInteractive = true, outputInteractive = true)
+        val columns = AtomicInteger(60)
+        val window =
+            object : TerminalInterface by recorder {
+                override fun getTerminalSize(): Size = Size(columns.get(), 24)
+            }
+        LiveLine(Terminal(ansiLevel = AnsiLevel.NONE, terminalInterface = window), moves = true, symbols = true, time).use { live ->
+            live.show(Step.FIRST)
+            columns.set(12)
+            val end = System.nanoTime() + 20_000_000_000
+            while (recorder.last() != "Asking " && System.nanoTime() < end) Thread.sleep(20)
+            assertEquals("Asking ", recorder.last())
+        }
+    }
+
+    @Test
+    fun `a command that throws, or that a signal stops, gives the cursor back`() {
+        val (terminal, recorder) = terminal()
+        runCatching {
+            LiveLine(terminal, moves = true, symbols = true, time).use { live ->
+                live.show(Step.FIRST)
+                error("it broke")
+            }
+        }
+        assertTrue(recorder.stdout().endsWith("\r$ESC[2K$ESC[?25h"), recorder.stdout())
+
+        val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
+        val process =
+            ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), StoppedCommand::class.java.name)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+        try {
+            val output = process.inputStream.bufferedReader()
+            val started = StringBuilder()
+            while ("Asking GitHub" !in started) started.append(output.read().also { check(it >= 0) { "it ended: $started" } }.toChar())
+            // SIGTERM, which runs the same hook as Ctrl-C. Not by the process itself, which would close its output.
+            process.toHandle().destroy()
+
+            assertTrue(output.readText().endsWith("\r$ESC[2K$ESC[?25h"))
+        } finally {
+            process.destroyForcibly()
+        }
+    }
+
+    /** A command that a signal stops while its live line moves. */
+    object StoppedCommand {
+        @JvmStatic
+        fun main(args: Array<String>) {
+            val terminal = Terminal(ansiLevel = AnsiLevel.NONE, width = 60, interactive = true)
+            LiveLine(terminal, moves = true, symbols = false).use { live ->
+                live.show(Step.FIRST)
+                Thread.sleep(60_000)
             }
         }
     }

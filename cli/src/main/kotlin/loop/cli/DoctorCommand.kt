@@ -322,22 +322,28 @@ class DoctorCommand(
             // ends before the checks of the runner start, which can write in the agent home.
             agentTools =
                 draft
-                    ?.let {
-                        FutureTask {
-                            agentToolsLine(
-                                it,
-                            )
-                        }
-                    }?.also { thread(isDaemon = true, name = "loop-doctor-agent", block = it::run) }
+                    ?.takeIf(::hasSandbox)
+                    ?.let { FutureTask { agentToolsLine(it) } }
+                    ?.also { thread(isDaemon = true, name = "loop-doctor-agent", block = it::run) }
             if (workflow != null) {
                 report.step(if (workflow.trackers.all.any { it.kind == GITHUB }) DoctorStep.GITHUB else DoctorStep.TRACKERS)
-                report.add(trackerLines(workflow))
+                val trackers =
+                    try {
+                        trackerLines(workflow)
+                    } catch (e: Throwable) {
+                        // It ends first, so its folder and its process do not stay behind.
+                        runCatching { agentTools?.get() }
+                        throw e
+                    }
+                report.add(trackers)
             }
         }
-        report.step(DoctorStep.AGENT_TOOLS)
         val agentLine =
             try {
-                agentTools?.get()
+                agentTools?.let {
+                    report.step(DoctorStep.AGENT_TOOLS)
+                    it.get()
+                }
             } catch (e: ExecutionException) {
                 throw e.cause ?: e
             }
@@ -1031,8 +1037,9 @@ class DoctorCommand(
      * ([AgentLoopCheck]): a failure when it cannot, since an agent then has none of Loop's tools and the attempt goes on
      * without them. No line without a sandbox, or with one that cannot be built, which the runner's lines say.
      */
+    private fun hasSandbox(workflow: WorkflowFile): Boolean = workflow.config.sandbox?.takeUnless { it.none } != null
+
     private fun agentToolsLine(workflow: WorkflowFile): DoctorLine? {
-        if (workflow.config.sandbox?.takeUnless { it.none } == null) return null
         val found = AgentLoopCheck(host, runnerSandbox).run(workflow, agentHostEnv()) ?: return null
         if (found.started) return DoctorLine(Status.OK, AGENT_TOOLS, "an agent can start ${found.launcher} in the sandbox")
         return DoctorLine(
