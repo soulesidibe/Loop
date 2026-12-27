@@ -1,6 +1,7 @@
 package loop.core.orchestrator
 
 import kotlinx.coroutines.test.runTest
+import loop.api.IsolatedGit
 import loop.api.ProjectId
 import loop.api.Redactor
 import loop.api.RunId
@@ -8,6 +9,7 @@ import loop.api.SecretRedactor
 import loop.core.audit.AttemptAudits
 import loop.core.log.KeyValueLog
 import loop.core.sandbox.SandboxConfig
+import loop.core.verify.WorkspaceGit
 import loop.core.workflow.HooksConfig
 import loop.core.workflow.WorkflowConfig
 import loop.core.workflow.WorkflowFile
@@ -104,6 +106,7 @@ class SwiftPackageCopiesOrchestratorTest {
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
             audits = AttemptAudits.ofEmptyHome(),
+            workspaceGit = WorkspaceGit(IsolatedGit.env()),
             swiftPackageCopies = copies,
         )
     }

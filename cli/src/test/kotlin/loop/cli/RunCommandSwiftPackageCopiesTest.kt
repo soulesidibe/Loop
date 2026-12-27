@@ -1,5 +1,7 @@
 package loop.cli
 
+import loop.api.IsolatedGit
+import loop.core.verify.WorkspaceGit
 import loop.core.workspace.GitHubPackageFetch
 import loop.core.workspace.SwiftPackageCopies
 import org.junit.jupiter.api.io.TempDir
@@ -62,7 +64,7 @@ class RunCommandSwiftPackageCopiesTest {
                 },
             )
 
-        val prepared = assertNotNull(swiftPackageCopiesOf(host).prepare(project, "main"))
+        val prepared = assertNotNull(swiftPackageCopiesOf(host).prepare(project, "main", WorkspaceGit(IsolatedGit.env())))
 
         assertEquals(listOf("https://github.com/acme/kit"), calls)
         assertEquals(SwiftPackageCopies.Outcome.FETCHED, prepared.copies.single().outcome)
