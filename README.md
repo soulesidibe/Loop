@@ -320,7 +320,7 @@ loop init
 
 `loop init` writes a commented `WORKFLOW.md`. The front matter of this file configures Loop, and its body is the prompt.
 
-On macOS, the `sandbox:` block is `kind: seatbelt` with `workspace.git: clone`. Loop reads the GitHub token from its keychain file (`keychain:github-token`). On Linux, the block is `kind: none`, so the agents run unsandboxed with your user's access. Loop reads the token from `$GITHUB_TOKEN`. The workspaces go in `../<folder>-workspaces`, next to your repository, so an agent never works inside your checkout. `loop init` refuses to replace an existing `WORKFLOW.md` unless you give `--force`.
+On macOS, the `sandbox:` block is `kind: seatbelt` with `workspace.git: clone`. Loop reads the GitHub token from its keychain file (`keychain:github-token`). On Linux, the block is `kind: none`, so the agents run unsandboxed with your user's access. Loop reads the token from `$GITHUB_TOKEN`. With a GitHub App, the file names the key of the App in place of the token. The workspaces go in `../<folder>-workspaces`, next to your repository, so an agent never works inside your checkout. `loop init` refuses to replace an existing `WORKFLOW.md` unless you give `--force`.
 
 On macOS, `loop init` also writes these parts:
 
@@ -332,7 +332,7 @@ On macOS, `loop init` also writes these parts:
 
 #### The auto merge question
 
-On macOS, `loop init` first explains the sandbox. Before the last question, it explains what auto merge does, each condition, the risk, and how to turn it off. Then it asks if Loop can merge low risk changes into your base branch by itself.
+On macOS, `loop init` first explains the sandbox. Before the auto merge question, it explains what auto merge does, each condition, the risk, and how to turn it off. Then it asks if Loop can merge low risk changes into your base branch by itself.
 
 | Your answer | What `loop init` writes |
 |---|---|
@@ -408,9 +408,9 @@ off      Test guards: Loop finds no test that it can read. Fix: name the languag
 on       Pull request: Loop opens it on acme/widgets, into main
 ```
 
-The other lines are `Merge risk`, `CI wait`, `Auto merge` and `Branch rules`. `loop doctor` ends with the same lines, so run it again after a change. Loop reads them from `WORKFLOW.md`, thus they are also right after you edit the file. [The parts that are on and off](docs/self-hosting.md#the-parts-that-are-on-and-off) explains each line.
+The other lines are `Merge risk`, `CI wait`, `Auto merge`, `Branch rules` and, with the `github` tracker, `Notifications`. `loop doctor` ends with the same lines, so run it again after a change. Loop reads them from `WORKFLOW.md`, thus they are also right after you edit the file. [The parts that are on and off](docs/self-hosting.md#the-parts-that-are-on-and-off) explains each line.
 
-With the `github` tracker or a pull request, Loop needs a GitHub token. Make a fine grained token at <https://github.com/settings/personal-access-tokens/new>. Limit it to the repository, with Issues read and write. For a pull request, with or without auto merge, also give it Contents read and write, Pull requests read and write, and Actions read. Then store it on macOS:
+With the `github` tracker or a pull request, Loop needs a GitHub token, or a [GitHub App](docs/github-app.md) in its place. For a token, make a fine grained token at <https://github.com/settings/personal-access-tokens/new>. Limit it to the repository, with Issues read and write. For a pull request, with or without auto merge, also give it Contents read and write, Pull requests read and write, and Actions read. Then store it on macOS:
 
 ```sh
 loop keychain init        # the first time only
