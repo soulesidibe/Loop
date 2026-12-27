@@ -453,6 +453,15 @@ class AutoMergeTest {
         assertContains(text, "- protected_paths: the diff touches WORKFLOW.md (protected by WORKFLOW.md)")
         assertContains(text, "- diff_base_pinned:")
         assertContains(text, "Merge risk: not assessed, no risk reviewer is configured.")
+        assertTrue(text.endsWith("\n\nOnce approved, Loop runs the merge check again and merges."), text)
+        assertTrue(
+            AutoMerge
+                .fallbackComment("7", failures, risk = null, riskSkipped = "x", approveAs = "t-1")
+                .endsWith(
+                    "\n\nTo approve it, run `loop approve t-1` in the project folder on the machine where Loop runs. " +
+                        "Once approved, Loop runs the merge check again and merges.",
+                ),
+        )
     }
 
     /** An issue whose two criteria both hold a command, unchanged since its first dispatch. */

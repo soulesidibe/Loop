@@ -47,6 +47,7 @@ import loop.core.events.MergeRoundSkipped
 import loop.core.events.PullRequestMerged
 import loop.core.log.KeyValueLog
 import loop.core.merge.AutoMergeGate
+import loop.core.sandbox.SandboxConfig
 import loop.core.template.TemplateEngine
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -929,6 +930,29 @@ class AutoMergeOrchestratorTest {
                     ) as Wait.Approval
                 ).approvedBy,
             )
+        }
+
+    @Test
+    fun `the fallback comment names the command that approves the issue under a sandbox`() =
+        runTest {
+            val file = workflow()
+            val run =
+                autoMerge(
+                    workflow = file.copy(config = file.config.copy(sandbox = SandboxConfig("fake"))),
+                    prepare = { it.mergeable = Result.success(Mergeability(true, "blocked")) },
+                )
+
+            assertTrue(run.fellBack())
+            assertContains(run.comment, "To approve it, run `loop approve t-1` in the project folder")
+        }
+
+    @Test
+    fun `without a sandbox the fallback comment names no command an agent could run`() =
+        runTest {
+            val run = autoMerge(prepare = { it.mergeable = Result.success(Mergeability(true, "blocked")) })
+
+            assertTrue(run.fellBack())
+            assertFalse("loop approve" in run.comment, run.comment)
         }
 
     @Test

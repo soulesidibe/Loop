@@ -48,6 +48,7 @@ import loop.core.kinds.KindWorkspaces
 import loop.core.log.LogContext
 import loop.core.log.LogLevel
 import loop.core.log.LogOutcome
+import loop.core.trackers.IssueIdDisplay
 import loop.core.trackers.NamespacedId
 import loop.core.waiting.DiffScale
 import loop.core.waiting.Wait
@@ -1036,7 +1037,10 @@ class Verification(
                     plain = plain,
                     pullRequest = kind?.config?.delivery?.pullRequest != null,
                 ).takeIf { policy == DeliveryPolicy.Human.wire }
-        val summary = EvidenceSummary.text(identifier, attempt, to, verifiedFingerprint, passed.toList(), notes, policy, location)
+        val approveAs =
+            EvidenceSummary.approveAs(workflow.config.sandbox, IssueIdDisplay.of(workflow.trackers), issueId, identifier)
+        val summary =
+            EvidenceSummary.text(identifier, attempt, to, verifiedFingerprint, passed.toList(), notes, policy, location, approveAs)
         val anchored =
             if (anchor != null) {
                 summary + "\n\n" +
