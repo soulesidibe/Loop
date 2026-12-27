@@ -1,7 +1,11 @@
 package loop.runner.codex
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
+import loop.runner.process.ProcessGroupLauncher
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
@@ -41,8 +45,18 @@ class LoopToolCallTimeoutTest {
         approvalTimeout: Duration = 10.seconds,
     ): LoopToolCall.Reply =
         runBlocking {
-            LoopToolCall(launcher, "test", timeout = 300.milliseconds, releaseTimeout = 10.seconds, approvalTimeout = approvalTimeout)
-                .call(tool, buildJsonObject {}, root, emptyMap())
+            val scope = CoroutineScope(Dispatchers.IO)
+            val runner =
+                LoopToolCall(
+                    launcher,
+                    scope,
+                    ProcessGroupLauncher()::launch,
+                    "test",
+                    timeout = 300.milliseconds,
+                    releaseTimeout = 10.seconds,
+                    approvalTimeout = approvalTimeout,
+                )
+            runner.call(runner.start(root, emptyMap()), tool, buildJsonObject {}).also { scope.cancel() }
         }
 
     @Test

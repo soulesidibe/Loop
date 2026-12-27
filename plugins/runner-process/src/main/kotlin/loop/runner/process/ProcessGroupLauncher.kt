@@ -124,6 +124,15 @@ sealed interface ProcessEvent {
     ) : ProcessEvent
 
     /**
+     * The process exited with [exitCode], its group is cleaned up and every line it wrote came before this; the sandbox's
+     * denials are read only now, which can take a minute, then [Exited] comes. Only a launch with [LaunchSpec.kill]
+     * gives it, to a caller that must not wait for the denials.
+     */
+    data class Ended(
+        val exitCode: Int,
+    ) : ProcessEvent
+
+    /**
      * The process exited with [exitCode] and its group is cleaned up; always the last event. [denials] are what the
      * sandbox denied the process, in order (m5-18), always empty without a sandbox. [incomplete] says when the launcher
      * or sandbox detected a gap (denials past the cap, a missing or failed marker, an unreadable log, or a timeout),
@@ -170,7 +179,8 @@ data class IncompleteDenials(
  *
  * A caller applies its own timeouts by cancelling the collection: the group is killed the
  * same way. [LaunchSpec.kill] kills it the same way too, but the collection goes on: the last output, the denials and
- * [ProcessEvent.Exited] still come, with the exit code [SURVIVED] for a process that not even SIGKILL ended.
+ * [ProcessEvent.Exited] still come, with the exit code [SURVIVED] for a process that not even SIGKILL ended. Such a launch
+ * also says [ProcessEvent.Ended] before it reads the denials.
  *
  * Lines (bl-128): a line of stdout or stderr longer than [maxLineBytes] bytes, [MAX_LINE_BYTES]
  * by default, the protocol limit of the Codex app server, is dropped, never held whole in
@@ -215,7 +225,11 @@ class ProcessGroupLauncher(
                     throw e
                 } catch (e: Throwable) {
                     spec.kill?.gone()
-                    send(ProcessEvent.SpawnFailed("the ${spec.sandbox?.sandbox?.kind} sandbox cannot wrap the command: ${e.message}"))
+                    send(
+                        ProcessEvent.SpawnFailed(
+                            "the ${spec.sandbox?.sandbox?.kind} sandbox cannot wrap the command: ${e.message ?: e::class.simpleName}",
+                        ),
+                    )
                     return@channelFlow
                 }
             // The sandbox may hold a reader of the process's denials: freed whatever happens from here (m5-38).
@@ -299,6 +313,7 @@ class ProcessGroupLauncher(
                     cleanedUp = true
                     spec.kill?.ended?.complete(Unit)
                     problems.forEach { send(ProcessEvent.Line(Stream.Stderr, it)) }
+                    if (spec.kill != null) send(ProcessEvent.Ended(exitCode))
                     val handed =
                         if (wrapped != null &&
                             spec.sandbox != null

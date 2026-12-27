@@ -22,6 +22,8 @@ import kotlin.time.TimeSource
 class ProcessEnding(
     private val events: ReceiveChannel<ProcessEvent>,
     private val sandboxed: Boolean,
+    /** How long the denials may take once the process is gone. */
+    private val readLimit: Duration = READ_LIMIT,
 ) {
     val switch = KillSwitch()
 
@@ -94,11 +96,11 @@ class ProcessEnding(
 
     /**
      * After [exit] or [kill], every event left in the queue. [exited] is known then, once the sandbox handed back the
-     * denials, or those it had read [READ_LIMIT] after the process was gone. Safe to call again, after a cancel for
+     * denials, or those it had read [readLimit] after the process was gone. Safe to call again, after a cancel for
      * example: it returns the same events.
      */
     suspend fun drain(): List<ProcessEvent> {
-        val left = READ_LIMIT - (goneSince?.elapsedNow() ?: Duration.ZERO)
+        val left = readLimit - (goneSince?.elapsedNow() ?: Duration.ZERO)
         if (withTimeoutOrNull(left.coerceAtLeast(Duration.ZERO)) { job?.join() ?: Unit } == null) {
             switch.endRead()
             withTimeoutOrNull(PARTIAL_LIMIT) { job?.join() }

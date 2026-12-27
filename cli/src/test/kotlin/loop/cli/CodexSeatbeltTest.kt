@@ -732,7 +732,7 @@ class CodexSeatbeltTest {
         env: Map<String, String>,
         script: String,
     ): List<String> {
-        val wrapped = CodexSandbox.wrap(launch, SandboxCommand(listOf("/bin/bash", "-c", script), workspace, env))
+        val wrapped = launch.sandbox.wrap(SandboxCommand(listOf("/bin/bash", "-c", script), workspace, env), launch.profile)
         try {
             val builder = ProcessBuilder(wrapped.argv).directory(workspace.toFile()).redirectErrorStream(true)
             builder.environment().clear()

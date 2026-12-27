@@ -1,18 +1,18 @@
 package loop.runner.codex
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
@@ -28,7 +28,6 @@ import loop.api.RunnerConfigException
 import loop.api.RunnerEvent
 import loop.api.RunnerEvent.Output.Stream
 import loop.api.RunnerSandbox
-import loop.api.SandboxCommand
 import loop.api.SessionId
 import loop.api.TurnId
 import loop.runner.codex.protocol.CodexJson
@@ -309,6 +308,10 @@ class CodexAppServerRunner internal constructor(
     private val stopGrace: Duration = STOP_GRACE,
     /** m5-21: how every process starts in the host's sandbox, null when the workflow's `sandbox.kind` is `none`. */
     private val sandbox: CodexSandbox? = null,
+    /** How long a client tool call may take, see [LoopToolCall]; a seam for tests. */
+    private val toolTimeout: Duration = LoopToolCall.TIMEOUT,
+    /** How long the denials of an ended process may take, see [ProcessEnding]; a seam for tests. */
+    private val readLimit: Duration = ProcessEnding.READ_LIMIT,
 ) : AgentRunner {
     constructor(
         settings: CodexAppServerSettings,
@@ -386,8 +389,9 @@ class CodexAppServerRunner internal constructor(
         val launch: SandboxLaunch? = null,
         /** m5-21: its environment, which the `loop tool mcp` child of a tool call gets. */
         val environment: Map<String, String> = emptyMap(),
+        readLimit: Duration = ProcessEnding.READ_LIMIT,
     ) {
-        val ending = ProcessEnding(events, sandboxed = launch != null)
+        val ending = ProcessEnding(events, sandboxed = launch != null, readLimit)
         var stdoutLines = 0
     }
 
@@ -403,7 +407,17 @@ class CodexAppServerRunner internal constructor(
         // Loop's tools, declared to the thread when the attempt env gives the launcher and the tool config (m3-22).
         private val loopTools = LoopClientTools.load(ctx.env)
         private val ready = loopTools as? LoopClientTools.Loaded.Ready
-        private val toolCall = ready?.let { LoopToolCall(it.launcher, loopVersion) }
+        private val toolCall =
+            ready?.let {
+                LoopToolCall(
+                    it.launcher,
+                    scope,
+                    launchProcess,
+                    loopVersion,
+                    toolTimeout,
+                    readLimit = readLimit,
+                )
+            }
         private val requests =
             ServerRequestPolicy(
                 ctx.workspace,
@@ -431,7 +445,7 @@ class CodexAppServerRunner internal constructor(
         // m5-21: the ids of the latest turn, which the denials read at the stop are reported with.
         @Volatile private var latest: Pair<SessionId, TurnId>? = null
 
-        // The app servers a turn killed whose denials it did not report, for [stop].
+        // The app servers a turn killed, and the `loop tool mcp` children, whose denials no turn reported, for [stop].
         private val unreported = UnreportedEndings<Pair<SessionId, TurnId>>()
 
         // m5-21: the issue's own folder in the sandbox, made at the first start.
@@ -450,8 +464,9 @@ class CodexAppServerRunner internal constructor(
 
         /**
          * m5-21: ends the session like [stop], and gives [report] what the sandbox denied the app server, with the ids of
-         * the latest turn, and those an earlier turn killed, with the ids of that turn. An app server still there after the
-         * stop grace is killed, and its denials still come, waited for at most [ProcessEnding.READ_LIMIT].
+         * the latest turn, and those an earlier turn killed, and the `loop tool mcp` children of a cancelled turn, with the
+         * ids of that turn. An app server still there after the stop grace is killed, and its denials still come. All the
+         * denials are waited for at the same time, at most [readLimit].
          */
         override suspend fun stop(report: suspend (RunnerEvent) -> Unit) {
             withContext(NonCancellable) {
@@ -464,10 +479,16 @@ class CodexAppServerRunner internal constructor(
                     process.ending.exit(stopGrace)
                     latest?.let { unreported.add(process.ending, it) }
                 }
-                unreported.take().forEach { (ending, ids) ->
-                    ending.drain()
-                    reports += denials(ending, ids)
-                }
+                // At the same time, so their limits do not add up.
+                val ended = unreported.take()
+                ended
+                    .map { (ending, _) ->
+                        async {
+                            ending.kill()
+                            ending.drain()
+                        }
+                    }.awaitAll()
+                ended.forEach { (ending, ids) -> reports += denials(ending).map { it(ids.first, ids.second) } }
                 // Without a sandbox nothing is kept to report, and the collector ends here.
                 process?.ending?.drain()
                 scope.cancel()
@@ -490,16 +511,13 @@ class CodexAppServerRunner internal constructor(
         }
 
         /**
-         * What the sandbox denied the app server of [ending], or that its denials are not known when it never handed them
-         * back. Nothing when they were reported already.
+         * The reports, made with the ids of a turn, of what the sandbox denied the process of [ending], or that its denials
+         * are not known when it never handed them back. Nothing when they were reported already.
          */
-        private fun denials(
-            ending: ProcessEnding,
-            ids: Pair<SessionId, TurnId>,
-        ): List<RunnerEvent> {
+        private fun denials(ending: ProcessEnding): List<(SessionId, TurnId) -> RunnerEvent> {
             if (!ending.unsettled) return emptyList()
-            return ending.exited?.let { CodexSandbox.denials(it, ids.first, ids.second) }
-                ?: listOf(RunnerEvent.SandboxDenialsIncomplete(ids.first, ids.second, null, DENIALS_UNREAD))
+            return ending.exited?.let(CodexSandbox::denials)
+                ?: listOf({ session, turn -> RunnerEvent.SandboxDenialsIncomplete(session, turn, null, DENIALS_UNREAD) })
         }
 
         /**
@@ -519,7 +537,8 @@ class CodexAppServerRunner internal constructor(
                     noTools = settings.noTools,
                 )
             val environment = boxed?.environment ?: agentEnv()
-            val process = LiveProcess(Channel(Channel.UNLIMITED), Channel(Channel.UNLIMITED), handshake, boxed?.launch, environment)
+            val process =
+                LiveProcess(Channel(Channel.UNLIMITED), Channel(Channel.UNLIMITED), handshake, boxed?.launch, environment, readLimit)
             val spec =
                 LaunchSpec(
                     argv = settings.argv,
@@ -529,21 +548,7 @@ class CodexAppServerRunner internal constructor(
                     sandbox = boxed?.launch,
                     kill = process.ending.switch,
                 )
-            process.ending.job =
-                scope.launch {
-                    try {
-                        launchProcess(spec).collect {
-                            process.ending.observe(it)
-                            process.events.send(it)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        process.events.close(e)
-                    } finally {
-                        process.events.close()
-                    }
-                }
+            scope.collectInto(launchProcess(spec), process.ending, process.events)
             live = process
             return process
         }
@@ -607,7 +612,7 @@ class CodexAppServerRunner internal constructor(
             // What was read before the start event, built at the start, so a telemetry event gets the turn's real ids.
             private val held = mutableListOf<() -> RunnerEvent>()
 
-            // The app servers whose denials are among those held: a cancel before the start leaves them to the stop.
+            // The processes whose denials are among those held: a cancel before the start leaves them to the stop.
             private val heldEndings = mutableListOf<ProcessEnding>()
 
             private val sessionId get() = SessionId("$threadId-${turnId.value}")
@@ -779,7 +784,7 @@ class CodexAppServerRunner internal constructor(
                         return fail(null, "port_exit: no exit code, no turn result")
                     }
                     when (val event = next.getOrThrow()) {
-                        is ProcessEvent.Started -> Unit
+                        is ProcessEvent.Started, is ProcessEvent.Ended -> Unit
                         is ProcessEvent.SpawnFailed -> {
                             if (live === process) live = null
                             val wrapFailed = process.launch != null && SANDBOX_WRAP in event.message
@@ -787,7 +792,7 @@ class CodexAppServerRunner internal constructor(
                         }
                         is ProcessEvent.Exited -> {
                             // m5-21: what the sandbox denied the app server, known once it ended.
-                            reportDenials(process)
+                            reportDenials(process.ending)
                             if (live === process) live = null
                             if (!respawned && threadKnown && handshake.pendingMethod == TURN_START) return respawn(null, input)
                             val reason =
@@ -863,7 +868,9 @@ class CodexAppServerRunner internal constructor(
             /**
              * Runs the client tool call [call] through `loop tool mcp` (m3-22), with the agent env and the turn's
              * `LOOP_SESSION_ID` and `LOOP_TURN_ID`, as the Claude Code runner passes them to its MCP server, and writes
-             * its reply as the answer. The note never quotes the arguments or the reply.
+             * its reply as the answer. The note never quotes the arguments or the reply. The child is gone before the
+             * answer goes out, and its denials are read and reported after it. A turn that ends in between, cancelled or
+             * failed, kills the child and leaves its denials to the stop.
              */
             private suspend fun callTool(
                 process: LiveProcess,
@@ -872,20 +879,28 @@ class CodexAppServerRunner internal constructor(
                 val runner = checkNotNull(toolCall) { "a tool call is answered only when the thread declared Loop's tools" }
                 val env = process.environment + mapOf(ENV_SESSION_ID to sessionId.value, ENV_TURN_ID to turnId.value)
                 // m5-21: in the sandbox, `loop tool mcp` starts in the app server's profile, so it reaches the broker's socket only.
-                val wrap = process.launch?.let { launch -> { command: SandboxCommand -> CodexSandbox.wrap(launch, command) } }
-                val reply = runner.call(call.tool, call.arguments, ctx.workspace, env, wrap)
-                reply.answerWith { process.stdin.send(requests.toolResult(call.id, it.success, it.text)) }
-                // Once the call is answered, what the sandbox denied `loop tool mcp`, as the agent's.
-                reply.sandboxed?.let { wrapped ->
-                    withContext(Dispatchers.IO) { CodexSandbox.denials(wrapped, sessionId, turnId) }.forEach { out(it) }
+                val child = runner.start(ctx.workspace, env, process.launch)
+                // Before anything suspends, so no cancel can lose them.
+                unreported.add(child.ending, sessionId to turnId)
+                var over = false
+                try {
+                    val reply = runner.call(child, call.tool, call.arguments)
+                    process.stdin.send(requests.toolResult(call.id, reply.success, reply.text))
+                    val outcome = if (reply.success) "" else ", refused"
+                    // Before the read of the denials, which can take a minute: the stall timer restarts on every event.
+                    out(
+                        RunnerEvent.Output(
+                            Stream.Stderr,
+                            "${LOOP_PREFIX}ran the Loop tool ${call.tool} for the tool call request ${call.id}$outcome",
+                        ),
+                    )
+                    child.ending.drain()
+                    // Once the call is answered, what the sandbox denied `loop tool mcp`, as the agent's.
+                    reportDenials(child.ending)
+                    over = true
+                } finally {
+                    if (!over) withContext(NonCancellable) { child.kill() }
                 }
-                val outcome = if (reply.success) "" else ", refused"
-                out(
-                    RunnerEvent.Output(
-                        Stream.Stderr,
-                        "${LOOP_PREFIX}ran the Loop tool ${call.tool} for the tool call request ${call.id}$outcome",
-                    ),
-                )
             }
 
             /**
@@ -936,12 +951,14 @@ class CodexAppServerRunner internal constructor(
                 unreported.reported(heldEndings)
             }
 
-            /** Reports the denials of the ended [process]; a cancel before they are emitted leaves them to the stop. */
-            private suspend fun reportDenials(process: LiveProcess) {
-                val ids = sessionId to turnId
-                unreported.add(process.ending, ids)
-                denials(process.ending, ids).forEach { denial -> out { denial } }
-                if (started) unreported.reported(process.ending) else heldEndings += process.ending
+            /**
+             * Reports the denials of the process of [ending], ended; a cancel before they are emitted leaves them to the
+             * stop. Those held until the start event get the ids the turn has then.
+             */
+            private suspend fun reportDenials(ending: ProcessEnding) {
+                unreported.add(ending, sessionId to turnId)
+                denials(ending).forEach { denial -> out { denial(sessionId, turnId) } }
+                if (started) unreported.reported(ending) else heldEndings += ending
             }
 
             private suspend fun out(event: RunnerEvent) = out { event }
@@ -976,7 +993,7 @@ class CodexAppServerRunner internal constructor(
                 // A cancel from here on leaves the denials to the stop.
                 val events = process.ending.drain()
                 events.forEach { if (it is ProcessEvent.Line) out(echoed(it)) }
-                reportDenials(process)
+                reportDenials(process.ending)
                 end(event)
             }
         }
@@ -1035,7 +1052,7 @@ class CodexAppServerRunner internal constructor(
 
     private fun agentNotFound(message: String): String = "agent_not_found: ${settings.command}: $message"
 
-    private companion object {
+    internal companion object {
         const val LOOP_PREFIX = "loop: "
 
         /** The env names of the turn's ids, which `loop tool` records with a request, as for the Claude Code runner. */
@@ -1063,8 +1080,8 @@ class CodexAppServerRunner internal constructor(
         /** The launcher's message when the sandbox could not wrap the command, see ProcessGroupLauncher. */
         const val SANDBOX_WRAP = "sandbox cannot wrap the command"
 
-        /** m5-21: why the denials of a sandboxed app server that never handed them back are not known. */
-        const val DENIALS_UNREAD = "the codex app server was killed before it ended, its sandbox denials were not read"
+        /** m5-21: why the denials of a sandboxed process that never handed them back are not known. */
+        const val DENIALS_UNREAD = "a process of the codex runner was killed before it ended, its sandbox denials were not read"
 
         val CAPABILITIES =
             RunnerCapabilities(
