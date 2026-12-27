@@ -3,20 +3,10 @@ package loop.cli
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
 import loop.core.secrets.KeychainSecrets
-import loop.tracker.github.GitHubAppManifest
-import loop.tracker.github.GitHubResponse
-import loop.tracker.github.GitHubTransport
 import org.junit.jupiter.api.io.TempDir
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
-import java.security.KeyPairGenerator
-import java.util.Base64
-import kotlin.concurrent.thread
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -42,69 +32,7 @@ class GitHubAppCreateCommandTest {
     private val project by lazy { root.resolve("project").createDirectories() }
     private val keychainFile by lazy { root.resolve("keychains/loop.keychain-db") }
 
-    private val pem by lazy {
-        val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-        "-----BEGIN PRIVATE KEY-----\n" + Base64.getMimeEncoder().encodeToString(pair.private.encoded) + "\n-----END PRIVATE KEY-----\n"
-    }
-
-    /** What the fake GitHub was asked, `METHOD url`. */
-    private val asked = mutableListOf<String>()
-
-    /** Who owns the App the fake GitHub makes, and its permissions. */
-    private var appOwner = "octocat"
-    private var permissions = GitHubAppManifest.PERMISSIONS
-
-    /** The kind of each account, as `GET /users/{owner}` gives it. */
-    private val kinds = mutableMapOf("octocat" to "User", "acme" to "Organization")
-
-    private val github =
-        GitHubTransport { method, url, _, _ ->
-            asked += "$method $url"
-            when {
-                method == "GET" && url.path.startsWith("/users/") -> {
-                    val type = kinds[url.path.removePrefix("/users/")]
-                    if (type == null) GitHubResponse(404, emptyMap(), "{}") else GitHubResponse(200, emptyMap(), """{"type":"$type"}""")
-                }
-                method == "POST" && url.path == "/app-manifests/a1b2c3/conversions" ->
-                    GitHubResponse(201, emptyMap(), app())
-                else -> GitHubResponse(404, emptyMap(), "{}")
-            }
-        }
-
-    private fun app(): String {
-        val escaped = pem.replace("\n", "\\n")
-        val granted = permissions.entries.joinToString(",") { "\"${it.key}\":\"${it.value}\"" }
-        return """{"id":7,"slug":"loop-$appOwner","name":"loop-$appOwner","client_id":"Iv23liExample","client_secret":"cs-not-kept",""" +
-            """"webhook_secret":"ws-not-kept","pem":"$escaped","html_url":"https://github.com/apps/loop-$appOwner",""" +
-            """"owner":{"login":"$appOwner"},"permissions":{$granted}}"""
-    }
-
-    /** The links the browser was given, and what it saw: the form, then the callback's status and location. */
-    private val opened = mutableListOf<String>()
-    private var formPage = ""
-    private var callbackStatus = 0
-    private var callbackLocation: String? = null
-    private var browserThread: Thread? = null
-
-    /** A browser that opens the form, reads its state, and comes back to the callback as GitHub would. */
-    private val browser: (String) -> Boolean = { link ->
-        opened += link
-        browserThread =
-            thread {
-                val http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()
-                formPage = http.send(HttpRequest.newBuilder(URI(link)).build(), HttpResponse.BodyHandlers.ofString()).body()
-                val state = Regex("""state=([A-Za-z0-9_-]+)""").find(formPage)!!.groupValues[1]
-                val origin = link.substringBeforeLast('/')
-                val back =
-                    http.send(
-                        HttpRequest.newBuilder(URI("$origin/callback?code=a1b2c3&state=$state")).build(),
-                        HttpResponse.BodyHandlers.ofString(),
-                    )
-                callbackStatus = back.statusCode()
-                callbackLocation = back.headers().firstValue("Location").orElse(null)
-            }
-        true
-    }
+    private val github = FakeGitHubApp()
 
     private fun workflow(provider: String): Path =
         project.resolve("WORKFLOW.md").also {
@@ -126,10 +54,10 @@ class GitHubAppCreateCommandTest {
     private fun create(
         vararg args: String,
         osName: String = "Linux",
-        browse: (String) -> Boolean = browser,
+        browse: (String) -> Boolean = github.browser,
         timeout: Duration = 20.seconds,
     ): CliktCommandTestResult =
-        GitHubAppCreateCommand(host(osName), github, browse, timeout).test(args.toList()).also { browserThread?.join(10_000) }
+        GitHubAppCreateCommand(host(osName), github.transport, browse, timeout).test(args.toList()).also { github.awaitBrowser() }
 
     @Test
     fun `op-07 on Linux the App is made, its key saved on one line to a file only its owner reads, and the lines to write are printed`() {
@@ -149,14 +77,14 @@ class GitHubAppCreateCommandTest {
         assertContains(result.stdout, "  approvers: [octocat]")
         assertContains(result.stdout, "still sets tracker.provider.token. Remove it")
         assertContains(result.stdout, "has no channel.approvers yet.")
-        assertEquals(302, callbackStatus)
-        assertEquals("https://github.com/apps/loop-octocat/installations/new", callbackLocation)
-        assertContains(formPage, "action=\"https://github.com/settings/apps/new?state=")
-        assertContains(formPage, "&quot;name&quot;:&quot;loop-octocat&quot;")
+        assertEquals(302, github.callbackStatus)
+        assertEquals("https://github.com/apps/loop-octocat/installations/new", github.callbackLocation)
+        assertContains(github.formPage, "action=\"https://github.com/settings/apps/new?state=")
+        assertContains(github.formPage, "&quot;name&quot;:&quot;loop-octocat&quot;")
         assertFalse(listOf("cs-not-kept", "ws-not-kept", "a1b2c3").any { it in result.stdout + result.stderr }, result.stdout)
         assertEquals(
             listOf("GET https://api.github.com/users/octocat", "POST https://api.github.com/app-manifests/a1b2c3/conversions"),
-            asked,
+            github.asked,
         )
     }
 
@@ -172,38 +100,45 @@ class GitHubAppCreateCommandTest {
         val stored = host("Mac OS X").keychain.read("github-app-loop-octocat").getOrThrow()
         assertEquals(
             loop.tracker.github.GitHubAppKey
-                .parse(pem),
+                .parse(github.pem),
             loop.tracker.github.GitHubAppKey
                 .parse(stored),
         )
-        assertEquals(emptyList(), Files.list(loopHome.resolve("github-apps")).use { it.toList() }, "the folder was checked, no key kept")
+        // Loop-641: the note says where the key is, and never holds it.
+        val note = Files.list(loopHome.resolve("github-apps")).use { it.toList() }.single()
+        assertEquals("loop-octocat.json", note.fileName.toString())
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(note)))
+        assertEquals(
+            """{"slug":"loop-octocat","client_id":"Iv23liExample","owner":"octocat","keychain_service":"github-app-loop-octocat"}""" + "\n",
+            note.readText(),
+        )
     }
 
     @Test
     fun `op-07 an organization's repository gets the App made in the organization`() {
         workflow("    repo: acme/widgets\n")
-        appOwner = "acme"
+        github.appOwner = "acme"
 
         val result = create()
 
         assertEquals(0, result.statusCode, result.stderr)
         assertContains(result.stdout, "acme is an organization, so the App is made in it.")
-        assertContains(formPage, "action=\"https://github.com/organizations/acme/settings/apps/new?state=")
+        assertContains(github.formPage, "action=\"https://github.com/organizations/acme/settings/apps/new?state=")
         assertContains(result.stdout, "  approvers: [your-login]")
     }
 
     @Test
     fun `op-07 an App of another owner or with other permissions is refused, and its key is not kept`() {
         workflow("    repo: octocat/widgets\n")
-        appOwner = "mallory"
-        permissions = mapOf("contents" to "write", "administration" to "write")
+        github.appOwner = "mallory"
+        github.permissions = mapOf("contents" to "write", "administration" to "write")
 
         val result = create()
 
         assertEquals(1, result.statusCode)
         assertContains(result.stderr, "is not the one Loop asked for: it belongs to mallory, not to octocat")
         assertContains(result.stderr, "its permissions are contents write, administration write")
-        assertEquals(200, callbackStatus)
+        assertEquals(200, github.callbackStatus)
         assertEquals(emptyList(), Files.list(loopHome.resolve("github-apps")).use { it.toList() }, "the folder was checked, no key kept")
     }
 
@@ -224,7 +159,7 @@ class GitHubAppCreateCommandTest {
         workflow("    repo: octocat/widgets\n")
         assertContains(create("--org", "acme").stderr, "--org is acme, but the repository of the workflow belongs to octocat")
         assertContains(create("--name", "n".repeat(35)).stderr, "over GitHub's limit of 34")
-        assertEquals(emptyList(), opened)
+        assertEquals(emptyList(), github.opened)
     }
 
     @Test
@@ -239,12 +174,12 @@ class GitHubAppCreateCommandTest {
         trackers("      repo: octocat/widgets\n      app_client_id: Iv23liOld\n")
         assertContains(create().stderr, "already names the GitHub App Iv23liOld at trackers[1].provider.app_client_id")
         trackers("      repo: acme/widgets\n      token: \$GITHUB_TOKEN\n")
-        appOwner = "acme"
+        github.appOwner = "acme"
 
         val result = create()
 
         assertEquals(0, result.statusCode, result.stderr)
-        assertContains(formPage, "action=\"https://github.com/organizations/acme/settings/apps/new?state=")
+        assertContains(github.formPage, "action=\"https://github.com/organizations/acme/settings/apps/new?state=")
         assertContains(result.stdout, "Then write these lines in WORKFLOW.md, under trackers[1].provider:")
         assertContains(result.stdout, "still sets trackers[1].provider.token. Remove it")
     }
@@ -258,7 +193,7 @@ class GitHubAppCreateCommandTest {
                 "trackers:\n  - name: gh\n    kind: github\n    provider:\n      repo: acme/tools\n---\nPrompt\n",
         )
         assertContains(create().stderr, "has GitHub trackers of octocat and acme")
-        assertEquals(emptyList(), opened)
+        assertEquals(emptyList(), github.opened)
     }
 
     @Test
@@ -271,7 +206,7 @@ class GitHubAppCreateCommandTest {
 
         assertEquals(1, result.statusCode)
         assertContains(result.stderr, "cannot write the App's key to $loopHome/github-apps")
-        assertEquals(emptyList(), opened)
+        assertEquals(emptyList(), github.opened)
     }
 
     @Test
@@ -284,7 +219,7 @@ class GitHubAppCreateCommandTest {
 
         assertEquals(1, result.statusCode)
         assertContains(result.stderr, "cannot write the App's key to $loopHome/github-apps")
-        assertEquals(emptyList(), opened)
+        assertEquals(emptyList(), github.opened)
     }
 
     @Test
@@ -316,7 +251,7 @@ class GitHubAppCreateCommandTest {
                     // The folder passed its check; it becomes a file before GitHub comes back.
                     Files.delete(loopHome.resolve("github-apps"))
                     loopHome.resolve("github-apps").writeText("not a folder")
-                    browser(link)
+                    github.browser(link)
                 },
             )
 
@@ -326,7 +261,7 @@ class GitHubAppCreateCommandTest {
             "GitHub made the App loop-octocat at https://github.com/apps/loop-octocat, but Loop could not save its key",
         )
         assertContains(result.stderr, "Generate a new private key on that page, or delete the App there")
-        assertEquals(200, callbackStatus)
+        assertEquals(200, github.callbackStatus)
     }
 
     @Test

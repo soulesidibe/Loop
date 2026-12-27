@@ -104,7 +104,7 @@ internal class ManifestCallback private constructor(
         return when (request.path) {
             formPath -> {
                 if (served) {
-                    respond(socket, GONE, page("This form was served once already. Run loop github-app create again."))
+                    respond(socket, GONE, page("This form was served once already. Run the command again."))
                 } else {
                     served = true
                     respond(socket, OK, form)

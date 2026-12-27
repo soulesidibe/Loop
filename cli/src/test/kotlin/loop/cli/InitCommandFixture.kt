@@ -11,6 +11,7 @@ import loop.core.verify.ProtectedPaths
 import loop.core.workflow.AutoMergeConfig
 import loop.core.workflow.KindConfig
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
@@ -128,6 +129,8 @@ internal abstract class InitCommandFixture {
         outputTerminal: Boolean = terminal,
         /** Installed iOS simulator runtimes for [XcodeProject] (such as `listOf("18.4")`), null to skip runtime version checks in tests. */
         iosRuntimes: () -> List<String>? = { null },
+        /** What the setup of a GitHub App reaches: by default, a GitHub that does not answer and no browser. */
+        gitHubApp: GitHubAppTools = NO_GITHUB,
     ): CliktCommandTestResult {
         val host = host(osName, env, security)
         val command =
@@ -138,6 +141,7 @@ internal abstract class InitCommandFixture {
                 gitTimeout = gitTimeout,
                 dropTypedAhead = { typedAheadDrops++ },
                 iosRuntimes = iosRuntimes,
+                gitHubApp = gitHubApp,
             )
         return command.test(args.toList(), stdin = stdin, inputInteractive = terminal, outputInteractive = outputTerminal)
     }
@@ -279,6 +283,8 @@ internal abstract class InitCommandFixture {
             ?.takeIf { PLACEHOLDER !in written() }
 
     protected companion object {
+        val NO_GITHUB =
+            GitHubAppTools({ _, _, _, _ -> throw IOException("no network") }, { false }, returnPressed = { true }, login = { null })
         const val MAC = "Mac OS X"
         const val LINUX = "Linux"
         const val SET_CHECK = "Set the check command in WORKFLOW.md before the first run"

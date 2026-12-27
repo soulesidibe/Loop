@@ -120,6 +120,30 @@ class GitHubAppAuth(
             "$name$BOT_SUFFIX"
         }
 
+    /** Loop-641: whether the App is installed on the repository now, asked at each call. It mints no token. */
+    suspend fun installed(): Boolean =
+        try {
+            installationId()
+            true
+        } catch (e: TrackerError.Status) {
+            if (e.status != NOT_FOUND) throw e
+            false
+        }
+
+    /** Loop-641: the App as GitHub describes it to its own key, `GET /app`, so an answer also proves the key. */
+    suspend fun describe(): GitHubAppInfo {
+        val url = URI("$apiUrl/app")
+        val json = success(send("GET", url), url)
+        val appOwner = json["owner"] as? JsonObject
+        return GitHubAppInfo(
+            slug = json.string("slug")?.takeIf { GitHubAppManifest.SLUG.matches(it) } ?: throw TrackerError.Malformed(url.toString()),
+            clientId = json.string("client_id")?.takeIf { GitHubTrackerSettings.CLIENT_ID.matches(it) } ?: clientId,
+            owner = appOwner?.string("login") ?: throw TrackerError.Malformed(url.toString()),
+            inOrganization = appOwner.string("type") == GitHubAppManifest.ORGANIZATION,
+            permissions = GitHubAppManifest.permissionsOf(json),
+        )
+    }
+
     /** What tells two App credentials apart: the API, the App, its key and the repository, never a secret. */
     internal val identity: String = identity(apiUrl, clientId, key, owner, repo)
 
@@ -233,3 +257,14 @@ class GitHubAppAuth(
         private val SUCCESS = 200..299
     }
 }
+
+/** Loop-641: a GitHub App as GitHub describes it, with no secret. */
+class GitHubAppInfo(
+    val slug: String,
+    val clientId: String,
+    /** The login of the account that owns the App. */
+    val owner: String,
+    /** Whether [owner] is an organization, so no person is known from the App alone. */
+    val inOrganization: Boolean,
+    val permissions: Map<String, String>,
+)

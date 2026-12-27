@@ -4,17 +4,46 @@ By default Loop writes on GitHub with your token, so its comments and pull reque
 
 With a GitHub App, Loop posts as a bot of its own, such as `loop-octocat[bot]`. Its comments name you, and its pull requests ask for your review, so GitHub notifies you like it would for any teammate.
 
-Each user makes their own App. It belongs to your account, or to your organization, and only you install it. One command makes it.
+Each user makes their own App. It belongs to your account, or to your organization, and only you install it. For a new project, `loop init` makes the App and writes its settings. For a project that has a `WORKFLOW.md`, one command makes it.
 
 Written 2026-12-16 in op-07 ([#258](https://github.com/soulesidibe/Loop/issues/258)). The reference is in the [github tracker profile](plugins/tracker-github.md#posting-as-a-github-app).
 
 ## Contents
 
-1. [Make the App](#make-the-app)
-2. [Tell Loop to use it](#tell-loop-to-use-it)
-3. [What changes](#what-changes)
-4. [When something goes wrong](#when-something-goes-wrong)
-5. [Make the App by hand](#make-the-app-by-hand)
+1. [Set it up with loop init](#set-it-up-with-loop-init)
+2. [Make the App](#make-the-app)
+3. [Tell Loop to use it](#tell-loop-to-use-it)
+4. [What changes](#what-changes)
+5. [When something goes wrong](#when-something-goes-wrong)
+6. [Make the App by hand](#make-the-app-by-hand)
+
+## Set it up with loop init
+
+With the `github` tracker and at a terminal, `loop init` asks this question last:
+
+```text
+Let GitHub notify you when Loop needs you, yes, no or existing [yes]:
+```
+
+| Your answer | What `loop init` does |
+|---|---|
+| `yes` | It explains each step first, and opens GitHub only when you press Enter. Then it waits up to 2 minutes for you to install the App. At the end, it writes the App and your login in `WORKFLOW.md`, with no token. |
+| `no` | It writes the token. GitHub does not notify you of what Loop writes. |
+| `existing` | It asks for the client ID of an App that you already have. Use this answer on a second machine, or when an owner of your organization made the App. |
+
+- **The permissions.** You set none. Loop asks GitHub for the permissions that it needs, and shows them before the page opens.
+- **The repository.** On the page that installs the App, choose **Only select repositories** and select your repository. If your account already has the App, for another repository, add the new repository and click **Save**.
+- **Your login.** When the App belongs to your account, Loop notifies you. When it belongs to an organization, `loop init` asks for your GitHub login. The default is the login of `gh`.
+- **The key of an existing App.** Loop first looks for the key on this machine. If it is not there, make a new private key on the page of the App, and give the path of the `.pem` file. One App can have several keys. Loop checks the key, the owner and the permissions with GitHub before it stores the key. Then delete the `.pem` file.
+- **An App that you made before.** Loop notes each App in `~/.loop/github-apps/<name>.json`. The note says where the key is, and holds no secret. On yes, `loop init` offers an App of the same owner again.
+- **A failure.** When the App is not made, `loop init` offers to try again, or to go on with your token. It keeps your other answers.
+- **No question.** `loop init --yes`, and `loop init` with no terminal, do not ask. `--no-github-app` keeps the token. `--no-browser` prints the links.
+
+`loop init --force` keeps the App of the file that it replaces, when the App is of the same owner on github.com. To go back to the token, answer no, or use `--no-github-app`. The App stays on GitHub. `loop init` never copies a key that is written in `WORKFLOW.md` itself.
+
+On Linux, the last lines of `loop init` print one `export` line. Run it in the shell that starts `loop run`.
+
+The `Notifications` line at the end of `loop doctor` and `loop init` says if GitHub notifies you.
 
 ## Make the App
 
@@ -33,6 +62,8 @@ That's all you do on GitHub. Loop keeps the App's private key for you:
 
 - **On macOS** it goes in Loop's keychain file, as `github-app-<name>`.
 - **On Linux** it goes in a file only you can read, `~/.loop/github-apps/<name>.pem`. Loop prints the line that gives it to Loop.
+
+Loop also writes the note `~/.loop/github-apps/<name>.json`, so that `loop init` can offer the App again.
 
 GitHub shows the key once, so before the browser opens Loop checks that it can write `~/.loop/github-apps`, on macOS too: a key the keychain file does not take goes there.
 

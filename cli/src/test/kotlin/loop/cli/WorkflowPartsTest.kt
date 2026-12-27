@@ -13,6 +13,8 @@ import loop.core.workflow.WorkspaceGitMode
 import loop.tracker.github.BranchRules
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -59,6 +61,8 @@ class WorkflowPartsTest {
         workflows: ActionsWorkflows? = ActionsWorkflows(listOf("build.yml"), emptyList()),
         rules: BranchRules? = ruled,
         runnerSandbox: Boolean = true,
+        /** The `provider` of a github tracker in place of the files one. */
+        github: String? = null,
         edit: (WorkflowFile) -> WorkflowFile = { it },
     ): Map<String, String> {
         val block =
@@ -85,6 +89,15 @@ class WorkflowPartsTest {
         // A check that holds a resource needs its entry.
         val resources = if (checks.any { "ios-simulator" in it }) "resources:\n  - { kind: ios-simulator, id: sim }\n" else ""
         fixture.writeWorkflow(extra = if (kinds) trackers + resources + block else "", sandbox = sandbox, git = "clone")
+        if (github != null) {
+            val issues = "active_states: [open]\n  terminal_states: [closed]"
+            val text =
+                fixture.workflow.readText().replace(
+                    "kind: files\n  active_states: [todo]",
+                    "kind: github\n  provider: { $github }\n  $issues",
+                )
+            fixture.workflow.writeText(text.replace("move_to: done", "move_to: closed"))
+        }
         val env = mapOf("LOOP_HOME" to fixture.loopHome.toString(), "HOME" to fixture.homeDir.toString(), "PATH" to "/usr/bin:/bin")
         val host = Host(env, launcherProperty = null, userHome = fixture.homeDir.toString())
         val workflow = edit(host.workflowLoader(deferSecrets = true).load(fixture.workflow).getOrThrow())
@@ -124,6 +137,70 @@ class WorkflowPartsTest {
             ),
             parts().values.toList(),
         )
+    }
+
+    // Notifications (Loop-641).
+
+    private val app = "app_client_id: Iv23liExample, app_private_key: \$LOOP_GITHUB_APP_KEY"
+
+    private val withToken = "token: \$GITHUB_TOKEN, allow_classic_token: true"
+
+    private fun notifications(
+        credential: String?,
+        /** The trackers after the first, by id. */
+        vararg more: Pair<String, String>,
+        approvers: String? = "[alice, bob]",
+        pullRequest: String = "repo: acme/widgets, $merge",
+    ): String {
+        val entries =
+            more.joinToString("") { (id, provider) ->
+                "  - { id: $id, kind: github, provider: { repo: acme/$id, $provider }, " +
+                    "active_states: [open], terminal_states: [closed], required_labels: [ready-for-agent] }\n"
+            }
+        val trackers = if (more.isEmpty()) "" else "trackers:\n$entries"
+        val channel = approvers?.let { "channel:\n  approvers: $it\n" }.orEmpty()
+        val github = credential?.let { "repo: acme/widgets, $it" }
+        return parts(trackers = trackers + channel, pullRequest = pullRequest, github = github).getValue("Notifications")
+    }
+
+    @Test
+    fun `Loop-641 the notifications are on when every GitHub tracker posts as a GitHub App`() {
+        assertEquals("on       Notifications: Loop posts as a GitHub App and mentions @alice and @bob", notifications(app))
+        assertTrue(notifications(app, "tools" to app).startsWith("on "))
+        // The last line, after the parts of the work.
+        val names = parts(trackers = "channel:\n  approvers: [alice]\n", github = "repo: acme/widgets, $app").keys.toList()
+        assertEquals(parts().keys.toList() + "Notifications", names)
+    }
+
+    @Test
+    fun `Loop-641 the notifications are off with a token, with the trackers that use one`() {
+        assertEquals(
+            "off      Notifications: Loop posts with a token, and GitHub does not notify you of comments from your own account. " +
+                "Fix: run loop github-app create, then write the lines that it prints.",
+            notifications(withToken),
+        )
+        assertContains(notifications(app, "tools" to withToken), "off      Notifications: the tracker tools posts with a token")
+        assertContains(notifications(withToken, "tools" to withToken), "the trackers default and tools post with a token")
+        assertContains(
+            notifications("$withToken, api_url: \"https://ghe.example.com/api/v3\""),
+            "Fix: make a GitHub App by hand, see docs/github-app.md.",
+        )
+    }
+
+    @Test
+    fun `Loop-641 the notifications are off when the pull requests have a token of their own, or nobody is named`() {
+        val own = "repo: acme/widgets, token: \$PR_TOKEN, allow_classic_token: true, $merge"
+        val off = "off      Notifications: the pull requests still come from the account of kinds.code.delivery.pull_request.token"
+
+        assertEquals("$off. Fix: remove this token, so that they come from the GitHub App.", notifications(app, pullRequest = own))
+        // With the files tracker first, the pull request needs its token.
+        assertEquals(off, notifications(null, "tools" to app, pullRequest = own.removeSuffix(", $merge")))
+        assertContains(notifications(app, approvers = null), "channel.approvers is not set, so loop run does not start")
+    }
+
+    @Test
+    fun `Loop-641 a files tracker alone has no notifications line`() {
+        assertEquals(null, parts()["Notifications"])
     }
 
     // Sandbox.

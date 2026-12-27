@@ -115,17 +115,18 @@ internal class InitAutoMergeTest : InitCommandFixture() {
     }
 
     @Test
-    fun `what a person typed before the text is dropped once, and a pipe is never`() {
+    fun `what a person typed before each question is dropped once, and a pipe is never`() {
         goProject()
 
         answer("", terminal = true)
-        assertEquals(1, typedAheadDrops)
+        // Auto merge, then the notifications (Loop-641).
+        assertEquals(2, typedAheadDrops)
 
         answer("yes")
         init("--force", "--yes")
-        init("--force", "--no-auto-merge", stdin = "\n\n\n", terminal = true)
+        init("--force", "--no-auto-merge", "--no-github-app", stdin = "\n\n\n", terminal = true)
         init("--force", stdin = "\n\n\nyes\n", terminal = true, outputTerminal = false)
-        assertEquals(1, typedAheadDrops)
+        assertEquals(2, typedAheadDrops)
         assertOn()
     }
 

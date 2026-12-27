@@ -189,6 +189,7 @@ When a part is `off` because of another part, its line names the first line to f
 | `CI wait` | `ci` is `none`. Also when `ci_no_run` is `pass` and no workflow file runs for a pull request |
 | `Auto merge` | `policy` is `human`, there is no pull request to merge, or an auto merge condition can never pass. Also when a GitHub ruleset needs an approval, or when `loop run` refuses the sandbox settings or the `acceptance_commands` check |
 | `Branch rules` | No GitHub ruleset protects the base branch. Loop does not read classic branch protection |
+| `Notifications` | A GitHub tracker posts with a token, or `pull_request` has a token of its own. GitHub does not notify you of comments from your own account. Also when `channel.approvers` is not set. With no GitHub tracker, there is no such line. See [post as a GitHub App](github-app.md) |
 
 Some states need an explanation:
 
