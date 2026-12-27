@@ -443,6 +443,43 @@ class ProfilesTest {
     }
 
     @Test
+    fun `the agent reads the folders of Loop's own tools and never writes them, and no other process gets them`() {
+        val install = home.resolve("tools/loop").createDirectories()
+        val java = home.resolve(".gradle/jdks/21").createDirectories()
+        val withTools = attempt.copy(tools = listOf(install, java))
+        val needs = SandboxNeeds(stateFolders = listOf(state))
+
+        val agent = Profiles.agent(sandbox, DenyList(), needs, withTools, host).getOrThrow()
+
+        for (folder in listOf(install, java)) {
+            assertContains(agent.readOnly, subpath(folder))
+            assertContains(agent.metadata, folder.parent.toString(), "getcwd walks up to the folder")
+        }
+        assertFalse(covers(agent.writable + agent.readable + agent.readOnly, home.resolve("tools/other")))
+        val others =
+            mapOf(
+                "reviewer" to Profiles.reviewer(sandbox, DenyList(), needs, withTools, host).getOrThrow(),
+                "check" to Profiles.check(sandbox, DenyList(), withTools, host).getOrThrow(),
+                "holdout" to Profiles.holdout(sandbox, DenyList(), withTools, host).getOrThrow(),
+            )
+        others.forEach { (name, profile) ->
+            assertFalse(covers(profile.writable + profile.readable + profile.readOnly + profile.exceptions, install), name)
+        }
+    }
+
+    @Test
+    fun `a folder of Loop's own tools that became a link refuses the profile`() {
+        val elsewhere = home.resolve("private").createDirectories()
+        val install = home.resolve("tools").createDirectories().resolve("loop")
+        Files.createSymbolicLink(install, elsewhere)
+
+        val refused =
+            Profiles.agent(sandbox, DenyList(), SandboxNeeds(), attempt.copy(tools = listOf(install)), host).exceptionOrNull()
+
+        assertContains(refused?.message.orEmpty(), "Loop's own install or Java")
+    }
+
+    @Test
     fun `a sandbox read_only path inside a writable path stays read only`() {
         val profile = profile()
 
@@ -1141,6 +1178,22 @@ class ProfilesTest {
         assertFalse(
             "GRADLE_DAEMON_BIND_ADDRESS" in Profiles.environment(SandboxConfig(SandboxConfig.NONE), emptyMap(), workspace, attemptTemp),
         )
+    }
+
+    @Test
+    fun `zsh writes its heredocs in the attempt's temporary folder, unless sandbox env names another place`() {
+        val inherited = mapOf("TMPPREFIX" to "/tmp/zsh-of-the-operator")
+
+        assertEquals("$attemptTemp/zsh", Profiles.environment(sandbox, emptyMap(), workspace, attemptTemp)["TMPPREFIX"])
+        assertEquals(
+            "$attemptTemp/zsh",
+            Profiles.environment(sandbox, inherited, workspace, attemptTemp)["TMPPREFIX"],
+            "an inherited one names a folder the profiles close",
+        )
+        val named = sandbox.copy(env = mapOf("TMPPREFIX" to "/opt/zsh/tmp"))
+        assertEquals("/opt/zsh/tmp", Profiles.environment(named, inherited, workspace, attemptTemp)["TMPPREFIX"])
+        assertEquals(inherited, Profiles.environment(SandboxConfig(SandboxConfig.NONE), inherited, workspace, attemptTemp))
+        assertEquals(inherited, Profiles.environment(null, inherited, workspace, attemptTemp))
     }
 
     @Test

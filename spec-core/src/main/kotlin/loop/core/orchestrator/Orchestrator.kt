@@ -393,6 +393,8 @@ class Orchestrator(
     private val hostPath: String?,
     /** Name printed as `sink=` when [sink] fails. */
     private val sinkName: String = "sqlite",
+    /** The home of the Java Loop runs on, the agent's `LOOP_JAVA_HOME`, so the launcher starts on it whatever its `JAVA_HOME`. */
+    private val javaHome: Path? = null,
     private val templates: TemplateEngine = TemplateEngine(),
     /** Runs at the start of every tick; a failure skips dispatch for that tick (spec 6.3). */
     private val preflight: PreflightCheck = PreflightCheck { PreflightResult.Ok(workflow) },
@@ -3982,7 +3984,8 @@ class Orchestrator(
                     issue = issue,
                     attemptId = attemptId,
                     workspace = workspace.path,
-                    env = env + brokerEnv,
+                    // The agent's only: a hook or a check starts no `loop tool` command.
+                    env = env + brokerEnv + javaHome?.let { mapOf("LOOP_JAVA_HOME" to it.toString()) }.orEmpty(),
                     baseRef = guardBase,
                     // bl-254: a runner's own git in a clone workspace follows the clone rule, the mode from the workflow.
                     cloneWorkspace = CloneScope.of(workflow)?.covers(workspace.path) == true,

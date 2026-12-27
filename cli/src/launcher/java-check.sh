@@ -4,6 +4,9 @@
 if [ "$JAVACMD" = "$APP_HOME/runtime/bin/java" ] ; then
     loop_java_source=runtime
     loop_java_path=$JAVACMD
+elif [ -n "$LOOP_JAVA_HOME" ] && [ "$JAVACMD" = "$LOOP_JAVA_HOME/bin/java" ] ; then
+    loop_java_source=LOOP_JAVA_HOME
+    loop_java_path=$JAVACMD
 elif [ -n "$JAVA_HOME" ] ; then
     loop_java_source=JAVA_HOME
     loop_java_path=$JAVACMD

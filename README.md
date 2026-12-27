@@ -158,7 +158,7 @@ Loop is pre 1.0 and changes quickly.
 
 - macOS (for `sandbox.kind: seatbelt` and `loop keychain`) or Linux (`sandbox.kind: none`).
 - Java. You do not need Java for the one line installer, Homebrew or a platform release archive. These archives contain their own Java runtime. To build from source, you need a JDK 21 or later. The platform independent archive needs Java 21 or later.
-- `bin/loop` first uses `runtime/bin/java` inside the install, when there is one. Otherwise it uses `JAVA_HOME`, then `java` on the `PATH`. It never sets `JAVA_HOME` for your agents. When the Java that it finds is older than 21, it stops with a message that names this Java.
+- `bin/loop` first uses `runtime/bin/java` inside the install, when there is one. Otherwise it uses `LOOP_JAVA_HOME`, then `JAVA_HOME`, then `java` on the `PATH`. `loop run` sets `LOOP_JAVA_HOME` for its agents. You do not have to set it. `bin/loop` never sets `JAVA_HOME` for your agents. When the Java that it finds is older than 21, it stops with a message that names this Java.
 - git, 2.45 or later for clone workspaces (`workspace.git: clone`, the default on a git repository). With clone workspaces, `loop run` and `loop doctor` refuse an older git, and `loop init` names the older git. Ubuntu 24.04 LTS ships git 2.43. To get a newer git from the git-core PPA, run `sudo add-apt-repository ppa:git-core/ppa && sudo apt update && sudo apt install git`.
 - At least one agent CLI: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`), Codex (`codex`), or the Antigravity CLI (`agy`) for Gemini via the `acp` runner.
 

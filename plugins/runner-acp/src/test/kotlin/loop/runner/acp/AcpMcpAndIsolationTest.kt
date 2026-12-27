@@ -44,7 +44,7 @@ class AcpMcpAndIsolationTest {
     lateinit var home: Path
 
     @Test
-    fun `AcpMcpConfig passes loop tool mcp with all 8 Loop env vars and excludes secrets`() {
+    fun `AcpMcpConfig passes loop tool mcp with Loop's env vars and excludes secrets`() {
         val env =
             mapOf(
                 "LOOP_LAUNCHER" to "/opt/loop/bin/loop",
@@ -56,6 +56,7 @@ class AcpMcpAndIsolationTest {
                 "LOOP_HOME" to "/tmp/loop-home",
                 "LOOP_SESSION_ID" to "thread-1-turn-1",
                 "LOOP_TURN_ID" to "turn-1",
+                "LOOP_JAVA_HOME" to "/opt/java",
                 "GH_TOKEN" to "ghp_secret",
                 "GEMINI_API_KEY" to "AIzaSecret",
             )
@@ -75,6 +76,7 @@ class AcpMcpAndIsolationTest {
         // m5-15: the broker names are absent from this env, so they are not passed; see the next test.
         assertEquals(AcpMcpConfig.PASSED.toSet() - BROKER_NAMES, passedEnv.keys)
         assertEquals("/tmp/tool-config.json", passedEnv["LOOP_TOOL_CONFIG"])
+        assertEquals("/opt/java", passedEnv["LOOP_JAVA_HOME"])
         assertEquals("thread-1-turn-1", passedEnv["LOOP_SESSION_ID"])
         assertEquals("turn-1", passedEnv["LOOP_TURN_ID"])
         assertFalse("GH_TOKEN" in passedEnv)
@@ -332,7 +334,7 @@ class AcpMcpAndIsolationTest {
         assertFalse(settingsObj["allowNonWorkspaceAccess"]!!.jsonPrimitive.boolean)
         assertTrue(Files.exists(home.resolve(relGeminiDir).resolve("antigravity-cli/settings.json")))
 
-        // session/new received Loop's MCP server with all 10 PASSED env vars including turn 1's ids.
+        // session/new received Loop's MCP server with all the PASSED env vars including turn 1's ids.
         val started = assertIs<RunnerEvent.SessionStarted>(events.first())
         val sent = received(server)
         val newParams = sent[1]["params"]!!.jsonObject
@@ -473,6 +475,7 @@ class AcpMcpAndIsolationTest {
             "LOOP_HOME" to loopHome.toString(),
             "LOOP_BROKER_SOCKET" to "/tmp/loop/k3v9x2qa.sock",
             "LOOP_BROKER_TOKEN" to "a1".repeat(32),
+            "LOOP_JAVA_HOME" to "/opt/java",
         )
 
     private fun received(server: FakeAcpServer): List<JsonObject> =

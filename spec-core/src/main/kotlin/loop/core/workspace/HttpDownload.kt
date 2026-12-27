@@ -171,10 +171,14 @@ class HttpDownload(
     }
 
     companion object {
-        /** The hosts a download of [GradleDistributions.HOST] goes through: its own and GitHub's release hosts. */
+        /**
+         * The hosts a download of [GradleDistributions.HOST] goes through: its own, `downloads.gradle.org`, where it
+         * redirects the `.sha256` file, and GitHub's release hosts, where it redirects the zip.
+         */
         val GRADLE_HOSTS =
             setOf(
                 GradleDistributions.HOST,
+                "downloads.gradle.org",
                 "github.com",
                 "objects.githubusercontent.com",
                 "release-assets.githubusercontent.com",

@@ -13,8 +13,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * The generated start script's choice of Java (bl-159): `$APP_HOME/runtime/bin/java` first, then JAVA_HOME, then
- * java on the PATH, and JAVA_HOME never exported, since agents inherit Loop's environment. Runs a copy of the
+ * The generated start script's choice of Java (bl-159): `$APP_HOME/runtime/bin/java` first, then LOOP_JAVA_HOME, which
+ * `loop run` gives its agents, then JAVA_HOME, then java on the PATH, and JAVA_HOME never exported, since agents inherit Loop's environment. Runs a copy of the
  * installed `bin/loop` against fake java executables that print which one ran and the JAVA_HOME they saw. Also the
  * check of the Java version (r1-02, #233), read from the `release` file beside the fake java's `bin/`.
  */
@@ -60,20 +60,22 @@ class StartScriptTest {
     private fun launch(
         javaHome: Path? = null,
         pathFirst: Path? = null,
+        loopJavaHome: Path? = null,
     ): String {
-        val (exit, output) = run(javaHome, pathFirst)
+        val (exit, output) = run(javaHome, pathFirst, loopJavaHome = loopJavaHome)
         assertEquals(0, exit, output)
         return output.trim()
     }
 
     /**
      * `bin/loop --version` with only PATH ([pathFirst], then the system folders unless [systemPath] is false) and, when
-     * given, JAVA_HOME.
+     * given, JAVA_HOME and LOOP_JAVA_HOME.
      */
     private fun run(
         javaHome: Path? = null,
         pathFirst: Path? = null,
         systemPath: Boolean = true,
+        loopJavaHome: Path? = null,
     ): Pair<Int, String> {
         val system = if (systemPath) listOf("/usr/bin", "/bin") else emptyList()
         val process =
@@ -83,6 +85,7 @@ class StartScriptTest {
                     environment().clear()
                     environment()["PATH"] = (listOfNotNull(pathFirst?.absolutePathString()) + system).joinToString(":")
                     if (javaHome != null) environment()["JAVA_HOME"] = javaHome.absolutePathString()
+                    if (loopJavaHome != null) environment()["LOOP_JAVA_HOME"] = loopJavaHome.absolutePathString()
                 }.start()
         val output = process.inputStream.bufferedReader().readText()
         check(process.waitFor(30, TimeUnit.SECONDS)) { "bin/loop did not exit" }
@@ -102,6 +105,33 @@ class StartScriptTest {
         fakeJava(jdk.resolve("bin/java"), "java_home")
 
         assertEquals("java=java_home JAVA_HOME=$jdk", launch(javaHome = jdk))
+    }
+
+    @Test
+    fun `LOOP_JAVA_HOME wins over JAVA_HOME, which reaches the child unchanged, and the runtime folder wins over it`() {
+        val jdk = root.resolve("jdk")
+        release(fakeJava(jdk.resolve("bin/java"), "java_home"), "17.0.2")
+        val loops = root.resolve("loops-jdk")
+        fakeJava(loops.resolve("bin/java"), "loop_java_home")
+
+        assertEquals("java=loop_java_home JAVA_HOME=$jdk", launch(javaHome = jdk, loopJavaHome = loops))
+
+        fakeJava(appHome.resolve("runtime/bin/java"), "runtime")
+        assertEquals("java=runtime JAVA_HOME=$jdk", launch(javaHome = jdk, loopJavaHome = loops))
+    }
+
+    @Test
+    fun `a LOOP_JAVA_HOME with no java is left for JAVA_HOME, and an old one stops naming it`() {
+        val jdk = root.resolve("jdk")
+        fakeJava(jdk.resolve("bin/java"), "java_home")
+        val loops = root.resolve("loops-jdk")
+
+        assertEquals("java=java_home JAVA_HOME=$jdk", launch(javaHome = jdk, loopJavaHome = loops))
+
+        release(fakeJava(loops.resolve("bin/java"), "loop_java_home"), "17.0.2")
+        val (exit, output) = run(javaHome = jdk, loopJavaHome = loops)
+        assertEquals(1, exit, output)
+        assertEquals("Loop needs Java 21 or later, found 17.0.2 at $loops/bin/java (from LOOP_JAVA_HOME)", output.trim())
     }
 
     @Test

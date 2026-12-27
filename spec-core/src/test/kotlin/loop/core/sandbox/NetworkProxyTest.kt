@@ -75,6 +75,7 @@ class NetworkProxyTest {
         record: suspend (EventDefinition, Map<String, String>) -> Unit = { definition, data -> recorded += definition.name to data },
         spawn: (Runnable) -> Unit = { Thread.ofVirtual().start(it) },
         patterns: List<HostPattern> = allow.map { HostPattern.parse(it) ?: error("not a host pattern: $it") },
+        warn: (String) -> Unit = {},
     ): NetworkProxy =
         NetworkProxy(
             allow = patterns,
@@ -85,6 +86,7 @@ class NetworkProxyTest {
             nanoTime = { now },
             limits = limits,
             spawn = spawn,
+            warn = warn,
         ).also {
             proxies += it
             it.start()
@@ -272,6 +274,32 @@ class NetworkProxyTest {
         assertEquals(emptyList(), connected.toList(), "nothing went out")
         assertEquals(emptyList(), recorded.toList(), "a request of another attempt is never recorded on this one")
         assertTrue(tunnel(proxy, "registry.example.com:443").startsWith("HTTP/1.1 200"), "with the secret it passes")
+    }
+
+    @Test
+    fun `a request with no secret is answered 407 without a warning, as many clients send one before they log in`() {
+        val warned = mutableListOf<String>()
+        val proxy = proxy(allow = listOf("registry.example.com"), warn = { synchronized(warned) { warned += it } })
+
+        val first = tunnel(proxy, "registry.example.com:443", secret = null)
+        val second = tunnel(proxy, "registry.example.com:443")
+
+        assertTrue(first.startsWith("HTTP/1.1 407"), first)
+        assertTrue(second.startsWith("HTTP/1.1 200"), second)
+        assertEquals(emptyList(), warned.toList())
+    }
+
+    @Test
+    fun `a request with a wrong secret is answered 407 and told once, whatever process sent it`() {
+        val warned = mutableListOf<String>()
+        val proxy = proxy(allow = listOf("registry.example.com"), warn = { synchronized(warned) { warned += it } })
+
+        repeat(2) {
+            val wrong = tunnel(proxy, "registry.example.com:443", secret = "another-attempts")
+            assertTrue(wrong.startsWith("HTTP/1.1 407"), wrong)
+        }
+
+        assertEquals(listOf("the network proxy answered 407 to a request with a wrong secret"), warned.toList())
     }
 
     @Test

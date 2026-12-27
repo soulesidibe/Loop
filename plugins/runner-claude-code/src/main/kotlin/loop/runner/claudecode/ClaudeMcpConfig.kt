@@ -21,7 +21,8 @@ internal object ClaudeMcpConfig {
 
     /**
      * The env names the server reads: the snapshot, the attempt and its issue with its tracker id (m4-12), the store's
-     * folder, the turn's ids, and the socket and token through which it reaches the broker of `loop run` (m5-15).
+     * folder, the turn's ids, and the socket and token through which it reaches the broker of `loop run` (m5-15). And the
+     * Java the launcher starts on, Loop's own.
      */
     val PASSED: List<String> =
         listOf(
@@ -35,6 +36,7 @@ internal object ClaudeMcpConfig {
             "LOOP_TURN_ID",
             "LOOP_BROKER_SOCKET",
             "LOOP_BROKER_TOKEN",
+            "LOOP_JAVA_HOME",
         )
 
     private const val LAUNCHER = "LOOP_LAUNCHER"

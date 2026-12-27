@@ -448,7 +448,7 @@ class NetworkProxy(
                         read(client)
                     } ?: return answer(client, BAD_REQUEST, "the request head is incomplete or too long")
                 val request = ProxyRequest.parse(head) ?: return answer(client, BAD_REQUEST, UNSUPPORTED)
-                if (!authorized(request)) return stranger(client)
+                if (!authorized(request)) return stranger(client, request)
                 if (!takeSlot()) return busy(client)
                 try {
                     forward(client, input, request)
@@ -532,11 +532,18 @@ class NetworkProxy(
         return MessageDigest.isEqual(given.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))
     }
 
-    /** Answers `407` to a request without the attempt's secret, told once to [warn], recorded nowhere. */
-    private fun stranger(client: Socket) {
-        if (!strangerTold) {
+    /**
+     * Answers `407` to a [request] without the attempt's secret, recorded nowhere. A wrong secret is told once to [warn],
+     * a missing one never: many clients of the attempt, Java's and Maven's among them, send a first request without it
+     * and the secret only once they got the `407`. Which process sent the request is not known.
+     */
+    private fun stranger(
+        client: Socket,
+        request: ProxyRequest,
+    ) {
+        if (request.authorization != null && !strangerTold) {
             strangerTold = true
-            warn("the network proxy answered 407 to a request without the attempt's secret, from another process of the machine")
+            warn("the network proxy answered 407 to a request with a wrong secret")
         }
         answer(
             client,

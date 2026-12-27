@@ -22,6 +22,7 @@ import loop.api.SandboxNeeds
 import loop.api.SandboxNetwork
 import loop.api.SandboxProfile
 import loop.api.SandboxedCommand
+import loop.core.audit.ForbiddenFirstSandbox
 import loop.core.broker.BrokerEnv
 import loop.core.events.EventDefinition
 import loop.core.events.SandboxDenialsIncomplete
@@ -54,7 +55,8 @@ import kotlin.time.Clock
  * The host side of a runner's sandbox (m5-19): every profile is built in the core ([Profiles]) from the workflow's
  * `sandbox:` block [config], its deny list [deny], the attempt's paths and the [host]'s, and the processes are wrapped by
  * [sandbox], the provider's. What an agent needs of `LOOP_HOME` is excepted from its deny: the attempt's tool config
- * snapshot, which `loop tool mcp` reads, and the install of the `loop` launcher ([launcherHome]) when it sits there. A
+ * snapshot, which `loop tool mcp` reads, and what of [toolFolders] sits there. The [toolFolders], the install of the `loop`
+ * launcher and Loop's Java ([loopToolFolders]), are read only, and only the agent gets them, never the reviewer. A
  * workspace reads the objects it borrows only when they are the project's object folder [projectObjects].
  *
  * m5-33: an agent whose env names its attempt's network proxy ([NetworkProxyEnv.PROXY]) gets the proxy's network rule,
@@ -64,17 +66,20 @@ import kotlin.time.Clock
  * network of that workspace incomplete (review round 2 of #277).
  */
 class HostRunnerSandbox(
-    override val sandbox: Sandbox,
+    sandbox: Sandbox,
     private val config: SandboxConfig,
     private val deny: DenyList,
     override val loopHome: Path,
     private val workspaceRoot: Path,
     private val host: HostPaths,
-    private val launcherHome: Path? = null,
+    private val toolFolders: List<Path> = emptyList(),
     private val projectObjects: Path? = null,
     private val networkHosts: (AttemptId, List<String>) -> Unit = { _, _ -> },
     private val openReview: (key: String) -> Unit = {},
 ) : RunnerSandbox {
+    /** The provider's sandbox, a process's forbidden denials first ([ForbiddenFirstSandbox]), so the cap never cuts them off. */
+    override val sandbox: Sandbox = ForbiddenFirstSandbox.of(sandbox, config, deny, loopHome) { host }
+
     override val userTemp: Path get() = host.userTemp
 
     override fun environment(
@@ -88,7 +93,8 @@ class HostRunnerSandbox(
         process: RunnerProcess,
     ): SandboxProfile {
         val snapshot = ctx.env[TOOL_CONFIG]?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
-        val needs = listOfNotNull(snapshot, launcherHome?.takeIf { it.startsWith(loopHome) })
+        // LOOP_HOME is denied but for what is excepted, and only `tools` is never writable: a tool folder there needs both.
+        val inLoopHome = toolFolders.filter { it.startsWith(realOf(loopHome)) }
         val proxied = NetworkProxyEnv.port(ctx.env) != null
         if (proxied) networkHosts(ctx.attemptId, process.needs.hosts)
         return Profiles
@@ -101,11 +107,12 @@ class HostRunnerSandbox(
                     workspaceRoot = workspaceRoot,
                     temp = process.temp,
                     loopHome = loopHome,
-                    loopHomeNeeds = needs,
+                    loopHomeNeeds = listOfNotNull(snapshot) + inLoopHome,
                     brokerSocket = ctx.env[BrokerEnv.SOCKET]?.takeIf { it.isNotBlank() }?.let { Path.of(it) },
                     sharedObjects = CheckSandbox.sharedObjects(ctx.workspace, projectObjects),
                     runnerFiles = process.files,
                     networkProxy = proxied,
+                    tools = toolFolders,
                 ),
                 host,
             ).getOrThrow()
@@ -222,7 +229,7 @@ fun runnerSandboxFor(
             loopHome = host.loopHome,
             workspaceRoot = workflow.workspaceRoot,
             host = paths,
-            launcherHome = host.launcher().getOrNull()?.let { runCatching { it.toRealPath() }.getOrDefault(it).parent?.parent },
+            toolFolders = loopToolFolders(host),
             projectObjects = projectObjects(workflow, host.rawEnv),
             networkHosts = networkHosts,
             openReview = openReview,
