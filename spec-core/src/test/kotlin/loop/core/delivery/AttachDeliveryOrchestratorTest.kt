@@ -25,6 +25,7 @@ import loop.core.orchestrator.SchedulerClock
 import loop.core.orchestrator.ToolRequest
 import loop.core.orchestrator.ToolRequestQueue
 import loop.core.orchestrator.issue
+import loop.core.sandbox.SandboxConfig
 import loop.core.template.TemplateEngine
 import loop.core.verify.CheckResult
 import loop.core.verify.CheckRunner
@@ -341,6 +342,20 @@ class AttachDeliveryOrchestratorTest {
             assertContains(deliverable, "- `out/big.md`, 70000 bytes")
             assertContains(summary(), "1 deliverable file is only listed, not inlined, so Loop did not move it on its own.")
             assertContains(summary(), "The delivery policy is auto: p-1 moves to done once an operator approves it.")
+        }
+
+    @Test
+    fun `under a sandbox the summary names the command that approves the issue, without one it does not`() =
+        runTest {
+            writes = mapOf("out/post.md" to post, "out/big.md" to "a".repeat(70_000))
+            val open = workflow(attachAuto)
+
+            orchestrator(open, FakeWaitingIssues()).tick()
+            assertFalse("loop approve" in summary(), summary())
+
+            tracker.comments.clear()
+            orchestrator(open.copy(config = open.config.copy(sandbox = SandboxConfig("fake"))), FakeWaitingIssues()).tick()
+            assertContains(summary(), "To approve it, run `loop approve p-1` in the project folder")
         }
 
     @Test

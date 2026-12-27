@@ -401,8 +401,8 @@ object AutoMerge {
     /**
      * The comment of a fallback on pull request [number]: why when the workflow no longer allows an auto merge,
      * [stopped], the [failures] of the hard conditions, the acceptance criteria with no command, then the merge risk, its band and score and each dimension's
-     * verdict and reasons when [risk] was assessed, else why it was not, [riskSkipped]. It addresses the operator and
-     * names no command, like the evidence summary.
+     * verdict and reasons when [risk] was assessed, else why it was not, [riskSkipped]. It addresses the operator and,
+     * like the evidence summary, names the command that approves it only with [approveAs].
      */
     fun fallbackComment(
         number: String,
@@ -410,6 +410,7 @@ object AutoMerge {
         risk: RiskAssessment?,
         riskSkipped: String?,
         stopped: String? = null,
+        approveAs: String? = null,
     ): String =
         buildString {
             if (stopped != null) {
@@ -447,6 +448,7 @@ object AutoMerge {
                 risk.commentLines().forEach { appendLine(it) }
             }
             appendLine()
+            approveAs?.let { append("${EvidenceSummary.approveLine(it)} ") }
             append("Once approved, Loop runs the merge check again and merges.")
         }
 

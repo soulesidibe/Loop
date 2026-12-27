@@ -27,6 +27,7 @@ import loop.core.delivery.AutoMerge
 import loop.core.delivery.CiDecision
 import loop.core.delivery.CiVerdict
 import loop.core.delivery.CiWait
+import loop.core.delivery.EvidenceSummary
 import loop.core.delivery.MergeCheck
 import loop.core.delivery.PullRequestDelivery
 import loop.core.delivery.RiskAssessment
@@ -57,6 +58,7 @@ import loop.core.log.LogLevel
 import loop.core.log.LogOutcome
 import loop.core.reactions.CiFailedOutcome
 import loop.core.reactions.CiFailedReaction
+import loop.core.trackers.IssueIdDisplay
 import loop.core.trackers.NamespacedId
 import loop.core.verify.Fingerprinter
 import loop.core.verify.ProtectedPaths
@@ -1362,7 +1364,11 @@ internal class Merges(
         recordWaitEvent(wait, AutoMergeFallback, data)
         log.log(LogLevel.WARN, DELIVERY, LogOutcome.FAILED, waitContext(wait), reason = "no auto merge, ${outcome.reason}")
         val number = wait.numberText
-        val text = AutoMerge.fallbackComment(number, outcome.failures, outcome.risk, outcome.riskSkipped, outcome.stopped)
+        val workflow = workflow()
+        val approveAs =
+            EvidenceSummary.approveAs(workflow.config.sandbox, IssueIdDisplay.of(workflow.trackers), wait.issueId, wait.identifier)
+        val text =
+            AutoMerge.fallbackComment(number, outcome.failures, outcome.risk, outcome.riskSkipped, outcome.stopped, approveAs)
         fallBack(wait, HumanEvent.ApprovalWaiting, "no auto merge, ${outcome.reason}", text, AutoMerge.COMMENT_REASON)
         return null
     }

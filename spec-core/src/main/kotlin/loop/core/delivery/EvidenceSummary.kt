@@ -1,5 +1,7 @@
 package loop.core.delivery
 
+import loop.core.sandbox.SandboxConfig
+import loop.core.trackers.IssueIdDisplay
 import java.nio.file.Path
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -32,7 +34,8 @@ object EvidenceSummary {
     /**
      * The summary of the verified result of [attemptId] on [identifier], waiting to move to [to]. [notes] are lines on
      * the delivery shown before the approval line (m4-22), and [policy] names the delivery policy that waits, `auto`
-     * when an attach delivery fell back to the approval. [location], built by the other [location], says where the result is (Loop-513).
+     * when an attach delivery fell back to the approval. [location], built by the other [location], says where the result is
+     * (Loop-513). [approveAs], from the other [approveAs], is the issue in the command that approves it, null to name none.
      */
     fun text(
         identifier: String,
@@ -43,6 +46,7 @@ object EvidenceSummary {
         notes: List<String> = emptyList(),
         policy: String = HUMAN,
         location: String? = null,
+        approveAs: String? = null,
     ): String =
         buildString {
             appendLine("Loop verified the result of attempt ${attemptId.take(SHORT_ID)}: every check passed.")
@@ -53,10 +57,26 @@ object EvidenceSummary {
             appendLine()
             notes.forEach { appendLine(it) }
             location?.let { appendLine(it) }
-            // Addressed to the operator, with no command to run: an agent reads this comment on its issue (m2-24).
             appendLine("The delivery policy is $policy: $identifier moves to $to once an operator approves it.")
+            approveAs?.let { appendLine(approveLine(it)) }
             append("`loop show $attemptId --evidence --check <n>` prints the evidence of check n.")
         }
+
+    /** How an operator approves the issue [approveAs], in a comment on it. */
+    fun approveLine(approveAs: String): String =
+        "To approve it, run `loop approve $approveAs` in the project folder on the machine where Loop runs."
+
+    /**
+     * The issue as `loop approve` takes it, as [display] shows it, for a comment that names the command. Null without a
+     * [sandbox]: an agent reads the comments of its issue (m2-24), and only the sandbox, which closes `LOOP_HOME` and its
+     * store to it, stops one that unsets `LOOP_ATTEMPT_ID` to approve its own result.
+     */
+    fun approveAs(
+        sandbox: SandboxConfig?,
+        display: IssueIdDisplay,
+        issueId: String,
+        identifier: String,
+    ): String? = if (sandbox == null || sandbox.none) null else display.name(issueId, identifier)
 
     /**
      * Where the verified result of the workspace [key] under [root] is (Loop-513): the branch `loop/<key>` and the

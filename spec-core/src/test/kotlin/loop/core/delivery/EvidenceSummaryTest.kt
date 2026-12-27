@@ -1,5 +1,7 @@
 package loop.core.delivery
 
+import loop.core.sandbox.SandboxConfig
+import loop.core.trackers.IssueIdDisplay
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -87,6 +89,37 @@ class EvidenceSummaryTest {
 
         assertEquals(false, "loop approve" in text, text)
         assertEquals(false, "loop resume" in text, text)
+    }
+
+    @Test
+    fun `under a sandbox the summary names the command that approves the issue, as Loop shows it`() {
+        fun lastLines(display: IssueIdDisplay): List<String> {
+            val approveAs = EvidenceSummary.approveAs(SandboxConfig("seatbelt"), display, "files:t-1", "t-1")
+            val checks = listOf(EvidenceSummary.Check(0, "true", 0, 1, false, null))
+            return EvidenceSummary.text("t-1", attempt, "review", "unknown", checks, approveAs = approveAs).lines().takeLast(3)
+        }
+
+        assertEquals(
+            listOf(
+                "The delivery policy is human: t-1 moves to review once an operator approves it.",
+                "To approve it, run `loop approve t-1` in the project folder on the machine where Loop runs.",
+                "`loop show $attempt --evidence --check <n>` prints the evidence of check n.",
+            ),
+            lastLines(IssueIdDisplay("files", listOf("files"), namespaced = false)),
+        )
+        // A project with more than one tracker: the command names the tracker too, so it works as typed.
+        assertEquals(
+            "To approve it, run `loop approve files:t-1` in the project folder on the machine where Loop runs.",
+            lastLines(IssueIdDisplay("files", listOf("files", "gh"), namespaced = true))[1],
+        )
+    }
+
+    @Test
+    fun `without a sandbox no comment names the command, since an agent could run it`() {
+        val display = IssueIdDisplay("files", listOf("files"), namespaced = false)
+
+        assertEquals(null, EvidenceSummary.approveAs(null, display, "files:t-1", "t-1"))
+        assertEquals(null, EvidenceSummary.approveAs(SandboxConfig(SandboxConfig.NONE), display, "files:t-1", "t-1"))
     }
 
     @Test
