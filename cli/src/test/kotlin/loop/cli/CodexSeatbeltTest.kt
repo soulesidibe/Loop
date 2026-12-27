@@ -15,6 +15,7 @@ import loop.api.RunId
 import loop.api.RunnerSandbox
 import loop.api.SandboxCommand
 import loop.core.approvals.GuardQuestion
+import loop.core.events.SandboxDenialsIncomplete
 import loop.core.events.SandboxDenied
 import loop.core.workflow.WorkflowFile
 import loop.runner.claudecode.PreflightResult
@@ -67,7 +68,8 @@ import kotlin.time.Duration.Companion.seconds
  * [CodexClientToolsRunTest], runs a turn in the agent profile under `loop run`, calls Loop's `move` client tool, whose
  * `loop tool mcp` child runs in the same profile and reaches the broker, and writes in the home outside `~/.codex`, an
  * agent denial; the merge risk reviewer's app server writes in the workspace from the read only profile, a reviewer
- * denial. Each causes one denial only, so the read of the stored log stays short. The other cases run their probes
+ * denial. Each causes one denial only, so the read of the stored log stays short, and a case whose denial is missing from
+ * it runs its denied write again, at most [DENIAL_TRIES] times in all ([untilDenied]). The other cases run their probes
  * directly in the profiles [CodexSandbox] builds, with no denial read: what Codex loads at start, in the issue's home and
  * in the agent home, unwritable in both profiles, its state writable; the agent login read through the link and writable
  * only where a token refresh writes; the owner's `~/.codex`, its login and `sessions/` among it, neither readable nor
@@ -139,7 +141,31 @@ class CodexSeatbeltTest {
 
     @Test
     fun `a scripted turn runs in the agent profile, its move reaches the broker, a home write outside dot codex is an agent denial`() {
-        val root = base.resolve("turn").createDirectories()
+        // The denial is read from the stored log, best effort (m5-38): the turn runs again, in a root and an issue of its
+        // own, only when the agent denial of its write is missing. Every try checks the rest, its refused write included.
+        untilDenied(
+            "the agent denial of the turn's write",
+            { n -> scriptedTurn(base.resolve("turn-$n").createDirectories(), "t-$n") },
+            { "no agent denial of the write to ${it.planted} in ${it.denials}\n${it.stderr}" },
+        ) { turn ->
+            turn.denials.any {
+                it["kind"] == SandboxDenied.name &&
+                    "file-write" in it["data"].orEmpty() &&
+                    "\"${turn.planted}\"" in it["data"].orEmpty() &&
+                    "\"${SandboxDenied.PROCESS}\":\"${SandboxDenied.AGENT}\"" in it["data"].orEmpty()
+            }
+        }
+    }
+
+    /**
+     * One scripted turn of the issue [id] of a project under [root]: checks that its write in the home was refused, that
+     * it left the owner's `~/.codex` as it was and that its move reached the broker, and gives what Loop recorded of the
+     * sandbox's denials.
+     */
+    private fun scriptedTurn(
+        root: Path,
+        id: String,
+    ): Turn {
         val fixture = LoopFixture(root)
         val tmp = root.resolve("tmp").createDirectories()
         val codexHome = codexHome(fixture.homeDir)
@@ -148,7 +174,7 @@ class CodexSeatbeltTest {
         val probes = listOf(Probe.write(planted, ok = false), Probe("read the agent login through its link", LOGIN_READ, ok = true))
         val codex = fakeCodex(root.resolve("codex-bin"), probes, record = record, toolCall = true)
         fixture.workflow.writeText(workflow(codex, record))
-        fixture.issue("t-1")
+        fixture.issue(id)
         TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
         signedIn(CodexAgentHome.of(fixture.loopHome))
         val owner = listing(codexHome)
@@ -157,7 +183,7 @@ class CodexSeatbeltTest {
 
         record.resolve("codex-home").takeIf { it.exists() }?.let { issueFolders.add(Path.of(it.readText().trim()).parent) }
         assertEquals(0, result.statusCode, result.output + result.stderr)
-        assertEquals("review", fixture.stateOf("t-1"), result.output + result.stderr)
+        assertEquals("review", fixture.stateOf(id), result.output + result.stderr)
         assertEquals(probes.map(Probe::expected), record.resolve("probes").readLines())
         assertFalse(planted.exists(), "the agent wrote $planted")
         assertEquals(owner, listing(codexHome), "the run changed the owner's dot codex")
@@ -168,18 +194,20 @@ class CodexSeatbeltTest {
                 .toString()
                 .take(ISSUE_PREFIX.length),
         )
-        val rows = fixture.query("SELECT kind, data FROM events WHERE issue_id = 'default:t-1' ORDER BY seq")
-        val denials = rows.filter { it["kind"] == "sandbox_denied" }.map { it["data"].orEmpty() }
-        assertTrue(
-            denials.any {
-                "file-write" in it && "\"$planted\"" in it && "\"${SandboxDenied.PROCESS}\":\"${SandboxDenied.AGENT}\"" in it
-            },
-            "no agent denial of the write to $planted in $denials\n${result.stderr}",
-        )
+        val rows = fixture.query("SELECT kind, data FROM events WHERE issue_id = 'default:$id' ORDER BY seq")
         // The move went through `loop tool mcp`, wrapped in the same profile, over the broker's socket.
         val applied = rows.mapNotNull { it["kind"] }.filter { it == "issue_move_requested" || it == "issue_moved" }
         assertEquals(listOf("issue_move_requested", "issue_moved"), applied, "$rows")
+        val denials = rows.filter { it["kind"] == SandboxDenied.name || it["kind"] == SandboxDenialsIncomplete.name }
+        return Turn(planted, denials, result.stderr)
     }
+
+    /** What a [scriptedTurn] left: the [planted] file it could not write, the events of its [denials] and Loop's [stderr]. */
+    private data class Turn(
+        val planted: Path,
+        val denials: List<Map<String, String?>>,
+        val stderr: String,
+    )
 
     @Test
     fun `the reviewer's profile refuses a write in the workspace, recorded as a sandbox_denied event of kind reviewer`() {
@@ -204,29 +232,41 @@ class CodexSeatbeltTest {
                 sandbox = runnerSandboxFor(workflow, host).getOrThrow(),
                 denials = ReviewerDenials.Record(ProjectId("p"), null, Redactor.NONE, Clock.System) { recorded.add(it) },
             ) ?: fail("no reviewer for $workflow")
-        val attempt = AttemptId("attempt-1")
 
-        val review =
-            runBlocking {
-                reviewer.review(
-                    RiskReviewRequest(workspace, "gpt-6.1-sol", "Review this.", 60_000, issueId = "default:t-1", attemptId = attempt),
-                )
-            }
-
-        val text = review.getOrElse { fail("the review failed: $it") }.text
-        assertEquals(probes.joinToString(";", transform = Probe::expected), text)
-        assertFalse(written.exists(), "the reviewer wrote $written")
-        assertEquals(owner, listing(codexHome), "the review changed the owner's dot codex")
-        val denied = recorded.filter { it.kind == SandboxDenied.name }
-        assertTrue(
-            denied.any {
-                it.data[SandboxDenied.PROCESS] == SandboxDenied.REVIEWER &&
-                    it.data[SandboxDenied.OPERATION].orEmpty().startsWith("file-write") &&
-                    it.data[SandboxDenied.TARGET] == written.toString() &&
-                    it.attemptId == attempt
+        // The denial is read from the stored log, best effort (m5-38): the review runs again, as an attempt of its own, only
+        // when the reviewer denial of its write is missing. Every try checks that the write was refused.
+        untilDenied(
+            "the reviewer denial of the write to $written",
+            { n ->
+                val attempt = AttemptId("attempt-$n")
+                val review =
+                    runBlocking {
+                        reviewer.review(
+                            RiskReviewRequest(
+                                workspace,
+                                "gpt-6.1-sol",
+                                "Review this.",
+                                60_000,
+                                issueId = "default:t-1",
+                                attemptId = attempt,
+                            ),
+                        )
+                    }
+                val text = review.getOrElse { fail("the review failed: $it") }.text
+                assertEquals(probes.joinToString(";", transform = Probe::expected), text)
+                assertFalse(written.exists(), "the reviewer wrote $written")
+                assertEquals(owner, listing(codexHome), "the review changed the owner's dot codex")
+                recorded.filter { it.attemptId == attempt }
             },
-            "no reviewer denial of the write to $written in $recorded",
-        )
+            { "no reviewer denial of the write to $written in $it" },
+        ) { events ->
+            events.any {
+                it.kind == SandboxDenied.name &&
+                    it.data[SandboxDenied.PROCESS] == SandboxDenied.REVIEWER &&
+                    it.data[SandboxDenied.OPERATION].orEmpty().startsWith("file-write") &&
+                    it.data[SandboxDenied.TARGET] == written.toString()
+            }
+        }
     }
 
     @Test
@@ -784,6 +824,32 @@ class CodexSeatbeltTest {
         """.trimMargin()
 
     /**
+     * The outcome of the first of at most [DENIAL_TRIES] runs of [run], given the try's number from 1, that [denied]
+     * accepts. Denials are read from the stored log, best effort and a lower bound (m5-38): a line can reach the store
+     * late or be dropped under a burst, so a run whose expected denial is missing runs again after [SETTLE_MILLIS], and
+     * only then. A missing denial is never proof of anything: when no try shows the denial, the case fails with what
+     * [describe] says of each try, and a case checks that the operation itself failed, in [run] or on the outcome given.
+     */
+    private fun <T> untilDenied(
+        what: String,
+        run: (Int) -> T,
+        describe: (T) -> String,
+        denied: (T) -> Boolean,
+    ): T {
+        val missing = mutableListOf<String>()
+        for (n in 1..DENIAL_TRIES) {
+            if (n > 1) {
+                println("$what is missing from the stored log, try $n of $DENIAL_TRIES after ${SETTLE_MILLIS} ms\n  ${missing.last()}")
+                Thread.sleep(SETTLE_MILLIS)
+            }
+            val outcome = run(n)
+            if (denied(outcome)) return outcome
+            missing += "try $n: ${describe(outcome)}"
+        }
+        fail("$what is missing in $DENIAL_TRIES tries\n${missing.joinToString("\n")}")
+    }
+
+    /**
      * The owner's Codex home in [home], as on a machine where Codex ran: its login, its config and instructions, and the
      * folders of its rollouts and of what it loads at start.
      */
@@ -1105,6 +1171,12 @@ class CodexSeatbeltTest {
          * its own start ends only once its denials are read, which takes long on a loaded machine.
          */
         const val WATCHER_SECONDS = 120
+
+        /** How many times a case runs in all when the denial it expects is missing from the stored log (m5-38). */
+        const val DENIAL_TRIES = 3
+
+        /** The pause before a denied write runs again, so a burst of the loaded log store can settle. */
+        const val SETTLE_MILLIS = 2_000L
 
         /** The poll for a file a sandboxed process writes. */
         const val POLL_MS = 10L
