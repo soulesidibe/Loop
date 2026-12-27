@@ -6,6 +6,7 @@ import java.net.URI
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -83,6 +84,56 @@ class GitHubAppAuthTest {
                 "The tracker answered 404: the GitHub App Iv23liExample is not installed on ${FakeGitHub.REPO}, install it on that repository",
                 error.message,
             )
+        }
+
+    @Test
+    fun `Loop-641 the installation is asked at each call, only a 404 means not installed, and no token is made`() =
+        runTest {
+            github.on(
+                installationUrl,
+                FakeGitHub.response(404, """{"message":"Not Found"}"""),
+                FakeGitHub.response(401, """{"message":"Bad credentials"}"""),
+                FakeGitHub.response(200, """{"id":42}"""),
+            )
+            val auth = auth()
+
+            assertFalse(auth.installed())
+            assertEquals(401, assertFailsWith<TrackerError.Status> { auth.installed() }.status)
+            assertTrue(auth.installed())
+
+            assertEquals(List(3) { "GET $installationUrl" }, github.requests.map { "${it.method} ${it.url}" })
+            assertEquals(emptyList(), seen)
+        }
+
+    @Test
+    fun `Loop-641 the App is described with its owner and permissions, and an answer with no valid slug or owner is malformed`() =
+        runTest {
+            val url = "${FakeGitHub.API}/app"
+            github.on(
+                url,
+                FakeGitHub.response(
+                    200,
+                    """{"slug":"loop-acme","client_id":"Iv23liExample","owner":{"login":"acme","type":"Organization"},""" +
+                        """"permissions":{"issues":"write","metadata":"read"}}""",
+                ),
+                FakeGitHub.response(200, """{"slug":"loop-octocat","owner":{"login":"octocat","type":"User"}}"""),
+                FakeGitHub.response(200, """{"slug":"../loop","owner":{"login":"octocat","type":"User"}}"""),
+                FakeGitHub.response(200, """{"slug":"loop-octocat"}"""),
+                FakeGitHub.response(401, """{"message":"Bad credentials"}"""),
+            )
+            val auth = auth()
+
+            val organization = auth.describe()
+            assertEquals(listOf("loop-acme", "Iv23liExample", "acme"), organization.run { listOf(slug, clientId, owner) })
+            assertTrue(organization.inOrganization)
+            assertEquals(mapOf("issues" to "write", "metadata" to "read"), organization.permissions)
+            val person = auth.describe()
+            assertFalse(person.inOrganization)
+            assertEquals("Iv23liExample", person.clientId)
+            assertEquals(emptyMap(), person.permissions)
+            assertFailsWith<TrackerError.Malformed> { auth.describe() }
+            assertFailsWith<TrackerError.Malformed> { auth.describe() }
+            assertEquals(401, assertFailsWith<TrackerError.Status> { auth.describe() }.status)
         }
 
     @Test

@@ -502,6 +502,14 @@ internal class InitGitHubAppTest : InitCommandFixture() {
             before(key = line)
             assertContains(ask(args = listOf("--force", "--yes", flag).distinct()).stdout, "make a new key on the page of the App.")
         }
+        // Of another owner, so the new file does not use the App.
+        before(key = line, repo = "acme/widgets")
+        val other = ask(args = listOf("--force", "--yes"))
+        assertContains(
+            other.stdout,
+            "does not use the GitHub App Iv23liExample of the file before.\nThat file held the private key of the App.",
+        )
+        assertFalse(line in other.output + written())
         before(key = line)
         ask("no")
         assertFalse(line in result.output + written())

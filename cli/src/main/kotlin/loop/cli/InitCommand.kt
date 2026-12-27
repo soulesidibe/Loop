@@ -215,7 +215,12 @@ class InitCommand(
                 !app.enterprise && repo != null && app.repo?.substringBefore('/').equals(repo.substringBefore('/'), ignoreCase = true)
             }
         if (old == null) {
-            oldApps.firstOrNull()?.let { echo("The new $WORKFLOW does not use the GitHub App ${it.clientId} of the file before.") }
+            oldApps.firstOrNull()?.let {
+                echo("The new $WORKFLOW does not use the GitHub App ${it.clientId} of the file before.")
+                if (it.literalKey) {
+                    echo("That file held the private key of the App. If you have no other copy, make a new key on the page of the App.")
+                }
+            }
         }
         if (repo == null) return null
         val say = { line: String -> echo(redact(line)) }
