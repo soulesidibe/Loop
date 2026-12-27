@@ -93,7 +93,8 @@ class HostRunnerSandbox(
         process: RunnerProcess,
     ): SandboxProfile {
         val snapshot = ctx.env[TOOL_CONFIG]?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
-        val (inLoopHome, tools) = toolFolders.partition { it.startsWith(realOf(loopHome)) }
+        // LOOP_HOME is denied but for what is excepted, and only `tools` is never writable: a tool folder there needs both.
+        val inLoopHome = toolFolders.filter { it.startsWith(realOf(loopHome)) }
         val proxied = NetworkProxyEnv.port(ctx.env) != null
         if (proxied) networkHosts(ctx.attemptId, process.needs.hosts)
         return Profiles
@@ -111,7 +112,7 @@ class HostRunnerSandbox(
                     sharedObjects = CheckSandbox.sharedObjects(ctx.workspace, projectObjects),
                     runnerFiles = process.files,
                     networkProxy = proxied,
-                    tools = tools,
+                    tools = toolFolders,
                 ),
                 host,
             ).getOrThrow()

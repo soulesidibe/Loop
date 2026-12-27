@@ -78,7 +78,7 @@ internal class AgentLoopCheck(
     ): Found {
         val workspace = folder.resolve(WORKSPACES).resolve(PROBE).createDirectories()
         val temp = folder.resolve("tmp").createDirectories()
-        val loops = mapOf("PATH" to agentHostEnv["PATH"].orEmpty(), JAVA_HOME to host.javaHome.toString())
+        val loops = mapOf("PATH" to agentHostEnv["PATH"].orEmpty(), LOOP_JAVA_HOME to host.javaHome.toString())
         val added = resolveAddedEnv(workflow.config.agent.env, workspace)
         val env = agentEnvironment(loops, agentEnvAllowedNames(workflow), agentHostEnv, added)
         val ctx =
@@ -133,7 +133,7 @@ internal class AgentLoopCheck(
     }
 
     private companion object {
-        const val JAVA_HOME = "LOOP_JAVA_HOME"
+        const val LOOP_JAVA_HOME = "LOOP_JAVA_HOME"
         const val WORKSPACES = "workspaces"
         const val PROBE = "doctor"
         const val TIMEOUT_SECONDS = 30L

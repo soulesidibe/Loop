@@ -7,6 +7,7 @@ import loop.api.ProjectId
 import loop.api.RunId
 import loop.api.RunnerProcess
 import loop.api.SandboxCommand
+import loop.core.workflow.WorkflowFile
 import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
@@ -18,6 +19,7 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
+import kotlin.io.path.name
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -30,6 +32,7 @@ import kotlin.test.assertTrue
  * `sandbox-exec`, when the install or its Java sits in the home folder, which the agent's profile closes: a build
  * installed from source in `LOOP_HOME` with a Java in `~/Library/Java`, and a build elsewhere in the home. The installed
  * build and a JDK are copied into a temporary `HOME`, as APFS clones, and the profile is built the way `loop run` does.
+ * The Seatbelt CI job skips `installDist`: a stand in of the same layout, with this test's classpath, runs there.
  * Neither folder is writable, and the rest of the home stays closed. No keychain is made, read or listed.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -57,11 +60,8 @@ class AgentLoopToolsSeatbeltTest {
         loopHomeInstall = home.resolve(".loop/install")
         homeInstall = home.resolve("tools/loop-build")
         clone(Path.of(System.getProperty("java.home")).toRealPath(), java)
-        val build =
-            Path
-                .of(System.getProperty("loop.launcher"))
-                .toRealPath()
-                .parent.parent
+        val launcher = Path.of(System.getProperty("loop.launcher"))
+        val build = if (launcher.exists()) launcher.toRealPath().parent.parent else standIn(root.resolve("stand-in"))
         clone(build, loopHomeInstall)
         clone(build, homeInstall)
         home.resolve("tools/private.txt").writeText("private\n")
@@ -129,6 +129,22 @@ class AgentLoopToolsSeatbeltTest {
     }
 
     @Test
+    fun `an agent never writes the install in LOOP_HOME or the Java, when sandbox writable covers them`() {
+        val open = host(loopHomeInstall).workflowLoader().load(root.resolve("project/WORKFLOW.md")).getOrThrow()
+        val covering = listOf(home.resolve(".loop"), home.resolve("Library/Java"))
+        val sandbox = checkNotNull(open.config.sandbox).copy(writable = covering)
+        val workflow = open.copy(config = open.config.copy(sandbox = sandbox))
+
+        for (folder in listOf(loopHomeInstall.resolve("lib"), java.resolve("bin"))) {
+            val planted = folder.resolve("covered.txt")
+            val run = agent(loopHomeInstall, "ls '$folder' > /dev/null && echo read; echo x > '$planted'", workflow)
+
+            assertTrue(run.output.startsWith("read"), "$folder: ${run.output}")
+            assertFalse(planted.exists(), "the agent wrote $planted")
+        }
+    }
+
+    @Test
     fun `loop doctor starts loop as an agent does, and fails when the sandbox closes its install`() {
         val file = root.resolve("project/WORKFLOW.md")
         val open = host(homeInstall).workflowLoader().load(file).getOrThrow()
@@ -159,11 +175,11 @@ class AgentLoopToolsSeatbeltTest {
     private fun agent(
         install: Path,
         script: String,
+        workflow: WorkflowFile = host(install).workflowLoader().load(root.resolve("project/WORKFLOW.md")).getOrThrow(),
     ): Run {
         val launcher = install.resolve("bin/loop")
         val host = host(install)
         val env = host.rawEnv
-        val workflow = host.workflowLoader().load(root.resolve("project/WORKFLOW.md")).getOrThrow()
         val sandbox = checkNotNull(runnerSandboxFor(workflow, host).getOrThrow())
         // No host JAVA_HOME: an agent gets only the basic names. What an attempt adds is the launcher's folder and the Java.
         val attempt = env + mapOf("PATH" to "${launcher.parent}:${env["PATH"]}", "LOOP_JAVA_HOME" to host.javaHome.toString())
@@ -228,7 +244,36 @@ class AgentLoopToolsSeatbeltTest {
         return Run(process.exitValue(), output)
     }
 
-    /** Copies the folder [from] to [to], as APFS clones where the volume allows. */
+    /**
+     * An install at [folder] with the layout of a real one: the jars and classes of this test's classpath in `lib`, and a
+     * launcher that starts them on `LOOP_JAVA_HOME`, as the start script does in an agent's environment.
+     */
+    private fun standIn(folder: Path): Path {
+        val lib = folder.resolve("lib").createDirectories()
+        val entries =
+            System
+                .getProperty("java.class.path")
+                .split(File.pathSeparator)
+                .map { Path.of(it) }
+                .filter { it.exists() }
+        val copies = entries.mapIndexed { index, entry -> lib.resolve("$index-${entry.name}").also { clone(entry, it) }.name }
+        lib.resolve("cli.jar").writeText("")
+        val launcher = folder.resolve("bin").createDirectories().resolve("loop")
+        launcher.writeText(
+            """
+            |#!/bin/sh
+            |lib="${'$'}(cd "${'$'}(dirname "${'$'}0")/../lib" && pwd -P)"
+            |exec "${'$'}LOOP_JAVA_HOME/bin/java" ${'$'}LOOP_OPTS -cp "${copies.joinToString(
+                ":",
+            ) { "${'$'}lib/$it" }}" loop.cli.MainKt "${'$'}@"
+            |
+            """.trimMargin(),
+        )
+        launcher.toFile().setExecutable(true)
+        return folder
+    }
+
+    /** Copies the file or folder [from] to [to], as APFS clones where the volume allows. */
     private fun clone(
         from: Path,
         to: Path,

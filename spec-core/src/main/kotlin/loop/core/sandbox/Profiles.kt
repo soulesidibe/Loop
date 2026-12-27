@@ -139,8 +139,9 @@ data class HostPaths(
  * writable, like the settings file. [networkProxy] is true when the attempt's network proxy runs (m5-33): the profile
  * then reaches only the loopback interface, where the proxy listens. False, the agent's, a check's and a hook's profile
  * reach only the loopback interface all the same, with no proxy there to go out through (review round 1 of #277).
- * [tools] are the folders the agent reads to start Loop's own launcher outside `LOOP_HOME`, its install and its Java, by
- * their real paths: readable and never writable, and only in the agent's profile.
+ * [tools] are the folders the agent reads to start Loop's own launcher, its install and its Java, by their real paths:
+ * readable and never writable, whatever `sandbox.writable` says, and only in the agent's profile. One in `LOOP_HOME` is
+ * in [loopHomeNeeds] too, since the profile denies the rest of that folder.
  */
 data class AttemptPaths(
     val workspace: Path,
@@ -804,7 +805,7 @@ object Profiles {
                     "the runner's agent home" to listOfNotNull(needs.home),
                     "the paths a resource grants" to granted,
                     "the holdout folder" to holdouts,
-                    "Loop's own install or Java" to loopTools,
+                    LOOP_TOOLS to loopTools,
                 ) + extra.opened
         keychainRefusal(host.keychainFile, opened, extra.process)?.let { return Result.failure(WorkflowError.InvalidConfig(it)) }
         widening(attempt, workspace, host, holdouts)?.let { return Result.failure(IllegalArgumentException(it)) }
@@ -831,7 +832,7 @@ object Profiles {
                 .getOrElse { return Result.failure(it) }
         // The same for the folders of Loop's own tools, real paths when Loop read them: one that became a link is refused.
         val toolPaths =
-            resolvedPaths(listOf("Loop's own install or Java" to loopTools), everyWritten)
+            resolvedPaths(listOf(LOOP_TOOLS to loopTools), everyWritten)
                 .getOrElse { return Result.failure(it) }
                 .flatten()
         // Review round 6 of #220: the pin keeps a process from making its own folder, so Loop makes a missing one first.
@@ -1036,6 +1037,9 @@ object Profiles {
         val path: Path,
         val links: List<Pair<Path, Path>>,
     )
+
+    /** What a refusal calls the folders of [AttemptPaths.tools]. */
+    private const val LOOP_TOOLS = "Loop's own install or Java"
 
     /** At most this many links on the way to one folder, as the system's own bound for a path. */
     private const val MAX_LINKS = 32
