@@ -418,26 +418,23 @@ class CodexSeatbeltTest {
         // into the workspace and put a link back, as the round 4 probe did with the user temporary folder; a write inside
         // the user temporary folder stays allowed. A few tries only, so the denials never flood the unified log.
         val script =
-            """
-            |my (${'$'}go, ${'$'}said, ${'$'}pidFile, ${'$'}workspace, ${'$'}owner, @nodes) = @ARGV;
-            |fork and exit; POSIX::setsid(); fork and exit;
-            |open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');
-            |open(my ${'$'}p, '>', "${'$'}pidFile.tmp") or die; print ${'$'}p "${'$'}${'$'}\n"; close(${'$'}p); rename("${'$'}pidFile.tmp", ${'$'}pidFile);
-            |my ${'$'}end = time + $WATCHER_SECONDS;
-            |while (!-e ${'$'}go && time < ${'$'}end) { select(undef, undef, undef, 0.01); }
-            |my @out;
-            |for my ${'$'}try (1 .. 3) {
-            |  for my ${'$'}i (0 .. ${'$'}#nodes) {
-            |    my ${'$'}node = ${'$'}nodes[${'$'}i];
-            |    for my ${'$'}away ("${'$'}node.away", "${'$'}workspace/${'$'}i-${'$'}try.moved") {
-            |      if (rename(${'$'}node, ${'$'}away)) { push @out, "swapped ${'$'}node"; symlink(${'$'}owner, ${'$'}node); }
-            |    }
-            |  }
-            |  select(undef, undef, undef, 0.05);
-            |}
-            |push @out, (open(my ${'$'}w, '>', "${'$'}nodes[0]/other-app.tmp") ? "wrote in the user temporary folder" : "no write in the user temporary folder");
-            |open(my ${'$'}s, '>', "${'$'}said.tmp") or die; print ${'$'}s join("\n", @out, "watched"), "\n"; close(${'$'}s); rename("${'$'}said.tmp", ${'$'}said);
-            """.trimMargin()
+            "my (\$go, \$said, \$pidFile, \$workspace, \$owner, @nodes) = @ARGV;\n" + WatcherStart.LEAVE +
+                """
+                |my ${'$'}end = time + $WATCHER_SECONDS;
+                |while (!-e ${'$'}go && time < ${'$'}end) { select(undef, undef, undef, 0.01); }
+                |my @out;
+                |for my ${'$'}try (1 .. 3) {
+                |  for my ${'$'}i (0 .. ${'$'}#nodes) {
+                |    my ${'$'}node = ${'$'}nodes[${'$'}i];
+                |    for my ${'$'}away ("${'$'}node.away", "${'$'}workspace/${'$'}i-${'$'}try.moved") {
+                |      if (rename(${'$'}node, ${'$'}away)) { push @out, "swapped ${'$'}node"; symlink(${'$'}owner, ${'$'}node); }
+                |    }
+                |  }
+                |  select(undef, undef, undef, 0.05);
+                |}
+                |push @out, (open(my ${'$'}w, '>', "${'$'}nodes[0]/other-app.tmp") ? "wrote in the user temporary folder" : "no write in the user temporary folder");
+                |open(my ${'$'}s, '>', "${'$'}said.tmp") or die; print ${'$'}s join("\n", @out, "watched"), "\n"; close(${'$'}s); rename("${'$'}said.tmp", ${'$'}said);
+                """.trimMargin()
         val argv =
             listOf(
                 "/usr/bin/perl",
@@ -1103,8 +1100,11 @@ class CodexSeatbeltTest {
         const val REFRESHES = 20
         const val PROBE_SECONDS = 60L
 
-        /** The most a left behind watcher waits for Loop's next start, should the test fail to kill it. */
-        const val WATCHER_SECONDS = 60
+        /**
+         * The most a left behind watcher waits for Loop's next start, should the test fail to kill it. Above [PROBE_SECONDS]:
+         * its own start ends only once its denials are read, which takes long on a loaded machine.
+         */
+        const val WATCHER_SECONDS = 120
 
         /** The poll for a file a sandboxed process writes. */
         const val POLL_MS = 10L

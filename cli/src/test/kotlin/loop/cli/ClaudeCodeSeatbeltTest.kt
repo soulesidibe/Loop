@@ -1336,7 +1336,7 @@ class ClaudeCodeSeatbeltTest {
 
     /**
      * Starts, through the real process group launcher wrapped by [profile], the perl [script] with [args] and, last,
-     * [pidFile], and gives the pid of the watcher it leaves once its start has `Exited`. The script starts with [LEAVE],
+     * [pidFile], and gives the pid of the watcher it leaves once its start has `Exited`. The script starts with [WatcherStart.LEAVE],
      * so the watcher is out of the launcher's reach, its pid written, before the start ends. The caller checks that it is
      * alive, when it must be. Uses [NoDenialsSandbox] because callers never inspect denials.
      */
@@ -1379,7 +1379,7 @@ class ClaudeCodeSeatbeltTest {
         val pidFile = session.resolve("tmp").createDirectories().resolve("watcher-${UUID.randomUUID()}.pid")
         val script =
             "my (\$root, \$owner, \$seconds, \$pidFile) = @ARGV;\n" +
-                LEAVE +
+                WatcherStart.LEAVE +
                 "chdir(\$root) or die;\n" +
                 "my \$end = time + \$seconds;\n" +
                 "while (time < \$end) {\n" +
@@ -1807,38 +1807,6 @@ class ClaudeCodeSeatbeltTest {
         /** The most a watcher runs, should the test fail to kill it. */
         const val WATCHER_SECONDS = 120
 
-        /** The most the start of a watcher waits for its pid file ([LEAVE]), below [PROBE_SECONDS], the bound of the start. */
-        const val PID_FILE_SECONDS = 30
-
-        /**
-         * The perl a watcher's script runs first, once it read `$pidFile`: what follows runs in a process out of the
-         * launcher's reach, which has written its pid there. The first process stays until that file exists, so the
-         * launcher's clean up, which starts at its end, never meets a watcher half way. That clean up ends the process
-         * group, a child not yet at its `setsid` included, and each descendant a snapshot saw, wherever it is by then. So
-         * the child leaves the descendants first, its parent gone, then the group, then forks the watcher, which was never
-         * in either (as `DETACH` of AgySeatbeltTest, Loop-275). A step that fails says so on stderr.
-         */
-        val LEAVE =
-            "my \$middle = fork // die \"fork: \$!\\n\";\n" +
-                "if (\$middle) {\n" +
-                "  waitpid(\$middle, 0); die \"the middle process failed\\n\" if \$?;\n" +
-                "  my \$until = time + $PID_FILE_SECONDS;\n" +
-                "  until (-e \$pidFile) {\n" +
-                "    die \"the watcher wrote no pid file\\n\" if time > \$until;\n" +
-                "    select(undef, undef, undef, 0.01);\n" +
-                "  }\n" +
-                "  exit;\n" +
-                "}\n" +
-                "my \$parent = \$\$;\n" +
-                "my \$child = fork // die \"fork: \$!\\n\"; POSIX::_exit(0) if \$child;\n" +
-                "select(undef, undef, undef, 0.01) while getppid() == \$parent;\n" +
-                "POSIX::setsid() > 0 or die \"setsid: \$!\\n\";\n" +
-                "my \$watcher = fork // die \"fork: \$!\\n\"; POSIX::_exit(0) if \$watcher;\n" +
-                "open(my \$f, '>', \"\$pidFile.tmp\") or die \"open: \$!\\n\";\n" +
-                "print \$f \"\$\$\\n\"; close(\$f) or die \"close: \$!\\n\";\n" +
-                "open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null');\n" +
-                "rename(\"\$pidFile.tmp\", \$pidFile) or die \"rename: \$!\\n\"; open(STDERR, '>', '/dev/null');\n"
-
         /** The most times a case's denied operation runs while the denial it expects is missing from the stored log (m5-38). */
         const val DENIAL_TRIES = 3
 
@@ -1858,7 +1826,7 @@ class ClaudeCodeSeatbeltTest {
          */
         val KEYCHAIN_FLIP =
             "my (\$kc, \$owner, \$away, \$out, \$pidFile) = @ARGV;\n" +
-                LEAVE +
+                WatcherStart.LEAVE +
                 "my (\$moved, \$refused) = (0, 0); my \$end = time + 20;\n" +
                 "while (time < \$end && \$refused < 20) {\n" +
                 "  if (rename(\$kc, \$away)) {\n" +
@@ -1871,6 +1839,11 @@ class ClaudeCodeSeatbeltTest {
          * The reviewer's watcher: it daemonizes, prints its pid and the session folder (its first argument), then swaps
          * the session's `config` for a link to the owner's folder (its second) and back, by the session's path and from
          * inside it, every 0.1 seconds, until the session's path is gone: then it plants once more there and stops.
+         *
+         * Its first process may exit at once, without [WatcherStart.LEAVE]: the reviewer is a plain process, and Loop signals
+         * nothing after its normal exit, no group and no descendant a snapshot saw. The stand in `claude` also reads the
+         * pid through `$(...)`, which ends only once the watcher closed its stdout, past both forks. Should the reviewer
+         * ever get such a clean up, this script needs [WatcherStart.LEAVE].
          */
         val REVIEW_WATCHER =
             "my (\$root, \$owner, \$seconds) = @ARGV;\n" +
