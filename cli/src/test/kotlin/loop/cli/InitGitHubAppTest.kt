@@ -1,6 +1,8 @@
 package loop.cli
 
+import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
+import loop.tracker.github.BranchRules
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
@@ -54,6 +56,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         env: Map<String, String> = emptyMap(),
         terminal: Boolean = true,
         tools: GitHubAppTools = tools(),
+        doctor: ((Host) -> CliktCommand)? = null,
     ): CliktCommandTestResult {
         project(owner)
         github.appOwner = owner
@@ -68,6 +71,7 @@ internal class InitGitHubAppTest : InitCommandFixture() {
                 security = security,
                 terminal = terminal,
                 gitHubApp = tools,
+                doctor = doctor,
             )
         github.awaitBrowser()
         assertEquals(0, result.statusCode, result.output)
@@ -179,6 +183,35 @@ internal class InitGitHubAppTest : InitCommandFixture() {
     }
 
     @Test
+    fun `the real doctor ends with the Notifications line, on with an App and off with a token, before the key is exported`() {
+        val doctor = { host: Host ->
+            val machine =
+                DoctorMachine(
+                    javaVersion = "25.0.1",
+                    javaFeature = 25,
+                    javaHome = root.resolve("java"),
+                    installHome = null,
+                    tool = { name -> if (name == "git") Path.of("/usr/bin/git") else null },
+                    toolVersion = { "git version 2.50" },
+                    freeBytes = { 100L * 1024 * 1024 * 1024 },
+                )
+            DoctorCommand(host, { machine }, { Result.success(null) }, { _, _, _ -> BranchRules.Unreadable("no request in this test") })
+        }
+
+        val app = ask("yes", osName = LINUX, doctor = doctor)
+        val token = ask("no", osName = LINUX, doctor = doctor)
+
+        assertTrue(app.stdout.endsWith("\non       Notifications: Loop posts as a GitHub App and mentions @octocat\n"), app.output)
+        assertContains(
+            token.stdout
+                .trimEnd()
+                .lines()
+                .last(),
+            "off      Notifications: Loop posts with a token, and GitHub does not notify you",
+        )
+    }
+
+    @Test
     fun `an organization asks for the login, with the one of gh as the default`() {
         ghLogin = "hubot"
         val first = ask("yes", "", owner = "acme")
@@ -272,6 +305,12 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         assertContains(offered.stdout, "Use the GitHub App loop-octocat that you already made, yes or no [yes]: ")
         assertEquals(emptyList(), github.opened)
         assertApp()
+
+        // The end of the input makes no App.
+        Files.delete(workflow)
+        assertContains(ask("yes").stdout, "No answer. So Loop posts with your token")
+        assertEquals(emptyList(), github.opened)
+        assertToken()
 
         Files.delete(workflow)
         host(MAC, security = security).keychain.remove("github-app-loop-octocat").getOrThrow()
@@ -387,6 +426,26 @@ internal class InitGitHubAppTest : InitCommandFixture() {
     }
 
     @Test
+    fun `an App of the file before that is not installed is kept, and the last lines give the install link`() {
+        storeKey()
+        github.notInstalledFor = Int.MAX_VALUE
+        for (args in listOf(listOf("--force"), listOf("--force", "--yes"))) {
+            before()
+            val result = ask("yes", args = args)
+            assertContains(result.stdout, "The App is not installed on octocat/widgets yet.")
+            assertContains(
+                result.stdout,
+                "Install the GitHub App on octocat/widgets at https://github.com/apps/loop-octocat/installations/new",
+            )
+            assertApp(approvers = "alice, bob")
+        }
+        github.offline = true
+        before()
+        assertFalse("not installed" in ask("yes").stdout, "Loop cannot tell")
+        assertApp(approvers = "alice, bob")
+    }
+
+    @Test
     fun `with no approvers in the file before, --yes takes the person who owns the App, and the token for an organization`() {
         storeKey()
         before(approvers = null)
@@ -438,6 +497,13 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         val result = ask("no")
 
         assertContains(result.stdout, "holds the private key of the GitHub App Iv23liExample itself, and loop init does not copy it.")
+        assertContains(result.stdout, "If you have no other copy, make a new key on the page of the App.")
+        for (flag in listOf("--yes", "--no-github-app")) {
+            before(key = line)
+            assertContains(ask(args = listOf("--force", "--yes", flag).distinct()).stdout, "make a new key on the page of the App.")
+        }
+        before(key = line)
+        ask("no")
         assertFalse(line in result.output + written())
         assertToken()
     }

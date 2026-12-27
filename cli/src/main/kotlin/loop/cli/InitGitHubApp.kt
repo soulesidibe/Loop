@@ -78,6 +78,7 @@ internal class InitGitHubApp(
     /** With `--no-github-app`. */
     fun refused(): StarterApp? {
         terminal.say("Loop posts with your token, because of --no-github-app, so GitHub does not notify you of what Loop writes.")
+        if (old?.literalKey == true) terminal.say("${notKept()}.")
         if (old != null) terminal.say("The GitHub App ${old.clientId} stays on GitHub.")
         return null
     }
@@ -144,8 +145,8 @@ internal class InitGitHubApp(
     private fun notKept(): String {
         val app = "the GitHub App ${old?.clientId}"
         return if (old?.literalKey == true) {
-            "The ${InitCommand.WORKFLOW} before holds the private key of $app itself, and loop init does not copy it. Save the " +
-                "key first if you have no other copy, or make a new one on the page of the App"
+            "The ${InitCommand.WORKFLOW} before holds the private key of $app itself, and loop init does not copy it. " +
+                "If you have no other copy, make a new key on the page of the App"
         } else {
             "The ${InitCommand.WORKFLOW} before names $app, but no key that Loop can read here"
         }
@@ -171,7 +172,9 @@ internal class InitGitHubApp(
         terminal.say("Loop keeps posting as the GitHub App ${app.clientId}, and notifies ${approvers.shown()}.")
         val reference = app.reference.orEmpty()
         val file = setup.savedFile(app.clientId).takeIf { reference == "$" + GitHubAppSetup.KEY_VARIABLE }
-        return StarterApp(app.clientId, reference, approvers, file)
+        val installUrl = setup.missingInstallation(app.clientId, reference, repo)
+        if (installUrl != null) terminal.say("The App is not installed on $repo yet.")
+        return StarterApp(app.clientId, reference, approvers, file, installUrl)
     }
 
     /** The person that owns [app], null for an organization or when GitHub does not say. */
@@ -182,8 +185,15 @@ internal class InitGitHubApp(
 
     private fun make(): StarterApp? {
         val saved = setup.savedOf(owner)
-        if (saved != null && yes("Use the GitHub App ${saved.slug} that you already made, yes or no [yes]: ")) {
-            return ready(saved, openPage = true)
+        if (saved != null) {
+            when (yes("Use the GitHub App ${saved.slug} that you already made, yes or no [yes]: ")) {
+                true -> return ready(saved, openPage = true)
+                null -> {
+                    tokenInstead("No answer")
+                    return null
+                }
+                false -> Unit
+            }
         }
         return untilDone {
             ready(setup.create(GitHubAppRequest(owner, noBrowser = noBrowser, fromInit = true)).local, openPage = false)
@@ -237,11 +247,13 @@ internal class InitGitHubApp(
         }
     }
 
-    private fun yes(question: String): Boolean {
+    /** Null at the end of the input. */
+    private fun yes(question: String): Boolean? {
         while (true) {
             when (terminal.ask(question)?.lowercase()) {
                 "", "yes", "y" -> return true
-                null, "no", "n" -> return false
+                "no", "n" -> return false
+                null -> return null
                 else -> terminal.say("Answer yes or no.")
             }
         }

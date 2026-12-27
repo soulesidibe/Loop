@@ -313,6 +313,24 @@ internal class GitHubAppSetup(
         }
     }
 
+    /**
+     * The page that installs the App [clientId] on [repo], when GitHub says that it is not installed there. Null when it is,
+     * and when Loop cannot tell: `loop doctor` then says what is wrong.
+     */
+    fun missingInstallation(
+        clientId: String,
+        reference: String,
+        repo: String,
+    ): String? {
+        val key = keyOf(clientId, reference)?.let(GitHubAppKey::parse) ?: return null
+        return try {
+            val installed = runBlocking { auth(clientId, key, repo).installed() }
+            if (installed) null else GitHubAppManifest.installUrl(described(clientId, key).slug)
+        } catch (e: TrackerError) {
+            null
+        }
+    }
+
     /** Whether Loop finds the key of the App [clientId] that [reference] names. */
     fun hasKey(
         clientId: String,
