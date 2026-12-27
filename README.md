@@ -96,6 +96,17 @@ sandbox:
 
 The profiles also cannot read your `~/.gitconfig`. Thus the Claude Code agent gets a git config of its own in its agent home. This config holds only `user.name` and `user.email` from your global git config, and `loop doctor` warns when one of them is missing. To give the agent another git config, set `GIT_CONFIG_GLOBAL` in `agent.env`, or list `~/.gitconfig` in `sandbox.read_home`.
 
+Your own rules in `~/.claude` do not reach the agent either. Put each rule for the agent in the project, for example in `CLAUDE.md` or in the prompt of `WORKFLOW.md`. Claude Code also reads the project's `.claude/settings.json`. For example, Claude Code adds a `Co-Authored-By: Claude` line to its commits by default. A rule in `CLAUDE.md` does not always stop this line. To remove the line, commit this setting in `.claude/settings.json`:
+
+```json
+{
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  }
+}
+```
+
 On Linux, or with the `command` runner, `sandbox.kind: none` runs agents with your user's access. Loop still keeps tracker tokens out of the agent's environment and blocks some commands. This is a guardrail, not isolation. See [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) and [`SECURITY.md`](SECURITY.md).
 
 ### Verification
