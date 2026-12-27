@@ -51,13 +51,13 @@ internal class PartLine(
 
     /** The line for a terminal, not redacted, which [TerminalText] does. */
     fun styled(): StateLine {
-        val look =
+        val sign =
             when (state) {
-                PartState.ON -> Look.GOOD
-                PartState.OFF -> Look.OFF
-                PartState.UNKNOWN -> null
+                PartState.ON -> Sign.ON
+                PartState.OFF -> Sign.OFF
+                PartState.UNKNOWN -> Sign.UNKNOWN
             }
-        return StateLine(Span(state.word, look), STATE_WIDTH, name, found, fix, oneLine = true)
+        return StateLine(sign, name, found, fix, oneLine = true)
     }
 
     private companion object {

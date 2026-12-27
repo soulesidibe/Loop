@@ -7,6 +7,9 @@ import com.github.ajalt.mordant.rendering.TextStyles.bold
 import com.github.ajalt.mordant.rendering.TextStyles.underline
 import com.github.ajalt.mordant.terminal.Terminal
 import loop.core.events.PrintableText
+import java.util.Locale
+import kotlin.time.Duration
+import kotlin.time.DurationUnit
 
 /**
  * Loop-645: how a piece of text looks at a terminal, the one place of the CLI that names a color. The colors are fixed ones
@@ -22,18 +25,18 @@ internal enum class Look(
     /** A command to run. */
     COMMAND(color(BLUE) + bold),
     LINK(color(BLUE) + underline),
-    OK(color(GREEN)),
 
-    /** A part that is on, or a success. */
+    /** A part that is on. */
+    ON(color(GREEN)),
+
+    /** A check that passed. */
     GOOD(color(GREEN) + bold),
     WARNING(color(Ansi256(166)) + bold),
-
-    /** The word of a line that failed. */
-    FAIL((color(Ansi256(231)) on color(Ansi256(160))) + bold),
-
-    /** A sentence on a failure. */
     FAILURE(color(Ansi256(196)) + bold),
     OFF(color(Ansi256(134)) + bold),
+
+    /** What nobody has to read, such as the details of a check that passed. */
+    QUIET(color(Ansi256(243))),
     ;
 
     operator fun invoke(text: String): String = style(text)
@@ -48,14 +51,28 @@ internal class Span(
     val look: Look? = null,
 )
 
-/** A line that starts with a [state] word in a column of [width]: the [name] of what it is on, what is [found] and its [fix]. */
-internal class StateLine(
-    val state: Span,
+/** The state that a line starts with: its [symbol], or its [word] in a column of [width] where the terminal has no symbols. */
+internal enum class Sign(
+    val symbol: String,
+    val word: String,
     val width: Int,
+    val look: Look,
+) {
+    OK("✓", "ok", 6, Look.GOOD),
+    WARN("▲", "warn", 6, Look.WARNING),
+    FAIL("✗", "fail", 6, Look.FAILURE),
+    ON("●", "on", 9, Look.ON),
+    OFF("○", "off", 9, Look.OFF),
+    UNKNOWN("?", "unknown", 9, Look.QUIET),
+}
+
+/** A line that starts with a [sign]: the [name] of what it is on, what is [found] and its [fix]. */
+internal class StateLine(
+    val sign: Sign,
     val name: String,
     val found: String,
     val fix: String?,
-    /** Whether the line needs the user, so an empty line stands on each side of it. */
+    /** Whether the line needs the user, so an empty line stands on each side of it and its text is not quiet. */
     val apart: Boolean = false,
     /** Whether a line break in a value becomes a space. */
     val oneLine: Boolean = false,
@@ -68,12 +85,16 @@ internal class StateLine(
  *
  * A text goes through [redact] whole, before it is split, styled or wrapped, since a secret matches only as it is. What is
  * printed comes from the redacted text alone: when [redact] or the removal of control characters changes a line, it
- * prints with no style but its state word.
+ * prints with no style but its sign.
  */
 internal class TerminalText(
     private val terminal: Terminal,
     /** Called for each text, never kept as a value, since a command can learn a secret while it runs. */
     private val redact: (String) -> String,
+    /** Whether the terminal can show a [Sign.symbol], [canShowSymbols]. */
+    private val symbols: Boolean = true,
+    /** The line under the text while the command works. */
+    private val live: LiveLine? = null,
     private val print: (String) -> Unit,
 ) {
     /** Whether a person reads the output. mordant alone would also color a pipe, with `FORCE_COLOR` for example. */
@@ -86,43 +107,102 @@ internal class TerminalText(
         spaced = true
     }
 
+    /** The name of the command, and of what it works on. */
+    fun header(
+        command: String,
+        on: String?,
+    ) = paragraph(listOf(Span(command, Look.STRONG)) + on?.let { listOf(Span("  "), Span(safe(it), Look.QUIET)) }.orEmpty())
+
     /** [text] as a paragraph of its own. */
     fun paragraph(
         text: String,
         look: Look? = null,
+    ) = paragraph(listOf(Span(safe(text), look)))
+
+    /** How many checks failed, warned and passed, none of them named when it is 0, and how long they [took]. */
+    fun result(
+        failed: Int,
+        warned: Int,
+        passed: Int,
+        took: Duration,
     ) {
+        val counts =
+            listOf(
+                Triple(Sign.FAIL, failed, "failed"),
+                Triple(Sign.WARN, warned, if (warned == 1) "warning" else "warnings"),
+                Triple(Sign.OK, passed, "passed"),
+            ).filter { (_, count) -> count > 0 }
+                .flatMap { (sign, count, word) ->
+                    listOf(Span((if (symbols) "${sign.symbol} " else "") + "$count $word", sign.look), Span("   "))
+                }
+        paragraph(counts + Span(String.format(Locale.ROOT, "in %.1fs", took.toDouble(DurationUnit.SECONDS)), Look.QUIET))
+    }
+
+    private fun paragraph(spans: List<Span>) {
         space()
-        val width = width()
-        lines(listOf(Span(safe(text), look)), width).forEach(::put)
+        put(Block(MARGIN, Span(""), spans))
         space()
     }
 
     fun states(lines: List<StateLine>) {
-        val width = width()
         for (line in lines) {
             if (line.apart) space()
-            val body = body(line).flatMap { lines(it, width - line.width) }
-            val word = line.state.look?.invoke(line.state.text) ?: line.state.text
-            put(word + " ".repeat(line.width - line.state.text.length) + body.first())
-            body.drop(1).forEach { put(" ".repeat(line.width) + it) }
+            put(*blocks(line).toTypedArray())
             if (line.apart) space()
         }
     }
 
+    /** A text [at] a column, after its [lead], under which its next lines start. */
+    private class Block(
+        val at: Int,
+        val lead: Span,
+        val spans: List<Span>,
+    ) {
+        val textAt = at + lead.text.length
+    }
+
+    /** What was found, after the sign, then the fix under it. */
+    private fun blocks(line: StateLine): List<Block> {
+        val sign = if (symbols) "${line.sign.symbol} " else line.sign.word.padEnd(line.sign.width)
+        val (found, fix) = body(line)
+        val first = Block(MARGIN, Span(sign, line.sign.look), found)
+        val arrow = if (symbols) Span("→ ", Look.COMMAND) else Span("Fix: ", Look.STRONG)
+        return listOfNotNull(first, fix?.let { Block(first.textAt, arrow, it) })
+    }
+
+    private fun put(vararg blocks: Block) {
+        val width = width()
+        val lines =
+            blocks.flatMap { block ->
+                lines(block.spans, width - block.textAt).mapIndexed { index, line ->
+                    if (index > 0) return@mapIndexed " ".repeat(block.textAt) + line
+                    val lead = block.lead.text.trimEnd()
+                    " ".repeat(block.at) + (block.lead.look?.invoke(lead) ?: lead) + block.lead.text.drop(lead.length) + line
+                }
+            }
+        // The terminal gets them at once, so the live line is drawn again only after the last one.
+        val print = {
+            if (spaced) print("")
+            spaced = false
+            lines.forEach { print(it) }
+        }
+        live?.above(print) ?: print()
+    }
+
     /**
-     * The paragraphs beside the state word: what was found, then the fix. A text that the redactor changes is one paragraph
-     * with no style, since the secret can start in one part and end in the next.
+     * What was found, then the fix. A text that the redactor changes is one text with no style, since the secret can start in
+     * one part and end in the next.
      */
-    private fun body(line: StateLine): List<List<Span>> {
+    private fun body(line: StateLine): Pair<List<Span>, List<Span>?> {
         val raw = whole(line.name, line.found, line.fix)
-        val redacted = redact(raw)
-        if (redacted != raw) return listOf(listOf(Span(redact(clean(redacted, line.oneLine)))))
-        val (name, found, fix) = listOf(line.name, line.found, line.fix).map { it?.let { text -> clean(text, line.oneLine) } }
+        val (name, found, fix) =
+            listOf(line.name, line.found, line.fix).map { it?.let { text -> flat(visible(text), line.oneLine) } }
         val shown = whole(name, found, fix)
-        redact(shown).let { if (it != shown) return listOf(listOf(Span(it))) }
-        return listOfNotNull(
-            listOf(Span("$name:", Look.STRONG), Span(" ")) + marked(found.orEmpty(), LINK),
-            fix?.let { listOf(Span("Fix:", Look.STRONG), Span(" ")) + marked(it, LINK, BACKQUOTED, LOOP, GIT_CONFIG) + Span(".") },
+        if (listOf(raw, visible(raw), shown).any { redact(it) != it }) return listOf(Span(safe(raw, line.oneLine))) to null
+        val quiet = if (line.apart) null else Look.QUIET
+        return Pair(
+            listOf(Span(name.orEmpty(), Look.STRONG), Span("  ")) + marked(found.orEmpty(), quiet, LINK),
+            fix?.let { marked(it, null, LINK, BACKQUOTED, LOOP, GIT_CONFIG) + Span(".") },
         )
     }
 
@@ -133,25 +213,22 @@ internal class TerminalText(
     ) = "$name: $found" + fix?.let { ". Fix: $it." }.orEmpty()
 
     /**
-     * [text] with no secret and nothing that moves the cursor or styles the text. It is redacted again at the end, since an
-     * escape code right before a token hides its start from the first pass.
+     * [text] with no secret and nothing that moves the cursor or styles the text. It is redacted after each change, since a
+     * secret matches only as it is: a hidden character in it hides it from the first pass, and a changed space from the last.
      */
-    private fun safe(text: String): String = redact(clean(redact(text), oneLine = false))
+    private fun safe(
+        text: String,
+        oneLine: Boolean = false,
+    ): String = redact(flat(redact(visible(redact(text))), oneLine))
 
-    /** [text] with no escape code, no hidden character and, but for a line break, no other control character. */
-    private fun clean(
+    /** [text] with no escape code and no hidden character. */
+    private fun visible(text: String): String = text.replace(ESCAPE_CODE, "").replace(HIDDEN, "")
+
+    /** [text] with no control character but a line break, and none of these with [oneLine]. */
+    private fun flat(
         text: String,
         oneLine: Boolean,
-    ): String {
-        val visible = text.replace(ESCAPE_CODE, "").replace(HIDDEN, "")
-        return if (oneLine) PrintableText.oneLine(visible) else visible.replace("\r\n", "\n").replace(CONTROL, " ").trimEnd()
-    }
-
-    private fun put(line: String) {
-        if (spaced) print("")
-        spaced = false
-        print(line)
-    }
+    ): String = if (oneLine) PrintableText.oneLine(text) else text.replace("\r\n", "\n").replace(CONTROL, " ").trimEnd()
 
     /** The columns to write in, read again each time, since the user can resize the window. A terminal can say 0. */
     private fun width(): Int =
@@ -168,9 +245,10 @@ internal class TerminalText(
         val group: Int = 0,
     )
 
-    /** [text] with the look of the mark that matches first, then of the next one after it. */
+    /** [text] with the look of the mark that matches first, then of the next one after it, and [plain] between them. */
     private fun marked(
         text: String,
+        plain: Look?,
         vararg marks: Mark,
     ): List<Span> {
         val spans = mutableListOf<Span>()
@@ -181,12 +259,12 @@ internal class TerminalText(
                     .mapNotNull { mark -> mark.pattern.find(text, from)?.let { mark to it } }
                     .minByOrNull { (_, match) -> match.range.first } ?: break
             val range = match.groups[mark.group]?.range ?: match.range
-            spans += Span(text.substring(from, range.first))
+            spans += Span(text.substring(from, range.first), plain)
             spans += Span(text.substring(range), mark.look)
-            spans += Span(text.substring(range.last + 1, match.range.last + 1))
+            spans += Span(text.substring(range.last + 1, match.range.last + 1), plain)
             from = match.range.last + 1
         }
-        return spans + Span(text.substring(from))
+        return spans + Span(text.substring(from), plain)
     }
 
     /** [spans] as lines of [width], broken between words and never inside a span that is a command or a link, which a person copies. */
@@ -255,32 +333,42 @@ internal class TerminalText(
         return text.toString()
     }
 
-    private companion object {
-        const val DEFAULT_WIDTH = 80
-        const val MIN_WIDTH = 40
+    companion object {
+        /** Whether the output has every symbol of a [Sign] and of a [LiveLine]: without UTF-8 it shows a question mark for each. */
+        fun canShowSymbols(): Boolean =
+            System.out
+                .charset()
+                .newEncoder()
+                .canEncode("✓▲✗●○→⠋")
+
+        private const val DEFAULT_WIDTH = 80
+
+        /** The columns before each line. */
+        private const val MARGIN = 2
+        private const val MIN_WIDTH = 40
 
         /** Longer lines are hard to read, however wide the window is. */
-        const val MAX_WIDTH = 100
+        private const val MAX_WIDTH = 100
 
-        val PIECE = Regex("\n| +|[^ \n]+")
+        private val PIECE = Regex("\n| +|[^ \n]+")
 
         /** The escape codes that style text, move the cursor or make a link. One with no end is not a code, and keeps its text. */
-        val ESCAPE_CODE = Regex("\u001b(?:\\[[0-?]*[ -/]*[@-~]|][^\u0007\u001b]*(?:\u0007|\u001b\\\\))")
+        private val ESCAPE_CODE = Regex("\u001b(?:\\[[0-?]*[ -/]*[@-~]|][^\u0007\u001b]*(?:\u0007|\u001b\\\\))")
 
         /** The characters that show nothing and can split a secret, so they go and leave no space. */
-        val HIDDEN = Regex("[[\\p{Cf}\\p{Cc}]&&[^\\s\u0085]]")
+        private val HIDDEN = Regex("[[\\p{Cf}\\p{Cc}\uFE00-\uFE0F\u034F\u115F\u1160\u2800\u3164\uFFA0]&&[^\\s\u0085]]")
 
         /** Every control, format or separator character but a space and a line break. */
-        val CONTROL = Regex("[[\\p{C}\\p{Z}]&&[^ \n]]")
+        private val CONTROL = Regex("[[\\p{C}\\p{Z}]&&[^ \n]]")
 
-        val LINK = Mark(Look.LINK, Regex("""https?://[^\s<>"'`]*[^\s<>"'`.,;:!?)]"""))
-        val BACKQUOTED = Mark(Look.COMMAND, Regex("`([^`\n]+)`"), group = 1)
+        private val LINK = Mark(Look.LINK, Regex("""https?://[^\s<>"'`]*[^\s<>"'`.,;:!?)]"""))
+        private val BACKQUOTED = Mark(Look.COMMAND, Regex("`([^`\n]+)`"), group = 1)
 
         /**
          * A `loop` command in a sentence, with the item of `loop keychain`, its options, an issue id and a `<placeholder>`. The fix that a
          * runner plugin gives is plain text, so a pattern finds the command there too.
          */
-        val LOOP =
+        private val LOOP =
             Mark(
                 Look.COMMAND,
                 listOf(
@@ -300,7 +388,7 @@ internal class TerminalText(
             )
 
         /** The command of the fix of the git identity line. */
-        val GIT_CONFIG = Mark(Look.COMMAND, Regex("git config --global [a-zA-Z.]+ <[a-z]+>"))
+        private val GIT_CONFIG = Mark(Look.COMMAND, Regex("git config --global [a-zA-Z.]+ <[a-z]+>"))
 
         private fun Set<String>.anyOf() = joinToString("|", "(?:", ")")
     }

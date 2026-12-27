@@ -9,6 +9,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 /** Loop-645: the layout and the styles of a text at a terminal, and the secrets that stay hidden in it. */
 class TerminalTextTest {
@@ -16,11 +17,12 @@ class TerminalTextTest {
         level: AnsiLevel = AnsiLevel.NONE,
         width: Int = 60,
         redact: (String) -> String = { it },
+        symbols: Boolean = true,
         write: TerminalText.() -> Unit,
     ): String {
         val recorder = TerminalRecorder(level, width, inputInteractive = true, outputInteractive = true)
         val terminal = Terminal(ansiLevel = level, terminalInterface = recorder)
-        TerminalText(terminal, redact) { terminal.println(it) }.write()
+        TerminalText(terminal, redact, symbols) { terminal.println(it) }.write()
         return recorder.stdout()
     }
 
@@ -29,11 +31,11 @@ class TerminalTextTest {
         fix: String? = null,
         apart: Boolean = false,
         oneLine: Boolean = false,
-    ) = StateLine(Span("warn", Look.WARNING), 6, "git", found, fix, apart, oneLine)
+    ) = StateLine(Sign.WARN, "git", found, fix, apart, oneLine)
 
     /** What a color terminal shows of [fix], as the pieces that look like a command. */
     private fun commands(fix: String): List<String> {
-        val text = shown(AnsiLevel.TRUECOLOR, width = 100) { states(listOf(line("x", fix))) }
+        val text = shown(AnsiLevel.TRUECOLOR, width = 100) { states(listOf(line("x", fix))) }.substringAfter(Look.COMMAND("→"))
         val (start, end) = Look.COMMAND("|").split("|")
         return Regex(Regex.escape(start) + "(.*?)" + Regex.escape(end)).findAll(text).map { it.groupValues[1] }.toList()
     }
@@ -42,7 +44,7 @@ class TerminalTextTest {
     fun `a long line breaks between words, under its name`() {
         val text = shown(width = 40) { states(listOf(line("one two three four five six seven eight nine", "do this"))) }
 
-        assertEquals("warn  git: one two three four five six\n      seven eight nine\n      Fix: do this.\n", text)
+        assertEquals("  ▲ git  one two three four five six\n    seven eight nine\n    → do this.\n", text)
     }
 
     @Test
@@ -51,11 +53,12 @@ class TerminalTextTest {
         val text = shown(width = 40) { states(listOf(line("see $link.", "now run loop keychain set github-token, then loop run --once"))) }
 
         assertEquals(
-            "warn  git: see\n      $link.\n      Fix: now run\n      loop keychain set github-token,\n      then loop run --once.\n",
+            "  ▲ git  see\n    $link.\n    → now run\n      loop keychain set github-token,\n      then loop run --once.\n",
             text,
         )
         val color = shown(AnsiLevel.TRUECOLOR) { states(listOf(line("see $link."))) }
-        assertContains(color, Look.LINK(link) + ".")
+        // mordant joins the codes of two styles side by side.
+        assertContains(color, Look.LINK(link).removeSuffix("\u001b[39;24m") + "\u001b[38;5;243;24m.")
     }
 
     @Test
@@ -81,7 +84,7 @@ class TerminalTextTest {
                 paragraph("The end.")
             }
 
-        assertEquals("warn  git: a\n\nwarn  git: b\n\nwarn  git: c\n\nwarn  git: d\n\nThe end.\n", text)
+        assertEquals("  ▲ git  a\n\n  ▲ git  b\n\n  ▲ git  c\n\n  ▲ git  d\n\n  The end.\n", text)
     }
 
     @Test
@@ -89,17 +92,18 @@ class TerminalTextTest {
         val two = shown { states(listOf(line("bad yaml:\r\n  at line 2"))) }
         val one = shown { states(listOf(line("bad yaml:\n  at line 2", oneLine = true))) }
 
-        assertEquals("warn  git: bad yaml:\n        at line 2\n", two)
-        assertEquals("warn  git: bad yaml: at line 2\n", one)
+        assertEquals("  ▲ git  bad yaml:\n      at line 2\n", two)
+        assertEquals("  ▲ git  bad yaml: at line 2\n", one)
     }
 
     @Test
     fun `a width that the terminal does not know, or a very small one, still gives lines to read`() {
         val words = List(40) { "word" }.joinToString(" ")
 
-        assertEquals(80, shown(width = 0) { paragraph(words) }.lines().maxOf { it.length } + 1)
-        assertEquals(39, shown(width = 5) { paragraph(words) }.lines().maxOf { it.length })
-        assertEquals(99, shown(width = 300) { paragraph(words) }.lines().maxOf { it.length })
+        // Each word but the last of a line needs 5 columns, after a margin of 2.
+        assertEquals(76, shown(width = 0) { paragraph(words) }.lines().maxOf { it.length })
+        assertEquals(36, shown(width = 5) { paragraph(words) }.lines().maxOf { it.length })
+        assertEquals(96, shown(width = 300) { paragraph(words) }.lines().maxOf { it.length })
     }
 
     @Test
@@ -110,7 +114,7 @@ class TerminalTextTest {
         }
 
         assertFalse("\u001b" in shown(AnsiLevel.NONE, write = write))
-        assertEquals("\nwarn  git: a\n      Fix: run loop run.\n\nThe end.\n", shown(AnsiLevel.NONE, write = write))
+        assertEquals("\n  ▲ git  a\n    → run loop run.\n\n  The end.\n", shown(AnsiLevel.NONE, write = write))
     }
 
     @Test
@@ -119,7 +123,7 @@ class TerminalTextTest {
 
         val text = shown(AnsiLevel.TRUECOLOR) { states(listOf(line(value))) }
 
-        assertEquals(Look.WARNING("warn") + "  " + Look.STRONG("git:") + " ared link back over\n", text)
+        assertEquals("  " + Look.WARNING("▲") + " " + Look.STRONG("git") + "  " + Look.QUIET("ared link back over") + "\n", text)
     }
 
     /** mordant changes an rgb color to a brighter one of the 256, so the colors are named by their number. */
@@ -131,21 +135,20 @@ class TerminalTextTest {
                 Regex("[34]8;5;([0-9]+)").findAll(text).map { it.groupValues[1].toInt() }.toList()
             }
 
-        assertEquals(listOf(231, 160), codes.getValue(Look.FAIL))
         assertEquals(emptyList(), codes.getValue(Look.STRONG))
-        assertEquals(setOf(32, 28, 166, 196, 134), (codes - Look.FAIL).values.flatten().toSet())
+        assertEquals(setOf(32, 28, 166, 196, 134, 243), codes.values.flatten().toSet())
     }
 
     @Test
     fun `words side by side with one look have one style code`() {
-        assertEquals("\n" + Look.FAILURE("two words") + "\n", shown(AnsiLevel.TRUECOLOR) { paragraph("two words", Look.FAILURE) })
+        assertEquals("\n  " + Look.FAILURE("two words") + "\n", shown(AnsiLevel.TRUECOLOR) { paragraph("two words", Look.FAILURE) })
     }
 
     @Test
     fun `an escape code with no end takes no text with it`() {
         val text = shown { states(listOf(line("it said \u001b]0;title then more\nand more", "do this"))) }
 
-        assertEquals("warn  git: it said ]0;title then more\n      and more\n      Fix: do this.\n", text)
+        assertEquals("  ▲ git  it said ]0;title then more\n    and more\n    → do this.\n", text)
     }
 
     @Test
@@ -153,8 +156,8 @@ class TerminalTextTest {
         for (found in listOf("npm test  &&  lint", "npm test\t&& lint", "npm test && lint\n")) {
             val text = shown(AnsiLevel.TRUECOLOR) { states(listOf(line(found, "do this", oneLine = true))) }
 
-            val name = Look.STRONG("git:")
-            assertEquals("${Look.WARNING("warn")}  $name npm test && lint\n      ${Look.STRONG("Fix:")} do this.\n", text)
+            val first = "  " + Look.WARNING("▲") + " " + Look.STRONG("git") + "  " + Look.QUIET("npm test && lint")
+            assertEquals("$first\n    ${Look.COMMAND("→")} do this.\n", text)
         }
     }
 
@@ -162,21 +165,65 @@ class TerminalTextTest {
     fun `a very long fix of a plugin does not stop the command`() {
         val text = shown { states(listOf(line("x", "loop run" + " <a>".repeat(20_000)))) }
 
-        assertContains(text, "Fix:")
+        assertContains(text, "→ ")
     }
 
     @Test
     fun `a hidden character in a secret does not show it`() {
         val known = SecretRedactor().apply { learn(mapOf("KEY" to "first-part-second-part")) }
 
-        for (hidden in listOf("\u200b", "\u00ad", "\u0007", "\u001b[1m")) {
+        for (hidden in listOf("\u200b", "\u00ad", "\u0007", "\u001b[1m", "\ufe0f", "\u034f", "\u3164")) {
             for (oneLine in listOf(true, false)) {
                 val text =
                     shown(redact = known::redact) { states(listOf(line("it said first-part$hidden-second-part", oneLine = oneLine))) }
 
-                assertEquals("warn  git: it said [redacted:KEY]\n", text)
+                assertEquals("  ▲ git: it said [redacted:KEY]\n", text)
             }
         }
+    }
+
+    @Test
+    fun `a hidden character in a secret of several lines does not show it where one line is asked for`() {
+        val known = SecretRedactor().apply { learn(mapOf("KEY" to "BEGIN KEY\nbody of it\nEND KEY")) }
+
+        val text = shown(redact = known::redact) { states(listOf(line("it said BEGIN KEY\n\u200bbody of it\nEND KEY", oneLine = true))) }
+
+        assertEquals("  ▲ git: it said [redacted:KEY]\n", text)
+    }
+
+    @Test
+    fun `a terminal with no symbols gets words in a column, and the same text`() {
+        val lines =
+            listOf(
+                StateLine(Sign.OK, "git", "version 2", null),
+                StateLine(Sign.FAIL, "gh", "not found", "install gh", apart = true),
+                StateLine(Sign.UNKNOWN, "Branch rules", "no answer", null),
+            )
+
+        val text =
+            shown(symbols = false) {
+                states(lines)
+                result(failed = 1, warned = 2, passed = 0, took = 1240.milliseconds)
+            }
+
+        assertEquals(
+            "  ok    git  version 2\n\n  fail  gh  not found\n        Fix: install gh.\n\n  unknown  Branch rules  no answer\n\n" +
+                "  1 failed   2 warnings   in 1.2s\n",
+            text,
+        )
+        assertTrue(text.all { it.code < 128 }, text)
+    }
+
+    @Test
+    fun `each sign has its own symbol, so no state needs its color`() {
+        assertEquals(
+            Sign.entries.size,
+            Sign.entries
+                .map { it.symbol }
+                .toSet()
+                .size,
+        )
+        assertEquals("\n  ✓ 3 passed   in 0.5s\n", shown { result(failed = 0, warned = 0, passed = 3, took = 500.milliseconds) })
     }
 
     @Test
@@ -198,7 +245,7 @@ class TerminalTextTest {
 
                 for (part in listOf("first-part", "second-part", "body of", "a1B2c3")) assertFalse(part in seen, seen)
                 assertContains(seen, "[redacted")
-                assertTrue(text.startsWith(Look.WARNING("warn")), text)
+                assertTrue(text.startsWith("  " + Look.WARNING("▲")), text)
             }
         }
     }

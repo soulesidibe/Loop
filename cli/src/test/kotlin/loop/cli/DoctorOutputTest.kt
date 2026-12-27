@@ -8,12 +8,22 @@ import com.github.ajalt.clikt.core.terminal
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import com.github.ajalt.clikt.testing.test
 import com.github.ajalt.mordant.rendering.AnsiLevel
+import com.github.ajalt.mordant.terminal.Terminal
+import com.github.ajalt.mordant.terminal.TerminalRecorder
+import loop.api.AgentEnvPolicy
+import loop.api.AgentRunner
+import loop.api.RunnerDoctorCheck
+import loop.api.RunnerProvider
+import loop.api.RunnerSandbox
 import loop.core.secrets.KeychainSecrets
 import loop.tracker.github.BranchRules
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
+import kotlin.io.path.setPosixFilePermissions
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -34,7 +44,21 @@ class DoctorOutputTest {
         terminal: AnsiLevel? = null,
         /** Whether another command runs the doctor and asks for the parts later, as `loop init` does. */
         held: Boolean = false,
+        security: Path = root.resolve("no-security"),
+        runners: Result<RunnerPlugins>? = null,
     ): CliktCommandTestResult {
+        val doctor = command(env, rules, security, runners)
+        val command = if (held) PartsHolder(doctor) else doctor
+        return command.test(emptyList(), ansiLevel = terminal ?: AnsiLevel.NONE, width = WIDTH, outputInteractive = terminal != null)
+    }
+
+    private fun command(
+        env: Map<String, String> = emptyMap(),
+        rules: BranchRules = BranchRules.Unreadable("GitHub did not answer"),
+        security: Path = root.resolve("no-security"),
+        runners: Result<RunnerPlugins>? = null,
+        freeBytes: (Path) -> Long? = { 100L * 1024 * 1024 * 1024 },
+    ): DoctorCommand {
         val processEnv =
             mapOf(
                 "HOME" to fixture.homeDir.toString(),
@@ -49,8 +73,9 @@ class DoctorOutputTest {
                 userHome = fixture.homeDir.toString(),
                 loopVersion = "0.5.0",
                 workingDir = fixture.projectDir,
-                keychain = KeychainSecrets(env = processEnv, file = root.resolve("no-keychain")),
+                keychain = KeychainSecrets(security = security, env = processEnv, file = root.resolve("no-keychain")),
                 osName = "Mac OS X",
+                runners = runners,
             )
         val machine =
             DoctorMachine(
@@ -60,11 +85,9 @@ class DoctorOutputTest {
                 installHome = root.resolve("install"),
                 tool = { name -> if (name == "git") Path.of("/usr/bin/git") else null },
                 toolVersion = { "git version 2.50.0" },
-                freeBytes = { 100L * 1024 * 1024 * 1024 },
+                freeBytes = freeBytes,
             )
-        val doctor = DoctorCommand(host, { machine }, branchRules = { _, _, _ -> rules })
-        val command = if (held) PartsHolder(doctor) else doctor
-        return command.test(emptyList(), ansiLevel = terminal ?: AnsiLevel.NONE, width = WIDTH, outputInteractive = terminal != null)
+        return DoctorCommand(host, { machine }, branchRules = { _, _, _ -> rules }, symbols = { true })
     }
 
     /** Runs [doctor] as `loop init` does, with a line of its own before the parts. */
@@ -84,8 +107,33 @@ class DoctorOutputTest {
         }
     }
 
-    private fun project() {
+    /** A runner whose check [says] something, a value that Loop read included. */
+    private class SayingProvider(
+        private val says: String,
+    ) : RunnerProvider {
+        override val kind: String = "command"
+
+        override fun validate(config: Map<String, Any?>) = Unit
+
+        override fun create(
+            config: Map<String, Any?>,
+            env: AgentEnvPolicy,
+            holdoutDir: Path?,
+        ): AgentRunner = error("not built by loop doctor")
+
+        override fun doctor(
+            config: Map<String, Any?>,
+            env: AgentEnvPolicy,
+            sandbox: RunnerSandbox?,
+        ): List<RunnerDoctorCheck> = listOf(RunnerDoctorCheck(RunnerDoctorCheck.Status.WARN, "said", says, "do not say $says"))
+    }
+
+    private fun project(
+        token: String = "\$LOOP_DOCTOR_TOKEN",
+        sandbox: String? = "none",
+    ) {
         fixture.writeWorkflow(
+            sandbox = sandbox,
             extra =
                 """
                 |kinds:
@@ -93,13 +141,14 @@ class DoctorOutputTest {
                 |    delivery:
                 |      pull_request:
                 |        repo: acme/widgets
-                |        token: ${'$'}LOOP_DOCTOR_TOKEN
+                |        token: $token
                 |        allow_classic_token: true
                 |    verify:
                 |      checks:
                 |        - { type: command, run: "npm test" }
                 """.trimMargin(),
         )
+        if (Files.exists(fixture.projectDir.resolve(".git"))) return
         TestRepo(fixture.projectDir, fixture.homeDir).also {
             it.init(seed = false)
             it.git("remote", "add", "origin", "git@github.com:acme/widgets.git")
@@ -134,48 +183,43 @@ class DoctorOutputTest {
         val result = doctor(terminal = AnsiLevel.NONE)
 
         assertEquals("", result.stderr)
+        assertEquals(1, result.statusCode)
+        assertTrue(result.stdout.startsWith("\n  loop doctor  acme/widgets\n\n  ✓ loop  version 0.5.0\n"), result.stdout)
         assertContains(
             result.stdout,
             """
-            |ok    git: git version 2.50.0 at /usr/bin/git
+            |  ✓ git  git version 2.50.0 at /usr/bin/git
             |
-            |fail  ${'$'}LOOP_DOCTOR_TOKEN: is not set
-            |      Fix: export LOOP_DOCTOR_TOKEN in the shell that starts loop run.
+            |  ✗ ${'$'}LOOP_DOCTOR_TOKEN  is not set
+            |    → export LOOP_DOCTOR_TOKEN in the shell that starts loop run.
             |
-            |fail  workflow: kinds.code.delivery.pull_request.token uses ${'$'}LOOP_DOCTOR_TOKEN,
-            |      which is not set
-            |      Fix: fix the secret lines above first.
+            |  ✗ workflow  kinds.code.delivery.pull_request.token uses ${'$'}LOOP_DOCTOR_TOKEN,
+            |    which is not set
+            |    → fix the secret lines above first.
             |
-            |ok    runner command: runs runners.command.command with sh -c, with no CLI,
-            |      version or sign in of its own to check
+            |  ✓ runner command  runs runners.command.command with sh -c, with no CLI,
+            |    version or sign in of its own to check
             |
             """.trimMargin(),
         )
-        assertContains(
-            result.stdout,
-            """
-            |
-            |2 checks failed, 1 warning.
-            |
-            |What is on in this project:
-            |
-            |on       Issues: 
-            """.trimMargin(),
-        )
+        assertContains(result.stdout, "\n\n  What is on in this project\n\n  ● Issues  ")
         assertContains(
             result.stdout,
             """
             |
-            |on       Checks: npm test
-            |off      Issue criteria: Loop does not check the acceptance criteria of an
-            |         issue
-            |         Fix: add { type: acceptance_commands } to kinds.code.verify.checks.
+            |  ● Checks  npm test
+            |  ○ Issue criteria  Loop does not check the acceptance criteria of an issue
+            |    → add { type: acceptance_commands } to kinds.code.verify.checks.
             |
             """.trimMargin(),
         )
-        assertTrue(result.stdout.endsWith("\nunknown  Branch rules: GitHub did not answer\n"), result.stdout)
+        assertTrue(
+            Regex("\n  \\? Branch rules  GitHub did not answer\n\n  ✗ 2 failed   ▲ 1 warning   ✓ 5 passed   in [0-9.]+s\n$") in
+                result.stdout,
+            result.stdout,
+        )
         assertFalse("\n\n\n" in result.stdout, result.stdout)
-        val tooWide = result.stdout.lines().filter { it.length > WIDTH && ROOT_PATH !in it }
+        val tooWide = result.stdout.lines().filter { it.length > WIDTH && root.toString() !in it }
         assertEquals(emptyList(), tooWide)
     }
 
@@ -186,13 +230,88 @@ class DoctorOutputTest {
         val color = doctor(terminal = AnsiLevel.ANSI256).stdout
         val plain = doctor(terminal = AnsiLevel.NONE).stdout
 
-        assertEquals(plain, color.replace(STYLE, ""))
-        val words = listOf("ok", "warn", "fail", "on", "off", "unknown")
-        val styles = words.map { word -> color.lines().first { it.replace(STYLE, "").startsWith("$word ") }.substringBefore(word) }
-        assertEquals(words.size, styles.toSet().size, styles.joinToString { it.replace(ESC, "ESC") })
+        assertEquals(plain.replace(TOOK, ""), color.replace(STYLE, "").replace(TOOK, ""))
+        for (sign in Sign.entries) assertContains(color, "\n  " + sign.look(sign.symbol) + " ", message = sign.name)
         assertContains(color, Look.COMMAND("loop run") + ".")
-        assertContains(color, Look.FAILURE("2 checks failed, 1 warning."))
-        assertContains(color, Look.STRONG("What is on in this project:"))
+        assertContains(color, Look.FAILURE("✗ 2 failed") + "   " + Look.WARNING("▲ 1 warning") + "   " + Look.GOOD("✓ 5 passed"))
+        assertContains(color, Look.STRONG("What is on in this project"))
+    }
+
+    @Test
+    fun `at a terminal each line prints as soon as its check ends, over a line that says what the doctor does`() {
+        project()
+        val recorder = TerminalRecorder(AnsiLevel.NONE, WIDTH, inputInteractive = true, outputInteractive = true)
+        var before = ""
+
+        val command = command(env = mapOf("TERM" to "xterm"), freeBytes = { 1L.also { before = recorder.stdout() } })
+        command.context { terminal = Terminal(ansiLevel = AnsiLevel.NONE, terminalInterface = recorder) }
+        try {
+            command.parse(emptyList())
+        } catch (e: ProgramResult) {
+            assertEquals(1, e.statusCode)
+        }
+
+        // The disk is one of the last checks.
+        assertContains(before, "  ✓ git  git version 2.50.0 at /usr/bin/git\n")
+        assertContains(before, "  ✓ runner command  ")
+        val steps =
+            Regex("\r {2}[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ([A-Z][^$ESC]*)")
+                .findAll(before)
+                .map { it.groupValues[1] }
+                .distinct()
+                .toList()
+        val expected = listOf("Reading the workflow", "Checking the tools", "Checking the secrets", "Checking the workflow")
+        assertEquals(expected + listOf("Starting Loop in the sandbox", "Checking the agent CLI", "Counting the tests"), steps)
+        val all = recorder.stdout()
+        // The live line is gone and the cursor is back before the last part prints.
+        assertContains(all, "Checking what is on in this project")
+        assertContains(all, "\r$ESC[2K$ESC[?25h\n  What is on in this project\n")
+        assertFalse(ESC in all.substringAfter("$ESC[?25h"), all)
+    }
+
+    @Test
+    fun `a pipe gets no live line, whatever terminal the environment names`() {
+        project()
+
+        assertEquals(PIPED, named(doctor(env = mapOf("TERM" to "xterm-256color")).stdout))
+    }
+
+    @Test
+    fun `a variable of the workflow is hidden from the first line on, whatever check says it`() {
+        val runners = RunnerPlugins.of(listOf(RunnerPlugins.Found(SayingProvider("it said $SECRET"), "saying.jar")))
+
+        // Without a sandbox block the startup checks fail, so the redactor of the project never exists.
+        for (sandbox in listOf("none", null)) {
+            project(token = "\$LOOP_OTHER_NAME", sandbox = sandbox)
+            val env = mapOf("LOOP_OTHER_NAME" to SECRET, "TERM" to "xterm")
+
+            val shown = doctor(env = env, terminal = AnsiLevel.ANSI256, runners = runners).output.replace(STYLE, "")
+
+            assertContains(shown, "runner command said: it said [redacted:LOOP_OTHER_NAME]")
+            assertFalse(SECRET in shown, shown)
+        }
+    }
+
+    @Test
+    fun `a secret that a check read stays hidden in the lines that print after it, and in the live line`() {
+        val security =
+            root.resolve("security").also {
+                it.writeText("#!/bin/sh\n[ \"$1\" = unlock-keychain ] || echo '$SECRET'\n")
+                it.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+            }
+        Files.createFile(root.resolve("no-keychain"))
+        val runners = RunnerPlugins.of(listOf(RunnerPlugins.Found(SayingProvider("it said $SECRET"), "saying.jar")))
+
+        // Without a sandbox block the startup checks fail, so the redactor of the project never exists.
+        for ((env, sandbox) in listOf(emptyMap<String, String>() to "none", mapOf("TERM" to "xterm") to null)) {
+            project(token = "keychain:doctor-item", sandbox = sandbox)
+            val result = doctor(env = env, terminal = AnsiLevel.ANSI256, security = security, runners = runners)
+
+            val shown = result.output.replace(STYLE, "")
+            assertContains(shown, "✓ keychain:doctor-item  is in Loop's keychain file")
+            assertContains(shown, "runner command said: it said [redacted:")
+            assertFalse(SECRET in shown, shown)
+        }
     }
 
     /** Through the launcher, since a test terminal never reads these variables, which make mordant color a pipe. */
@@ -232,17 +351,19 @@ class DoctorOutputTest {
         val shown = doctor(terminal = AnsiLevel.NONE, held = true).stdout
 
         assertContains(named(piped), "\n2 checks failed, 1 warning.\nthe steps of init\nWhat is on in this project:\non       Issues: ")
-        assertContains(shown, "\n2 checks failed, 1 warning.\nthe steps of init\n\nWhat is on in this project:\n\non       Issues: ")
-        for (output in listOf(piped, shown)) assertEquals(2, output.split("What is on in this project:").size)
+        assertContains(shown, "s\nthe steps of init\n\n  What is on in this project\n\n  ● Issues  ")
+        assertFalse("loop doctor  " in shown, shown)
+        assertEquals(1, Regex(" failed .* passed ").findAll(shown).count(), shown)
+        for (output in listOf(piped, shown)) assertEquals(2, output.split("What is on in this project").size)
     }
 
     private companion object {
         const val WIDTH = 79
         const val ESC = "\u001b"
-        const val ROOT_PATH = "/.loop/issues"
 
         /** Matches no token pattern, so only a redactor that learned it hides it. */
         const val SECRET = "l645-doctor-value-Zq81Lm4Xc0Pv"
+        val TOOK = Regex("in [0-9.]+s")
         val STYLE = Regex("$ESC\\[[0-9;]*m")
 
         /** Captured on the code before the layout. A script can read these lines, so they do not change. */

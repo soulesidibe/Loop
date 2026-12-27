@@ -43,12 +43,16 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
 import kotlin.io.path.Path
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * What `loop doctor` reads from the machine (r1-06), a seam so tests do not depend on the machine running them: the Java
@@ -177,6 +181,8 @@ class DoctorCommand(
     private val branchRules: (WorkflowFile, String, (Map<String, String>) -> Unit) -> BranchRules = { workflow, base, learn ->
         baseBranchRules(workflow, base, host, learn)
     },
+    /** Whether the terminal can show the symbols; tests say so, since theirs is not the one of the process. */
+    private val symbols: () -> Boolean = TerminalText::canShowSymbols,
 ) : GuardedCommand("doctor", host),
     RunnerSignInReport,
     PartsReport {
@@ -205,6 +211,54 @@ class DoctorCommand(
         "Check Loop, its Java, the tools, the secrets, the workflow and the machine, with the fix for each problem"
 
     override fun body(scope: RedactorScope) {
+        val started = TimeSource.Monotonic.markNow()
+        // Lines name secrets, never their values; the redactor is a second guard over the values read.
+        val values = SecretRedactor()
+        val hide = { text: String -> redact(values.redact(text)) }
+        val symbols = symbols()
+        LiveLine(terminal, LiveLine.movesOn(terminal, host.rawEnv), symbols).use { live ->
+            check(scope, Report(TerminalText(terminal, hide, symbols, live) { echo(it) }, live, values, hide), started)
+        }
+    }
+
+    /**
+     * Where the lines of a run go. At a terminal each line prints as soon as its check ends, and in a pipe all of them at the
+     * end, as before Loop-645. A line can only hold a secret that Loop has read, so before each print the redactor learns
+     * what the Keychain gave until then; it knows the variables of the workflow from the start.
+     */
+    private inner class Report(
+        val text: TerminalText,
+        private val live: LiveLine,
+        val values: SecretRedactor,
+        val hide: (String) -> String,
+    ) {
+        val lines = mutableListOf<DoctorLine>()
+
+        fun step(step: DoctorStep) = live.show(step)
+
+        /** The work is over, so the rest prints with no live line. */
+        fun worked() = live.close()
+
+        fun add(vararg found: DoctorLine) = add(found.toList())
+
+        fun add(found: List<DoctorLine>) {
+            lines += found
+            if (!text.laidOut) return
+            learnKeychain()
+            text.states(found.map { it.styled() })
+        }
+
+        fun learnKeychain() = values.learn(keychainSecrets(host.keychain))
+
+        fun count(status: Status): Int = lines.count { it.status == status }
+    }
+
+    private fun check(
+        scope: RedactorScope,
+        report: Report,
+        started: TimeMark,
+    ) {
+        val text = report.text
         val machine = machine()
         val path =
             workflowPath?.let {
@@ -214,95 +268,125 @@ class DoctorCommand(
                     .normalize()
             }
                 ?: host.workingDir.resolve(DEFAULT_WORKFLOW).takeIf { Files.exists(it) }
-        if (path == null) echo("No $DEFAULT_WORKFLOW in ${host.workingDir}, so only the machine wide checks run.")
+        val noWorkflow = "No $DEFAULT_WORKFLOW in ${host.workingDir}, so only the machine wide checks run."
+        if (path == null && !text.laidOut) echo(noWorkflow)
+        report.step(DoctorStep.READ)
         // A load that reads no secret, for the references and the settings the other checks need.
         val draft = path?.let { host.workflowLoader(deferSecrets = true).load(it).getOrNull() }
-        val lines = mutableListOf<DoctorLine>()
-        lines += loopLine()
-        lines += javaLine(machine)
-        val git = gitLine(machine, clone = draft?.workspaceGit == WorkspaceGitMode.Clone)
-        lines += git
-        if (draft != null && draft.trackers.all.any { it.kind == GITHUB }) lines += toolLine(machine, "gh", required = false)
         val references = path?.let { secretReferences(it, draft) }.orEmpty()
+        report.values.learn(
+            references
+                .filterIsInstance<SecretReference.Env>()
+                .mapNotNull { ref -> host.rawEnv[ref.name]?.takeIf { it.isNotBlank() }?.let { ref.name to it } }
+                .toMap()
+                .filterValues { it.length >= SecretRedactor.MIN_SECRET_LENGTH },
+        )
+        if (text.laidOut) {
+            // `loop init` says itself that it runs the doctor.
+            if (partsHeld) {
+                text.space()
+            } else {
+                text.header(
+                    "loop doctor",
+                    draft?.let { pullRequestBase(it)?.first } ?: host.workingDir.fileName?.toString(),
+                )
+            }
+            if (path == null) text.paragraph(noWorkflow)
+        }
+        report.step(DoctorStep.MACHINE)
+        report.add(loopLine(), javaLine(machine))
+        val git = gitLine(machine, clone = draft?.workspaceGit == WorkspaceGitMode.Clone)
+        report.add(git)
+        if (draft != null && draft.trackers.all.any { it.kind == GITHUB }) report.add(toolLine(machine, "gh", required = false))
+        report.step(DoctorStep.SECRETS)
         // r1-06, Loop-426: the short secrets loop run warns about through shortSecretNames, a variable by its name.
         val short = draft?.let { shortSecretNames(it, host.rawEnv) }.orEmpty().toSet()
         val referenced = references.filterIsInstance<SecretReference.Env>().map { it.name }.toSet()
         val secrets =
             references.map { secretLine(it, short) } +
                 (short - referenced).filter { KeychainReference.serviceOf(it) == null }.map { shortEnvLine(SecretReference.Env(it)) }
-        lines += secrets
+        report.add(secrets)
+        var agentTools: FutureTask<DoctorLine?>? = null
         if (path != null) {
-            lines +=
-                workflowLines(
+            report.step(DoctorStep.WORKFLOW)
+            val (line, workflow) =
+                workflowLine(
                     path,
                     scope,
                     gitFailed = git.status == Status.FAIL,
                     gitMissing = machine.tool("git") == null,
                     secretsFailed = secrets.any { it.status == Status.FAIL },
                 )
+            report.add(line)
+            // The longest check of this machine runs beside the requests to the trackers. It reads no login and no secret, and it
+            // ends before the checks of the runner start, which can write in the agent home.
+            agentTools =
+                draft
+                    ?.let {
+                        FutureTask {
+                            agentToolsLine(
+                                it,
+                            )
+                        }
+                    }?.also { thread(isDaemon = true, name = "loop-doctor-agent", block = it::run) }
+            if (workflow != null) {
+                report.step(if (workflow.trackers.all.any { it.kind == GITHUB }) DoctorStep.GITHUB else DoctorStep.TRACKERS)
+                report.add(trackerLines(workflow))
+            }
         }
+        report.step(DoctorStep.AGENT_TOOLS)
+        val agentLine =
+            try {
+                agentTools?.get()
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            }
         if (draft != null) {
+            report.step(DoctorStep.RUNNER)
             val runner = runnerLines(draft)
-            lines += runner
+            report.add(runner)
             val signIn = "runner ${draft.runner.kind} sign in"
             runnerSignedIn = runner.any { it.name == signIn && it.status == Status.OK }
         }
-        draft?.let { agentToolsLine(it) }?.let { lines += it }
-        if (draft != null) lines += readerLines(draft)
-        draft?.let { androidSdkLine(it) }?.let { lines += it }
+        agentLine?.let { report.add(it) }
+        if (draft != null) report.add(readerLines(draft))
+        draft?.let { androidSdkLine(it) }?.let { report.add(it) }
+        report.step(DoctorStep.TESTS)
         val unread = draft?.let { unreadTests(it, host.rawEnv) }.orEmpty()
-        if (draft != null) lines += guardsBaseLines(draft) + guardLines(draft)
-        lines += unread.map { DoctorLine(Status.WARN, GUARDS, it.found, it.fix) }
-        lines += diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome)
-        if (host.osName.startsWith("Mac")) lines += caffeinateLine(machine)
-        // Lines name secrets, never their values; the redactor is a second guard over the values read.
-        val values =
-            SecretRedactor().apply {
-                learn(keychainSecrets(host.keychain))
-                learn(
-                    references
-                        .filterIsInstance<SecretReference.Env>()
-                        .mapNotNull { ref -> host.rawEnv[ref.name]?.takeIf { it.isNotBlank() }?.let { ref.name to it } }
-                        .toMap()
-                        .filterValues { it.length >= SecretRedactor.MIN_SECRET_LENGTH },
-                )
-            }
-        val hide = { text: String -> redact(values.redact(text)) }
-        val text = TerminalText(terminal, hide) { echo(it) }
-        // Read here, so that the redactor knows each secret of the read before the first line prints.
+        if (draft != null) report.add(guardsBaseLines(draft) + guardLines(draft))
+        report.add(unread.map { DoctorLine(Status.WARN, GUARDS, it.found, it.fix) })
+        report.add(diskLine(machine, draft?.workspaceRoot ?: path?.parent ?: host.loopHome))
+        if (host.osName.startsWith("Mac")) report.add(caffeinateLine(machine))
+        report.learnKeychain()
+        val failed = report.count(Status.FAIL)
+        val warned = report.count(Status.WARN)
+        val result = { text.result(failed, warned, report.count(Status.OK), started.elapsedNow()) }
+        // The parts of `loop init` come after its next steps, so the result stays with the checks.
+        if (text.laidOut && partsHeld) result()
         if (path != null) {
+            report.step(DoctorStep.PARTS)
+            // Read here, so that the redactor knows each secret of the read before the first line prints.
             val found =
                 try {
                     val missed = unread.any { KindsConfig.CODE in it.kinds }
-                    draft?.let { WorkflowParts(it, partsFacts(it, missed, values::learn)).lines() }
+                    draft?.let { WorkflowParts(it, partsFacts(it, missed, report.values::learn)).lines() }
                         ?: listOf(WorkflowParts.NOT_LOADED)
                 } catch (e: Exception) {
-                    // The checks below still print. By its class alone, since a message could hold a value.
+                    // The checks still print. By its class alone, since a message could hold a value.
                     listOf(WorkflowParts.notRead(e))
                 }
-            parts = { printParts(found, text, hide) }
+            parts = { printParts(found, text, report.hide) }
         }
-        val failed = lines.count { it.status == Status.FAIL }
-        val warned = lines.count { it.status == Status.WARN }
-        if (text.laidOut) {
-            if (path == null) text.space()
-            text.states(lines.map { it.styled() })
-            text.paragraph(
-                summary(failed, warned),
-                if (failed > 0) {
-                    Look.FAILURE
-                } else if (warned > 0) {
-                    Look.WARNING
-                } else {
-                    Look.GOOD
-                },
-            )
-        } else {
-            lines.forEach { echo(hide(it.render())) }
+        report.worked()
+        if (!text.laidOut) {
+            report.lines.forEach { echo(report.hide(it.render())) }
             echo(summary(failed, warned))
         }
         // They say what the workflow does, not whether a check passed, so they change neither the summary nor the exit code.
-        if (!partsHeld) printParts()
+        if (!partsHeld) {
+            printParts()
+            if (text.laidOut) result()
+        }
         if (failed > 0) throw ProgramResult(EXIT_STARTUP)
     }
 
@@ -312,7 +396,7 @@ class DoctorCommand(
         hide: (String) -> String,
     ) {
         if (text.laidOut) {
-            text.paragraph(WorkflowParts.TITLE, Look.STRONG)
+            text.paragraph(WorkflowParts.TITLE.removeSuffix(":"), Look.STRONG)
             text.states(lines.map { it.styled() })
         } else {
             echo(WorkflowParts.TITLE)
@@ -700,18 +784,18 @@ class DoctorCommand(
     }
 
     /**
-     * The workflow at [path] through the startup checks of `loop run`, the same [StartupChecks], then one read only
-     * request to each of its trackers once it passed. A failure points at the line whose fix the startup checks wait for:
+     * The workflow at [path] through the startup checks of `loop run`, the same [StartupChecks], and what they loaded, for
+     * [trackerLines], once it passed. A failure points at the line whose fix the startup checks wait for:
      * the git line when it failed and the failure is git's (git [gitMissing], or the refusal of an older git), then the
      * secret lines when [secretsFailed]. A refusal of git with no failed git line names the fix itself.
      */
-    private fun workflowLines(
+    private fun workflowLine(
         path: Path,
         scope: RedactorScope,
         gitFailed: Boolean,
         gitMissing: Boolean,
         secretsFailed: Boolean,
-    ): List<DoctorLine> {
+    ): Pair<DoctorLine, WorkflowFile?> {
         val shown = runCatching { path.toRealPath() }.getOrDefault(path)
         val startup = StartupChecks(host, TemplateEngine())
         val project =
@@ -726,7 +810,7 @@ class DoctorCommand(
                         secretsFailed -> "fix the secret lines above first"
                         else -> "edit $shown as the message says"
                     }
-                return listOf(DoctorLine(Status.FAIL, "workflow", e.sentence, fix))
+                return DoctorLine(Status.FAIL, "workflow", e.sentence, fix) to null
             }
         val workflow = project.workflow
         val warnings = workflow.configWarnings + startup.warnings
@@ -742,7 +826,7 @@ class DoctorCommand(
                     "edit $shown as the warnings say",
                 )
             }
-        return listOf(line) + trackerLines(workflow)
+        return line to workflow
     }
 
     /** One read only request to each tracker of [workflow], its issues in its active states. */
@@ -1096,6 +1180,23 @@ internal fun javaSource(
     }
 }
 
+/** What `loop doctor` does, on its live line while it works. */
+private enum class DoctorStep(
+    override val text: String,
+    override val slow: String = "this takes longer than usual",
+) : LiveStep {
+    READ("Reading the workflow"),
+    MACHINE("Checking the tools"),
+    SECRETS("Checking the secrets"),
+    WORKFLOW("Checking the workflow"),
+    GITHUB("Asking GitHub for the issues", "GitHub is slow to answer"),
+    TRACKERS("Reading the issues"),
+    AGENT_TOOLS("Starting Loop in the sandbox"),
+    RUNNER("Checking the agent CLI", "the CLI is slow to answer"),
+    TESTS("Counting the tests"),
+    PARTS("Checking what is on in this project"),
+}
+
 private enum class Status(
     val word: String,
 ) {
@@ -1118,14 +1219,14 @@ private class DoctorLine(
 
     /** The line for a terminal, not redacted, which [TerminalText] does. */
     fun styled(): StateLine {
-        val look =
+        val sign =
             when (status) {
-                Status.OK -> Look.OK
-                Status.WARN -> Look.WARNING
-                Status.FAIL -> Look.FAIL
+                Status.OK -> Sign.OK
+                Status.WARN -> Sign.WARN
+                Status.FAIL -> Sign.FAIL
             }
         val ok = status == Status.OK
-        return StateLine(Span(status.word, look), STATUS_WIDTH, name, found, fix.takeIf { !ok }, apart = !ok)
+        return StateLine(sign, name, found, fix.takeIf { !ok }, apart = !ok)
     }
 
     private companion object {
