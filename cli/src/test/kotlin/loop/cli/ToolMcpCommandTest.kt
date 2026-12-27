@@ -139,7 +139,7 @@ class ToolMcpCommandTest {
             |  mkdir -p .loop
             |  printf '%s\n' '$doneResult' > .loop/result.json
             |else
-            |  rpc=${'$'}(mktemp -d)
+            |  rpc=${'$'}(mktemp -d "${'$'}TMPDIR/rpc.XXXXXX")
             |  mkfifo "${'$'}rpc/in"
             |  loop tool mcp < "${'$'}rpc/in" > '$replies' &
             |  exec 3> "${'$'}rpc/in"
@@ -416,7 +416,7 @@ class ToolMcpCommandTest {
                     "  n=0; until grep -q '\"id\":$id' '$replies'; do n=${'$'}((n + 1)); [ ${'$'}n -lt 600 ] || exit 9; sleep 0.1; done"
             }
         return """
-            |  rpc=${'$'}(mktemp -d)
+            |  rpc=${'$'}(mktemp -d "${'$'}TMPDIR/rpc.XXXXXX")
             |  mkfifo "${'$'}rpc/in"
             |  loop tool mcp < "${'$'}rpc/in" > '$replies' &
             |  exec 3> "${'$'}rpc/in"
