@@ -67,17 +67,22 @@ jobs:
         with:
           cache-read-only: true
 
-      - env:
-          LOOP_SHARED_BUILD_CACHE: ${{ runner.temp }}/loop-build-cache
-          LOOP_SHARED_BUILD_CACHE_PUSH: "true"
-        run: ./gradlew :plugins:sandbox-seatbelt:compileTestKotlin :cli:compileTestKotlin :plugins:sandbox-seatbelt:jar :cli:jar --build-cache
+      - run: ./gradlew :plugins:sandbox-seatbelt:testClasses :cli:testClasses :plugins:sandbox-seatbelt:jar :cli:jar :plugins:export-otel:jar :plugins:resource-android:jar :plugins:resource-ios:jar --build-cache
+
+      - name: stage shared Gradle build cache
+        run: |
+          mkdir -p "$RUNNER_TEMP/loop-build-cache"
+          if [ -d "$HOME/.gradle/caches/build-cache-1" ]; then
+            find "$HOME/.gradle/caches/build-cache-1" -maxdepth 1 -type f ! -name 'gc.properties' ! -name '*.lock' -exec cp {} "$RUNNER_TEMP/loop-build-cache/" \;
+          fi
+          echo "Staged $(find "$RUNNER_TEMP/loop-build-cache" -maxdepth 1 -type f | wc -l | tr -d ' ') build cache entries ($(du -sh "$RUNNER_TEMP/loop-build-cache" | cut -f1))"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: loop-shared-build-cache
           path: ${{ runner.temp }}/loop-build-cache
-          retention-days: 1
-          if-no-files-found: error
+          retention-days: 14
+          if-no-files-found: ignore
 
   # m5-03 / m5-38: the real Seatbelt tests, which skip on the Linux jobs. Only the modules with real Seatbelt tests
   # run here, without building the cli distribution or CDS archive, to keep the per push run inside 3 to 7 minutes.
@@ -93,7 +98,7 @@ jobs:
   # capacity allows it.
   seatbelt:
     needs: prepare
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    if: ${{ always() && !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: macos-26-intel
     timeout-minutes: 45
     strategy:
@@ -124,9 +129,17 @@ jobs:
           cache-read-only: ${{ github.event_name != 'push' || matrix.shard != 1 }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
         with:
           name: loop-shared-build-cache
           path: ${{ runner.temp }}/loop-build-cache
+
+      - name: merge shared Gradle build cache
+        run: |
+          if [ -d "$RUNNER_TEMP/loop-build-cache" ]; then
+            mkdir -p "$HOME/.gradle/caches/build-cache-1"
+            find "$RUNNER_TEMP/loop-build-cache" -maxdepth 1 -type f ! -name 'gc.properties' ! -name '*.lock' -exec cp -n {} "$HOME/.gradle/caches/build-cache-1/" \;
+          fi
 
       # sandbox-exec refuses a profile inside an outer sandbox, which would make every real test skip: fail loudly here.
       - name: sandbox-exec applies a profile
@@ -143,15 +156,9 @@ jobs:
           fi
 
       - if: matrix.shard == 1
-        env:
-          LOOP_SHARED_BUILD_CACHE: ${{ runner.temp }}/loop-build-cache
-          LOOP_SHARED_BUILD_CACHE_PUSH: "false"
         run: ./gradlew :plugins:sandbox-seatbelt:test :cli:test -PseatbeltTests -PcliTestShard=1/2 -x :cli:installDist -x :cli:generateTestCdsArchive
 
       - if: matrix.shard == 2
-        env:
-          LOOP_SHARED_BUILD_CACHE: ${{ runner.temp }}/loop-build-cache
-          LOOP_SHARED_BUILD_CACHE_PUSH: "false"
         run: ./gradlew :cli:test -PseatbeltTests -PcliTestShard=2/2 -x :cli:installDist -x :cli:generateTestCdsArchive
 
   cli-test:

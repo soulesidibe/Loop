@@ -128,6 +128,9 @@ class SeatbeltSandboxTest {
 
         assertTrue(log.tags.isEmpty(), "expected no denial log opened")
         assertTrue(file.exists(), "expected profile file to exist before release")
+        val rendered = file.readText()
+        assertTrue("(with no-report)" in rendered, "expected no-report deny rules when recordDenials is false:\n$rendered")
+        assertFalse("(with message" in rendered, "expected no tagged deny rules when recordDenials is false:\n$rendered")
         assertFailsWith<SandboxException> { wrapped.denials() }
         assertFalse(file.exists(), "expected profile file deleted after release")
     }
@@ -609,6 +612,7 @@ class SeatbeltSandboxTest {
         val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
 
         assertEquals(recordedDenials, failure.denials)
+        assertFalse(failure.missingStartMarker)
         val message = failure.message.orEmpty()
         assertTrue("the unified log did not show its end marker within 3s" in message, message)
         assertTrue(Regex("""after [3-5] reads of log show""").containsMatchIn(message), message)
@@ -650,8 +654,26 @@ class SeatbeltSandboxTest {
         val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
 
         assertEquals(recordedDenials, failure.denials)
+        assertTrue(failure.missingStartMarker)
         assertTrue("not its start marker" in failure.message.orEmpty(), failure.message)
         assertTrue(calls() >= 2, "expected retries before giving up, got ${calls()} calls")
+    }
+
+    @Test
+    fun `a start marker arriving inside the grace window after the end marker still completes`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-start", "no-start", "complete"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 30.seconds,
+                missingStartGrace = 5.seconds,
+                settleMinDenials = NO_SETTLE,
+            )
+
+        val denials = log.open(recordedTag, marker()).finish()
+
+        assertEquals(recordedDenials, denials)
+        assertEquals(3, calls())
     }
 
     @Test
@@ -675,9 +697,33 @@ class SeatbeltSandboxTest {
         val took = (System.nanoTime() - started) / 1_000_000
         assertTrue(took < 5_000, "missing start marker waited $took ms instead of failing after the grace window")
         assertEquals(recordedDenials, failure.denials)
+        assertTrue(failure.missingStartMarker)
         val message = failure.message.orEmpty()
         assertTrue("shows the end marker but not its start marker within 1s after the end marker" in message, message)
         assertTrue("start marker exited with 71: sandbox-exec: bad profile" in message, message)
+    }
+
+    @Test
+    fun `a healthy denied start marker is described as expected denial when missing from the log`() {
+        val deniedMarker =
+            dir.resolve("denied-marker").also {
+                it.writeText("#!/bin/sh\necho 'cat: /tmp/marker: Operation not permitted' >&2\nexit 1\n")
+                it.toFile().setExecutable(true)
+            }
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-start"),
+                sandboxExec = deniedMarker,
+                readTimeout = 30.seconds,
+                missingStartGrace = 1.seconds,
+            )
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        assertTrue(failure.missingStartMarker)
+        val message = failure.message.orEmpty()
+        assertTrue("start marker was denied as expected" in message, message)
+        assertFalse("exited with 1" in message, message)
     }
 
     @Test

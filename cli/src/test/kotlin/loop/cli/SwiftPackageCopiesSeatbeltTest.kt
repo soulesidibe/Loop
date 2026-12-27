@@ -36,12 +36,10 @@ import kotlin.test.assertTrue
 class SwiftPackageCopiesSeatbeltTest {
     private lateinit var root: Path
     private lateinit var home: Path
-    private lateinit var logHold: RealSeatbelt.LogHold
 
     @BeforeAll
     fun setUp() {
         RealSeatbelt.require()
-        logHold = RealSeatbelt.holdLog(SwiftPackageCopiesSeatbeltTest::class.java)
         root = Files.createTempDirectory(Path.of("/private/tmp"), "swift-pkg-copy-probe-").toRealPath()
         home = root.resolve("home").createDirectories()
         home.resolve(".gitconfig").writeText("[user]\n\tname = Probe\n")
@@ -49,11 +47,7 @@ class SwiftPackageCopiesSeatbeltTest {
 
     @AfterAll
     fun tearDown() {
-        try {
-            if (::root.isInitialized) root.toFile().deleteRecursively()
-        } finally {
-            if (::logHold.isInitialized) logHold.release()
-        }
+        if (::root.isInitialized) root.toFile().deleteRecursively()
     }
 
     @OptIn(ExperimentalPathApi::class)
@@ -188,6 +182,7 @@ class SwiftPackageCopiesSeatbeltTest {
                 userHome = home.toString(),
                 workingDir = project,
                 runnerPreflight = { PreflightResult() },
+                sandboxes = RealSeatbelt.noDenialsPlugins(),
             )
         val workflow = host.workflowLoader().load(workflowFile).getOrThrow()
         val sandbox = checkNotNull(checkSandboxFor(workflow, host)).getOrThrow()

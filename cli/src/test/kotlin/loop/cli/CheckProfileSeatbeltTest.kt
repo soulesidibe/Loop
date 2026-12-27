@@ -81,7 +81,6 @@ class CheckProfileSeatbeltTest {
     @BeforeAll
     fun setUp() {
         RealSeatbelt.require()
-        logHold = RealSeatbelt.holdLog(CheckProfileSeatbeltTest::class.java)
         userKeychains = userKeychainDomain()
         // Outside the user temporary folder, where every profile denies Loop's entries, and never named `loop`.
         root = Files.createTempDirectory(Path.of("/private/tmp"), "check-probe-").toRealPath()
@@ -132,6 +131,7 @@ class CheckProfileSeatbeltTest {
         runner = CoreCheckRunner(sandbox = Result.success(checks))
         val user = System.getProperty("user.name")
         env = hostEnv + mapOf("USER" to user, "LOGNAME" to user, "LANG" to "en_US.UTF-8")
+        logHold = RealSeatbelt.holdLog(CheckProfileSeatbeltTest::class.java)
     }
 
     @AfterAll

@@ -8,6 +8,7 @@ import loop.api.SandboxException
 import loop.api.SandboxNeeds
 import loop.api.SandboxProfile
 import loop.api.SandboxProvider
+import loop.api.SandboxedCommand
 import loop.core.audit.DenyPaths
 import loop.core.sandbox.AttemptPaths
 import loop.core.sandbox.DenyList
@@ -1072,7 +1073,7 @@ class AgentProfileSeatbeltTest {
                 try {
                     wrapped.denials()
                 } catch (e: IncompleteDenialsException) {
-                    if (startMarkerRetriesLeft > 0 && "shows the end marker but not its start marker" in e.message.orEmpty()) {
+                    if (startMarkerRetriesLeft > 0 && e.missingStartMarker) {
                         missingStart = e
                         emptyList()
                     } else {
@@ -1082,7 +1083,9 @@ class AgentProfileSeatbeltTest {
                 }
             if (missingStart != null) {
                 wrapped.release()
-                println("probe: the unified log missed the start marker, running again (${missingStart.message}): $script")
+                RealSeatbelt.note(
+                    "AgentProfileSeatbeltTest probe missed the start marker, running again (${missingStart.message}): $script",
+                )
                 return probe(script, timeoutSeconds, probeProfile, startMarkerRetriesLeft - 1)
             }
             val readMillis = (System.nanoTime() - reading) / 1_000_000
@@ -1297,6 +1300,51 @@ internal object RealSeatbelt {
     private val log = Semaphore(1, true)
 
     private val console = PrintStream(FileOutputStream(FileDescriptor.err), true)
+
+    /** Writes a diagnostic line directly to the test JVM's stderr so Gradle and CI logs always show it. */
+    fun note(line: String) {
+        console.println(line)
+    }
+
+    /**
+     * Real `seatbelt` plugin wrapped so every command runs with `recordDenials = false` (enforcing the exact same SBPL
+     * rules with `(with no-report)` and zero unified-log reads or writes). For real Seatbelt tests that assert only on
+     * exit codes, output and files and therefore do not need [holdLog].
+     */
+    fun noDenialsPlugins(): Result<SandboxPlugins> {
+        val delegate = ServiceLoader.load(SandboxProvider::class.java).first { it.kind == "seatbelt" }
+        val provider =
+            object : SandboxProvider {
+                override val kind: String = delegate.kind
+
+                override fun create(): Sandbox {
+                    val inner = delegate.create()
+                    return object : Sandbox {
+                        override val kind: String get() = inner.kind
+
+                        override fun wrap(
+                            command: SandboxCommand,
+                            profile: SandboxProfile,
+                        ): SandboxedCommand = wrap(command, profile, recordDenials = false)
+
+                        override fun wrap(
+                            command: SandboxCommand,
+                            profile: SandboxProfile,
+                            recordDenials: Boolean,
+                        ): SandboxedCommand {
+                            val wrapped = inner.wrap(command, profile, recordDenials = false)
+                            return object : SandboxedCommand by wrapped {
+                                override fun denials(): List<SandboxDenial> {
+                                    wrapped.release()
+                                    return emptyList()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        return SandboxPlugins.of(listOf(PluginFolder.Found(provider, "seatbelt-no-denials")))
+    }
 
     /**
      * Waits until no other real Seatbelt class of the cli holds the unified log, then holds it for [owner]. The wait is

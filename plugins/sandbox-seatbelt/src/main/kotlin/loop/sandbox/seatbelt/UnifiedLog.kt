@@ -64,7 +64,9 @@ internal interface DenialReader {
  * The start is marked as the process starts, without a wait, the end once it ended; if either marker cannot start or
  * times out within [markTimeout], [DenialReader.finish] fails fast with [IncompleteDenialsException] and whatever a
  * single read finds. Otherwise the store is read again, each pause twice the last from half a second up to 8 seconds,
- * until both markers show within [readTimeout] (2 minutes by default). Once both markers show, a bounded settle re-read
+ * until both markers show within [readTimeout] (2 minutes by default). Once the end marker shows without the start
+ * marker, the reads continue for at most [missingStartGrace] (30 seconds by default, capped by [readTimeout]) before
+ * failing with [IncompleteDenialsException] (`missingStartMarker = true`). Once both markers show, a bounded settle re-read
  * runs once the read holds at least [settleMinDenials] denials, 0 by default since gh:334, so every read settles. It was
  * 16, measured on one arm64 Mac where every small read was complete on the first read, but once the silent rules took
  * away the noise that pushed nearly every run past 16, the macOS 26 CI runner lost 2 of a hook's 3 denials, then the one
@@ -219,6 +221,7 @@ internal class UnifiedLog(
                     "the unified log shows the end marker but not its start marker within $waitLabel, " +
                         "after ${reads(reads)} of log show, so the read from ${format(opened - SLACK_JAVA)} missed the start$detail$why",
                     read.denials,
+                    missingStartMarker = true,
                 )
             }
             val detail = endStatus?.describe("end marker").orEmpty()
@@ -356,6 +359,7 @@ internal class UnifiedLog(
     ) {
         fun describe(label: String): String {
             val exit = exitCode ?: return ""
+            if (exit == 1 && "Operation not permitted" in stderr) return ", $label was denied as expected"
             return if (stderr.isEmpty()) ", $label exited with $exit" else ", $label exited with $exit: $stderr"
         }
     }
@@ -380,7 +384,7 @@ internal class UnifiedLog(
         val READ_TIMEOUT: Duration = 2.minutes
 
         /** How long [DenialReader.finish] waits for the start marker once the end marker has already appeared. */
-        val MISSING_START_GRACE: Duration = 10.seconds
+        val MISSING_START_GRACE: Duration = 30.seconds
 
         /** How long a start or end marker process may take before being stopped. */
         val MARK_TIMEOUT: Duration = 20.seconds
