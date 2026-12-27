@@ -22,7 +22,7 @@ internal object StartOutlook {
     private const val BLOCKED_BY = "blocked_by "
 
     /** How the trackers and [CrossTrackerBlockers] name what they could not read in a blocked reason. */
-    private val UNREAD = Regex("""^unreadable\b|^\d+ unreadable$|\(unreadable: """)
+    private val UNREAD = Regex("""^unreadable\b|^\d+ unreadable$|\(unreadable: |\(malformed\)$""")
 
     /** [STARTABLE], or each cause that holds [issue] back under [workflow] with the change that lifts it, on one line. */
     suspend fun of(

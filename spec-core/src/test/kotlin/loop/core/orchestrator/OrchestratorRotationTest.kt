@@ -165,13 +165,14 @@ class OrchestratorRotationTest {
 
     /**
      * A runner declaring [occupancy] whose sessions are numbered from 1 in the order they open: session `s`, turn `t`
-     * of it, reports the occupancies `occupancy(s, t)` with [model] and the usage `usage(s, t)`, runs [onTurn], then
-     * completes.
+     * of it, runs [beforeStart], reports its start, the occupancies `occupancy(s, t)` with [model] and the usage
+     * `usage(s, t)`, runs [onTurn], then completes.
      */
     private fun runner(
         occupancy: Boolean = true,
         model: String? = OPUS,
         usage: (Int, Int) -> Long? = { _, _ -> null },
+        beforeStart: (Int, Int) -> Unit = { _, _ -> },
         onTurn: suspend (Int, Int) -> Unit = { _, _ -> },
         reports: (Int, Int) -> List<Long>,
     ): FakeRunner =
@@ -183,6 +184,7 @@ class OrchestratorRotationTest {
                     val thread = "th$session"
                     val turnId = TurnId("s${session}t$turn")
                     val sessionId = SessionId("$thread-${turnId.value}")
+                    beforeStart(session, turn)
                     if (turn == 1) {
                         emit(RunnerEvent.SessionStarted(sessionId, thread, turnId, runtimeSessionId = "runtime-$session"))
                     } else {
@@ -267,6 +269,7 @@ class OrchestratorRotationTest {
             val tracker = FakeTracker(listOf(issue("m3-11")))
             var granted: AttemptGrant? = null
             var beforeFirstTurn: TurnIds? = TurnIds(SessionId("not"), TurnId("read"))
+            val beforeStart = mutableListOf<TurnIds?>()
             val broker =
                 object : AttemptBroker {
                     override fun grant(grant: AttemptGrant): Map<String, String> {
@@ -280,6 +283,7 @@ class OrchestratorRotationTest {
             val seen = mutableListOf<TurnIds?>()
             val runner =
                 runner(
+                    beforeStart = { _, _ -> beforeStart += granted?.activeTurn() },
                     onTurn = { session, _ ->
                         // An agent calls a tool well after its turn started: the orchestrator read that event by then.
                         delay(1)
@@ -294,6 +298,11 @@ class OrchestratorRotationTest {
             assertEquals(
                 listOf("th1-s1t1" to "s1t1", "th1-s1t2" to "s1t2", "th2-s2t1" to "s2t1"),
                 seen.map { it?.sessionId?.value to it?.turnId?.value },
+            )
+            assertEquals(
+                listOf(null, "s1t1", null),
+                beforeStart.map { it?.turnId?.value },
+                "a session that reported no turn yet never has the ids of the session before it",
             )
         }
 

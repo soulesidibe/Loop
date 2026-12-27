@@ -61,7 +61,7 @@ data class AttemptGrant(
     val iosUiTestCheck: CheckConfig.IosUiTest? = null,
     /**
      * The turn that runs now, the one a call is recorded with. Between two turns it is still the one that ended last;
-     * null before the attempt's first turn started.
+     * null before the first turn of the attempt, or of the session after a rotation, started.
      */
     val activeTurn: () -> TurnIds? = { null },
 )

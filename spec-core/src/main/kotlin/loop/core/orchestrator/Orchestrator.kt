@@ -2562,6 +2562,10 @@ class Orchestrator(
         @Volatile
         private var activeTurn: TurnIds? = null
 
+        /** The last turn of the session a rotation stopped: a call of the next session never gets its ids. */
+        @Volatile
+        private var rotatedTurn: TurnIds? = null
+
         val sessionId: SessionId? get() = activeTurn?.sessionId
         val turnId: TurnId? get() = activeTurn?.turnId
 
@@ -2916,7 +2920,7 @@ class Orchestrator(
                                 ?.checks
                                 ?.filterIsInstance<CheckConfig.IosUiTest>()
                                 ?.firstOrNull(),
-                        activeTurn = { activeTurn },
+                        activeTurn = { activeTurn.takeUnless { it === rotatedTurn } },
                     )
                 brokerEnv = broker?.grant(grant).orEmpty()
                 // Loop-160: an agent that prints its env puts no live token in the attempt's records.
@@ -4600,6 +4604,7 @@ class Orchestrator(
                 StopUsage.End.Next -> Unit
             }
             rotations++
+            rotatedTurn = activeTurn
             spend.closeSession()
             occupancy = OccupancyMeter()
             pendingRotation =

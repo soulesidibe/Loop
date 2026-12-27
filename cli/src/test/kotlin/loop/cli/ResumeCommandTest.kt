@@ -490,6 +490,21 @@ class ResumeCommandTest {
     }
 
     @Test
+    fun `resume does not tell to finish a blocker whose issue file is malformed`() {
+        fixture.writeWorkflow()
+        fixture.issue("t-2").writeText("---\nid: t-2\nstate: done\n---\n")
+        fixture.issue("t-1")
+        editIssue("t-1", "blocked_by: []", "blocked_by: [t-2]")
+        park("default:t-1")
+
+        assertEquals(
+            "It does not start yet. Loop cannot read all of its blockers: t-2 (malformed). " +
+                "Check their tracker and Loop's access to it.",
+            outlookOf("t-1"),
+        )
+    }
+
+    @Test
     fun `resume does not tell to finish a blocker that Loop could not read`() {
         val held =
             mapOf(
