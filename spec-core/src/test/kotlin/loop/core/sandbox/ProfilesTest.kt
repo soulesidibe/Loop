@@ -1144,6 +1144,22 @@ class ProfilesTest {
     }
 
     @Test
+    fun `zsh writes its heredocs in the attempt's temporary folder, unless sandbox env names another place`() {
+        val inherited = mapOf("TMPPREFIX" to "/tmp/zsh-of-the-operator")
+
+        assertEquals("$attemptTemp/zsh", Profiles.environment(sandbox, emptyMap(), workspace, attemptTemp)["TMPPREFIX"])
+        assertEquals(
+            "$attemptTemp/zsh",
+            Profiles.environment(sandbox, inherited, workspace, attemptTemp)["TMPPREFIX"],
+            "an inherited one names a folder the profiles close",
+        )
+        val named = sandbox.copy(env = mapOf("TMPPREFIX" to "/opt/zsh/tmp"))
+        assertEquals("/opt/zsh/tmp", Profiles.environment(named, inherited, workspace, attemptTemp)["TMPPREFIX"])
+        assertEquals(inherited, Profiles.environment(SandboxConfig(SandboxConfig.NONE), inherited, workspace, attemptTemp))
+        assertEquals(inherited, Profiles.environment(null, inherited, workspace, attemptTemp))
+    }
+
+    @Test
     fun `sandbox env reaches a sandboxed process over the env it would get, and never under kind none or without a block`() {
         val gradleHome = home.resolve(".gradle-loop").toString()
         val config = sandbox.copy(env = mapOf("GRADLE_USER_HOME" to gradleHome, "npm_config_cache" to "/opt/npm"))
