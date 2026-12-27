@@ -280,12 +280,14 @@ internal class InitGitHubAppTest : InitCommandFixture() {
         val token = ask("no", osName = LINUX, doctor = doctor)
 
         assertTrue(app.stdout.endsWith("\non       Notifications: Loop posts as a GitHub App and mentions @octocat\n"), app.output)
-        assertContains(
-            token.stdout
-                .trimEnd()
-                .lines()
-                .last(),
-            "off      Notifications: Loop posts with a token, and GitHub does not notify you",
+        // The terminal is 79 wide, and its fix is a line of its own.
+        assertTrue(
+            token.stdout.endsWith(
+                "\noff      Notifications: Loop posts with a token, and GitHub does not notify you\n" +
+                    "         of comments from your own account\n" +
+                    "         Fix: run loop github-app create, then write the lines that it prints.\n",
+            ),
+            token.output,
         )
     }
 

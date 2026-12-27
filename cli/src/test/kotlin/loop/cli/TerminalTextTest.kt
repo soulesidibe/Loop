@@ -67,6 +67,9 @@ class TerminalTextTest {
         assertEquals(listOf("loop approve <issue>"), commands("read it, then loop approve <issue>"))
         assertEquals(listOf("loop run"), commands("put it where loop run finds it"))
         assertEquals(listOf("mise install", "a"), commands("run `mise install` and `a`"))
+        assertEquals(listOf("loop approve default:bl-47"), commands("run loop approve default:bl-47."))
+        assertEquals(listOf("loop keychain set gh-token"), commands("run loop keychain set gh-token. Then run it again"))
+        assertEquals(listOf("git config --global user.name <value>"), commands("run git config --global user.name <value>"))
         assertEquals(emptyList(), commands("add kinds.code, as the loop does in bin/loop run"))
     }
 
@@ -116,7 +119,7 @@ class TerminalTextTest {
 
         val text = shown(AnsiLevel.TRUECOLOR) { states(listOf(line(value))) }
 
-        assertEquals(Look.WARNING("warn") + "  git: ared link back  over\n", text.replace(" \n", "\n"))
+        assertEquals(Look.WARNING("warn") + "  " + Look.STRONG("git:") + " ared link back over\n", text)
     }
 
     /** mordant changes an rgb color to a brighter one of the 256, so the colors are named by their number. */
@@ -136,6 +139,44 @@ class TerminalTextTest {
     @Test
     fun `words side by side with one look have one style code`() {
         assertEquals("\n" + Look.FAILURE("two words") + "\n", shown(AnsiLevel.TRUECOLOR) { paragraph("two words", Look.FAILURE) })
+    }
+
+    @Test
+    fun `an escape code with no end takes no text with it`() {
+        val text = shown { states(listOf(line("it said \u001b]0;title then more\nand more", "do this"))) }
+
+        assertEquals("warn  git: it said ]0;title then more\n      and more\n      Fix: do this.\n", text)
+    }
+
+    @Test
+    fun `a space or a line break that goes takes no style and no fix line with it`() {
+        for (found in listOf("npm test  &&  lint", "npm test\t&& lint", "npm test && lint\n")) {
+            val text = shown(AnsiLevel.TRUECOLOR) { states(listOf(line(found, "do this", oneLine = true))) }
+
+            val name = Look.STRONG("git:")
+            assertEquals("${Look.WARNING("warn")}  $name npm test && lint\n      ${Look.STRONG("Fix:")} do this.\n", text)
+        }
+    }
+
+    @Test
+    fun `a very long fix of a plugin does not stop the command`() {
+        val text = shown { states(listOf(line("x", "loop run" + " <a>".repeat(20_000)))) }
+
+        assertContains(text, "Fix:")
+    }
+
+    @Test
+    fun `a hidden character in a secret does not show it`() {
+        val known = SecretRedactor().apply { learn(mapOf("KEY" to "first-part-second-part")) }
+
+        for (hidden in listOf("\u200b", "\u00ad", "\u0007", "\u001b[1m")) {
+            for (oneLine in listOf(true, false)) {
+                val text =
+                    shown(redact = known::redact) { states(listOf(line("it said first-part$hidden-second-part", oneLine = oneLine))) }
+
+                assertEquals("warn  git: it said [redacted:KEY]\n", text)
+            }
+        }
     }
 
     @Test

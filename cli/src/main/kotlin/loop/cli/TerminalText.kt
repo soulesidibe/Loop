@@ -93,7 +93,7 @@ internal class TerminalText(
     ) {
         space()
         val width = width()
-        lines(listOf(Span(safe(text, oneLine = false), look)), width).forEach(::put)
+        lines(listOf(Span(safe(text), look)), width).forEach(::put)
         space()
     }
 
@@ -109,26 +109,42 @@ internal class TerminalText(
         }
     }
 
-    /** The paragraphs beside the state word: what was found, then the fix. */
+    /**
+     * The paragraphs beside the state word: what was found, then the fix. A text that the redactor changes is one paragraph
+     * with no style, since the secret can start in one part and end in the next.
+     */
     private fun body(line: StateLine): List<List<Span>> {
-        val whole = "${line.name}: ${line.found}" + line.fix?.let { ". Fix: $it." }.orEmpty()
-        val safe = safe(whole, line.oneLine)
-        if (safe != whole) return listOf(listOf(Span(safe)))
-        val found = listOf(Span("${line.name}:", Look.STRONG), Span(" ")) + marked(line.found, LINK)
-        val fix = line.fix?.let { listOf(Span("Fix:", Look.STRONG), Span(" ")) + marked(it, LINK, BACKQUOTED, LOOP) + Span(".") }
-        return listOfNotNull(found, fix)
+        val raw = whole(line.name, line.found, line.fix)
+        val redacted = redact(raw)
+        if (redacted != raw) return listOf(listOf(Span(redact(clean(redacted, line.oneLine)))))
+        val (name, found, fix) = listOf(line.name, line.found, line.fix).map { it?.let { text -> clean(text, line.oneLine) } }
+        val shown = whole(name, found, fix)
+        redact(shown).let { if (it != shown) return listOf(listOf(Span(it))) }
+        return listOfNotNull(
+            listOf(Span("$name:", Look.STRONG), Span(" ")) + marked(found.orEmpty(), LINK),
+            fix?.let { listOf(Span("Fix:", Look.STRONG), Span(" ")) + marked(it, LINK, BACKQUOTED, LOOP, GIT_CONFIG) + Span(".") },
+        )
     }
+
+    private fun whole(
+        name: String?,
+        found: String?,
+        fix: String?,
+    ) = "$name: $found" + fix?.let { ". Fix: $it." }.orEmpty()
 
     /**
      * [text] with no secret and nothing that moves the cursor or styles the text. It is redacted again at the end, since an
      * escape code right before a token hides its start from the first pass.
      */
-    private fun safe(
+    private fun safe(text: String): String = redact(clean(redact(text), oneLine = false))
+
+    /** [text] with no escape code, no hidden character and, but for a line break, no other control character. */
+    private fun clean(
         text: String,
         oneLine: Boolean,
     ): String {
-        val visible = redact(text).replace(ESCAPE_CODE, "")
-        return redact(if (oneLine) PrintableText.oneLine(visible) else visible.replace("\r\n", "\n").replace(CONTROL, " "))
+        val visible = text.replace(ESCAPE_CODE, "").replace(HIDDEN, "")
+        return if (oneLine) PrintableText.oneLine(visible) else visible.replace("\r\n", "\n").replace(CONTROL, " ").trimEnd()
     }
 
     private fun put(line: String) {
@@ -173,7 +189,7 @@ internal class TerminalText(
         return spans + Span(text.substring(from))
     }
 
-    /** [spans] as lines of [width], broken between words and never inside a command or a link, which a person copies. */
+    /** [spans] as lines of [width], broken between words and never inside a span that is a command or a link, which a person copies. */
     private fun lines(
         spans: List<Span>,
         width: Int,
@@ -248,8 +264,11 @@ internal class TerminalText(
 
         val PIECE = Regex("\n| +|[^ \n]+")
 
-        /** The escape codes that style text, move the cursor or make a link. */
-        val ESCAPE_CODE = Regex("\u001b(?:\\[[0-?]*[ -/]*[@-~]|][^\u0007\u001b]*(?:\u0007|\u001b\\\\)?)")
+        /** The escape codes that style text, move the cursor or make a link. One with no end is not a code, and keeps its text. */
+        val ESCAPE_CODE = Regex("\u001b(?:\\[[0-?]*[ -/]*[@-~]|][^\u0007\u001b]*(?:\u0007|\u001b\\\\))")
+
+        /** The characters that show nothing and can split a secret, so they go and leave no space. */
+        val HIDDEN = Regex("[[\\p{Cf}\\p{Cc}]&&[^\\s\u0085]]")
 
         /** Every control, format or separator character but a space and a line break. */
         val CONTROL = Regex("[[\\p{C}\\p{Z}]&&[^ \n]]")
@@ -258,14 +277,14 @@ internal class TerminalText(
         val BACKQUOTED = Mark(Look.COMMAND, Regex("`([^`\n]+)`"), group = 1)
 
         /**
-         * A `loop` command in a sentence, with the item of `loop keychain`, its options and a `<placeholder>`. The fix that a
+         * A `loop` command in a sentence, with the item of `loop keychain`, its options, an issue id and a `<placeholder>`. The fix that a
          * runner plugin gives is plain text, so a pattern finds the command there too.
          */
         val LOOP =
             Mark(
                 Look.COMMAND,
                 listOf(
-                    "keychain (?:set|remove) [^\\s,;]+",
+                    "keychain (?:set|remove) [^\\s,;]*[^\\s,;.)]",
                     "tool ${TOOL_SUBCOMMANDS.anyOf()}",
                     "operator ${OPERATOR_SUBCOMMANDS.anyOf()}",
                     "sign-in ${SIGN_IN_SUBCOMMANDS.anyOf()}",
@@ -273,8 +292,15 @@ internal class TerminalText(
                     "github-app ${GITHUB_APP_SUBCOMMANDS.anyOf()}",
                     "guard ${GUARD_SUBCOMMANDS.anyOf()}",
                     SUBCOMMAND_NAMES.anyOf(),
-                ).joinToString("|", """(?<![\w./-])loop (?:""", """)(?![\w-])(?: --[a-z][a-z-]*| <[a-z-]+>)*""").let(::Regex),
+                ).joinToString(
+                    "|",
+                    """(?<![\w./-])loop (?:""",
+                    """)(?![\w-])(?: --[a-z][a-z-]*| <[a-z-]+>| [a-z][\w-]*:[\w-]*\w)*+""",
+                ).let(::Regex),
             )
+
+        /** The command of the fix of the git identity line. */
+        val GIT_CONFIG = Mark(Look.COMMAND, Regex("git config --global [a-zA-Z.]+ <[a-z]+>"))
 
         private fun Set<String>.anyOf() = joinToString("|", "(?:", ")")
     }

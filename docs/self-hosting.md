@@ -169,7 +169,7 @@ A runner plugin built before r1-10 has no checks: `loop doctor` then prints one 
 
 #### The output at a terminal and in a pipe
 
-At a terminal, `loop doctor` puts an empty line on each side of a `warn` or `fail` line, and puts each fix on a line of its own. It breaks long lines between words, and never inside a command or a link. Each state has its own style, and the commands and links have one too. The text always says the state, so you do not need the colors.
+At a terminal, `loop doctor` puts an empty line on each side of a `warn` or `fail` line. Each fix is on a line of its own, but not in a line where Loop hides a secret. Long lines break between words. A `loop` command in a fix and a link never break. Each state has its own style, and these commands and the links have one too. The text always says the state, so you do not need the colors.
 
 To turn the colors off, set `NO_COLOR` to any value. The space stays.
 
