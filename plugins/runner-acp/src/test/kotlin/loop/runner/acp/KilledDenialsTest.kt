@@ -1,5 +1,7 @@
 package loop.runner.acp
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -39,13 +41,14 @@ import kotlin.time.Duration.Companion.seconds
 class KilledDenialsTest {
     private val root = createTempDirectory("loop-acp-killed").toRealPath()
 
-    /** An agent that reads its first request, writes [asked] and never answers, in [sandbox]. */
+    /** An agent that reads its first request, writes [asked] and never answers, in [sandbox]; it then does [next]. */
     private fun silent(
         asked: Path,
         sandbox: RunnerSandbox,
+        next: String = "sleep 1000",
     ): AcpRunner {
         val agent = root.resolve("agent.sh")
-        agent.writeText("#!/bin/sh\nIFS= read -r line\n: > '$asked'\nsleep 1000\n")
+        agent.writeText("#!/bin/sh\nIFS= read -r line\n: > '$asked'\n$next\n")
         agent.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
         return AcpRunner(
             settings = AcpSettings(command = agent.toString(), preset = null, model = null, strictMcp = false),
@@ -120,5 +123,31 @@ class KilledDenialsTest {
                     }
                 }
             assertEquals(listOf("denied ${denial.target}"), said)
+        }
+
+    @Test
+    fun `a turn cancelled while it hands over the denials of an ended agent leaves them to the stop`() =
+        runBlocking {
+            val denial = SandboxDenial("file-read-data", "/Users/me/.ssh/id_ed25519")
+            val sandbox = FakeRunnerSandbox(root.resolve("loop-home").createDirectories(), listOf(denial))
+            val session = checkNotNull(silent(root.resolve("asked"), sandbox, next = "exit 3").openSession(context()))
+            val handed = CompletableDeferred<Unit>()
+            val reports = mutableListOf<RunnerEvent>()
+            withTimeout(60.seconds) {
+                val turn =
+                    launch {
+                        session.runTurn("Work", 1).collect {
+                            if (it is RunnerEvent.SandboxDenied) {
+                                handed.complete(Unit)
+                                awaitCancellation()
+                            }
+                        }
+                    }
+                handed.await()
+                turn.cancelAndJoin()
+                session.stop { reports += it }
+            }
+            assertEquals(listOf(denial.target), reports.filterIsInstance<RunnerEvent.SandboxDenied>().map { it.target })
+            assertEquals(emptyList(), reports.filterIsInstance<RunnerEvent.SandboxDenialsIncomplete>())
         }
 }

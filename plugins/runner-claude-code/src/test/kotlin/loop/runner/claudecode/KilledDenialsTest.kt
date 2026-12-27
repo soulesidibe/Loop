@@ -1,6 +1,7 @@
 package loop.runner.claudecode
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
@@ -163,6 +164,57 @@ class KilledDenialsTest {
                 session.runTurn("Again", 3).collect { reports += it }
                 assertEquals(2, claude.invocations, "turn 3 ran in a new process")
                 assertEquals(emptyList(), reports.sandboxReports())
+                session.stop { reports += it }
+            }
+            assertEquals(List(2) { "denied ${denial.target}" }, reports.sandboxReports(), "one for each process")
+        }
+
+    @Test
+    fun `a turn cancelled while its collector handles the denials of an ended process leaves them to the stop`() =
+        runBlocking {
+            val claude = FakeClaude(root.resolve("claude").createDirectories(), before = "exit 3")
+            val session = runner(claude, FakeRunnerSandbox(loopHome, listOf(denial))).openSession(context())
+            val handed = CompletableDeferred<Unit>()
+            val reports = mutableListOf<RunnerEvent>()
+            withTimeout(60.seconds) {
+                val turn =
+                    launch {
+                        session.runTurn("Work", 1).collect {
+                            if (it is RunnerEvent.SandboxDenied) {
+                                handed.complete(Unit)
+                                awaitCancellation()
+                            }
+                        }
+                    }
+                handed.await()
+                turn.cancelAndJoin()
+                session.stop { reports += it }
+            }
+            assertEquals(listOf("denied ${denial.target}"), reports.sandboxReports())
+        }
+
+    @Test
+    fun `the denials of a process that a turn replaces reach the stop when the new one never answers`() =
+        runBlocking {
+            // The first process ends after turn 1; the second one starts, reads nothing and hangs.
+            val second = root.resolve("second")
+            val claude =
+                FakeClaude(
+                    root.resolve("claude").createDirectories(),
+                    before = "if [ \"\$n\" = 1 ]; then : > '$second'; sleep 1000; fi",
+                    after = "exit 0",
+                )
+            val read = CompletableDeferred<Unit>()
+            val session = runner(claude, slow(Duration.ZERO) { read.complete(Unit) }).openSession(context())
+            val reports = mutableListOf<RunnerEvent>()
+            withTimeout(60.seconds) {
+                session.runTurn("Work", 1).collect { reports += it }
+                // Turn 2 then finds the process ended before it writes its input.
+                read.await()
+                delay(500.milliseconds)
+                val hung = launch { session.runTurn("More", 2).collect { reports += it } }
+                while (!second.exists()) delay(20.milliseconds)
+                hung.cancelAndJoin()
                 session.stop { reports += it }
             }
             assertEquals(List(2) { "denied ${denial.target}" }, reports.sandboxReports(), "one for each process")

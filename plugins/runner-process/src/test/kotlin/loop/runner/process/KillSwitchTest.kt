@@ -23,6 +23,7 @@ import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.exists
+import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -163,6 +164,19 @@ class KillSwitchTest {
     }
 
     @Test
+    fun `a process ended before its start was heard is kept for the stop, with its denials`() {
+        val ending = ProcessEnding(Channel(Channel.UNLIMITED), sandboxed = true)
+        val unreported = UnreportedEndings<String>()
+
+        unreported.add(ending, "turn-1")
+        ending.observe(ProcessEvent.Started(1))
+
+        val (kept, ids) = unreported.take().single()
+        assertEquals("turn-1", ids)
+        assertTrue(kept.unsettled)
+    }
+
+    @Test
     fun `a process that ignores SIGTERM is killed, with its denials`() {
         val kill = KillSwitch()
 
@@ -275,11 +289,11 @@ class KillSwitchTest {
     @Test
     fun `a process that not even SIGKILL ends does not hold the flow`() {
         val kill = KillSwitch()
-        val signals = AtomicInteger()
+        val signals = CopyOnWriteArrayList<String>()
         // The group looks alive for ever, and the process handle below ignores every kill.
         val signaller =
-            GroupSignaller { _, _ ->
-                signals.incrementAndGet()
+            GroupSignaller { _, signal ->
+                signals += signal
                 GroupSignalResult.Members
             }
         val real = CompletableDeferred<Process>()
@@ -301,7 +315,71 @@ class KillSwitchTest {
 
         assertEquals(ProcessEvent.Exited(ProcessGroupLauncher.SURVIVED, listOf(denial)), events.last())
         assertTrue(events.any { it is ProcessEvent.Line && "still alive after SIGKILL" in it.text }, events.toString())
-        assertTrue(signals.get() > 0)
+        assertEquals(listOf("TERM", "KILL"), signals.filter { it != "0" }, "one kill, not a second one for the end")
+    }
+
+    @Test
+    fun `a sandbox that cannot wrap the command says the process is gone`() {
+        val kill = KillSwitch()
+        val broken =
+            object : Sandbox {
+                override val kind = "broken"
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                ): SandboxedCommand = error("no profile")
+            }
+
+        val events =
+            runBlocking {
+                withTimeout(10.seconds) { ProcessGroupLauncher().launch(spec(kill, broken)).toList().also { kill.awaitGone() } }
+            }
+
+        assertIs<ProcessEvent.SpawnFailed>(events.single())
+    }
+
+    @Test
+    fun `a collection cancelled during a kill waits for it, and never kills beside it`() {
+        val kill = KillSwitch()
+        val signalling = AtomicInteger()
+        val beside = AtomicInteger()
+        val killing = CompletableDeferred<Unit>()
+        val signaller =
+            GroupSignaller { pgid, signal ->
+                if (signalling.incrementAndGet() > 1) beside.incrementAndGet()
+                killing.complete(Unit)
+                Thread.sleep(300)
+                ShellGroupSignaller.signal(pgid, signal).also { signalling.decrementAndGet() }
+            }
+
+        runBlocking {
+            withTimeout(30.seconds) {
+                val ready = CompletableDeferred<Unit>()
+                val collecting =
+                    launch(Dispatchers.IO) {
+                        ProcessGroupLauncher(signaller = signaller)
+                            .launch(spec(kill, Recording { listOf(denial) }, "trap '' TERM; echo ready; while true; do sleep 0.1; done"))
+                            .collect { if (it is ProcessEvent.Line) ready.complete(Unit) }
+                    }
+                ready.await()
+                kill.kill()
+                killing.await()
+                collecting.cancelAndJoin()
+            }
+        }
+
+        assertEquals(0, beside.get())
+    }
+
+    @Test
+    fun `a signal whose shell never ends is given up as failed`() {
+        val stuck = workspace.resolve("stuck-sh").also { it.writeText("#!/bin/sh\nexec sleep 60\n") }
+        stuck.toFile().setExecutable(true)
+
+        val sent = ShellGroupSignaller.signal(1, "0", shell = stuck.toString(), limit = 500.milliseconds)
+
+        assertEquals("the kill command did not end within 500ms", assertIs<GroupSignalResult.Failed>(sent).message)
     }
 
     @Test

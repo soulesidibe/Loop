@@ -34,6 +34,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -89,7 +90,13 @@ class KillSwitch {
      * still be read then, so [ProcessEvent.Exited] can come later. The kill has its own bounds: what survives SIGKILL is
      * reported as a `loop:` line and not waited for.
      */
-    suspend fun awaitGone() = ended.await()
+    internal suspend fun awaitGone() = ended.await()
+
+    /** The process is gone, or was never started. */
+    internal fun gone() {
+        exited.complete(Unit)
+        ended.complete(Unit)
+    }
 }
 
 /** The attempt's [sandbox] and the [profile] its process runs under (m5-18), both from the core. */
@@ -204,8 +211,10 @@ class ProcessGroupLauncher(
                 try {
                     spec.sandbox?.let { (sandbox, profile) -> sandbox.wrap(SandboxCommand(spec.argv, spec.cwd, spec.environment), profile) }
                 } catch (e: CancellationException) {
+                    spec.kill?.gone()
                     throw e
                 } catch (e: Throwable) {
+                    spec.kill?.gone()
                     send(ProcessEvent.SpawnFailed("the ${spec.sandbox?.sandbox?.kind} sandbox cannot wrap the command: ${e.message}"))
                     return@channelFlow
                 }
@@ -245,6 +254,13 @@ class ProcessGroupLauncher(
                 val problems = LinkedHashSet<String>()
                 var cleanedUp = false
                 var reported = false
+                var killed = false
+                var killer: Job? = null
+
+                // A process that survived the SIGKILL of [killer] gets no second kill, which would only wait and report again.
+                suspend fun cleanUp() {
+                    if (killed && process.isAlive) process.destroy() else killTree(process, pgid, seen, problems)
+                }
                 try {
                     send(ProcessEvent.Started(pgid))
                     val forwarder = launch { for (line in lines) send(line) }
@@ -252,14 +268,23 @@ class ProcessGroupLauncher(
                     val stdout = readers.launch { drain(process.inputStream, Stream.Stdout, lines, dropped) }
                     val stderr = readers.launch { drain(process.errorStream, Stream.Stderr, lines, dropped) }
                     readers.launch { trackDescendants(process, seen) }
-                    val killer = spec.kill?.let { launch { killAsked(it, process, pgid, seen, problems) } }
+                    killer =
+                        spec.kill?.let { kill ->
+                            launch {
+                                kill.asked.await()
+                                withContext(NonCancellable) {
+                                    killTree(process, pgid, seen, problems, keepOutput = true)
+                                    killed = true
+                                }
+                            }
+                        }
                     val exitCode = awaitExit(process, killer)
                     spec.kill?.exited?.complete(Unit)
                     // A kill under way ends first, it cannot be cancelled: two at once would both write the problems.
                     killer?.cancelAndJoin()
                     // Background work left by the process ends with it. Signalled before the drain so
                     // the pipes it holds close and the drain rarely needs its timeout.
-                    val term = signalGroup(pgid, SIGTERM)
+                    val term = if (killed && process.isAlive) null else signalGroup(pgid, SIGTERM)
                     if (term is GroupSignalResult.Failed) problems += cannotSignal(pgid, term)
                     // The drain timeout starts once the process has exited.
                     val drained = withTimeoutOrNull(drainTimeout) { joinAll(stdout, stderr) } != null
@@ -270,7 +295,7 @@ class ProcessGroupLauncher(
                         send(ProcessEvent.Line(Stream.Stderr, message))
                     }
                     // Killed before the exit is reported, so what went wrong still reaches the collector.
-                    killTree(process, pgid, seen, problems)
+                    cleanUp()
                     cleanedUp = true
                     spec.kill?.ended?.complete(Unit)
                     problems.forEach { send(ProcessEvent.Line(Stream.Stderr, it)) }
@@ -286,28 +311,18 @@ class ProcessGroupLauncher(
                     reported = true
                     send(ProcessEvent.Exited(exitCode, handed?.denials.orEmpty(), handed?.incomplete))
                 } finally {
-                    if (!cleanedUp) killTree(process, pgid, seen, problems)
+                    // A cancel during a kill: it ends first here too.
+                    withContext(NonCancellable) { killer?.cancelAndJoin() }
+                    if (!cleanedUp) cleanUp()
                     // Cancelled before the problems were emitted: the collector is gone, so they go to the log.
                     if (!reported) problems.forEach(warn)
                     readers.cancel()
                 }
             } finally {
-                spec.kill?.exited?.complete(Unit)
-                spec.kill?.ended?.complete(Unit)
+                spec.kill?.gone()
                 wrapped?.let { runCatching { it.release() } }
             }
         }
-
-    private suspend fun killAsked(
-        kill: KillSwitch,
-        process: Process,
-        pgid: Long,
-        seen: Set<ProcessHandle>,
-        problems: MutableSet<String>,
-    ) {
-        kill.asked.await()
-        killTree(process, pgid, seen, problems, keepOutput = true)
-    }
 
     /** The exit code of [process], or [SURVIVED] when it is still alive once [killer] gave up on it. */
     private suspend fun awaitExit(
@@ -594,9 +609,12 @@ fun interface GroupSignaller {
 /**
  * Signals a group with the POSIX `kill` builtin, the same in dash and bash. Exit 0 means the
  * group had members; a nonzero exit with "No such process" on stderr means it is empty; any
- * other outcome is a failure. The C locale keeps that message in English.
+ * other outcome is a failure, one that takes longer than [LIMIT] included. The C locale keeps that message in English.
  */
 object ShellGroupSignaller : GroupSignaller {
+    /** Above the minute and more one `sh` can take on a very loaded machine: a guard against one that never ends. */
+    private val LIMIT = 2.minutes
+
     /** Sends signal `$1` to process group `$2`. */
     private const val KILL_GROUP = "kill -s \"\$1\" -- \"-\$2\""
     private const val NO_SUCH_PROCESS = "No such process"
@@ -604,24 +622,37 @@ object ShellGroupSignaller : GroupSignaller {
     override fun signal(
         pgid: Long,
         signal: String,
+    ): GroupSignalResult = signal(pgid, signal, "sh", LIMIT)
+
+    internal fun signal(
+        pgid: Long,
+        signal: String,
+        shell: String,
+        limit: Duration,
     ): GroupSignalResult =
         try {
             val builder =
-                ProcessBuilder("sh", "-c", KILL_GROUP, "sh", signal, pgid.toString())
+                ProcessBuilder(shell, "-c", KILL_GROUP, "sh", signal, pgid.toString())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
             builder.environment()["LC_ALL"] = "C"
             val kill = builder.start()
             kill.outputStream.close()
-            val stderr =
-                kill.errorStream
-                    .bufferedReader(Charsets.UTF_8)
-                    .use { it.readText() }
-                    .trim()
-            val exitCode = kill.waitFor()
-            when {
-                exitCode == 0 -> GroupSignalResult.Members
-                NO_SUCH_PROCESS in stderr -> GroupSignalResult.Empty
-                else -> GroupSignalResult.Failed("kill exited $exitCode: $stderr")
+            // Its one line fits the pipe, so it is read after the end.
+            if (kill.waitFor(limit.inWholeMilliseconds, TimeUnit.MILLISECONDS)) {
+                val stderr =
+                    kill.errorStream
+                        .bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }
+                        .trim()
+                val exitCode = kill.exitValue()
+                when {
+                    exitCode == 0 -> GroupSignalResult.Members
+                    NO_SUCH_PROCESS in stderr -> GroupSignalResult.Empty
+                    else -> GroupSignalResult.Failed("kill exited $exitCode: $stderr")
+                }
+            } else {
+                kill.destroyForcibly()
+                GroupSignalResult.Failed("the kill command did not end within $limit")
             }
         } catch (e: IOException) {
             GroupSignalResult.Failed(e.message ?: "cannot start sh")

@@ -302,12 +302,14 @@ class SeatbeltSandboxTest {
 
     /**
      * The lines of a recorded `log show --style ndjson` read, a resource of `log-show/`, or a derived variant:
-     * `no-start` omits the start marker, `partial-with-markers` keeps both markers with only the first denial.
+     * `no-start` omits the start marker, `partial-with-markers` keeps both markers with only the first denial, `partial-no-end`
+     * is `no-end` with only the first denial.
      */
     private fun recorded(name: String): List<String> =
         when (name) {
             "no-start" -> recorded("complete").filterNot { "$recordedTag:start" in it }
             "partial-with-markers" -> recorded("complete").filterNot { "file-write-create" in it }
+            "partial-no-end" -> recorded("no-end").filterNot { "file-write-create" in it }
             else -> checkNotNull(javaClass.getResource("/log-show/$name.ndjson")) { "no recording $name" }.readText().lines()
         }
 
@@ -540,6 +542,33 @@ class SeatbeltSandboxTest {
 
         assertEquals(recordedDenials, denials)
         assertEquals(3, calls())
+    }
+
+    @Test
+    fun `when the store shows fewer denials with the markers than before them, the longer read is kept`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-end", "partial-with-markers"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 20.seconds,
+                settleMinDenials = NO_SETTLE,
+            )
+
+        assertEquals(recordedDenials, log.open(recordedTag, marker()).finish())
+    }
+
+    @Test
+    fun `an incomplete read hands back the most denials a read had, not those of the last one`() {
+        val log =
+            UnifiedLog(
+                logCommand = recordedLog("no-end", "partial-no-end"),
+                sandboxExec = countingMarker(marks()),
+                readTimeout = 3.seconds,
+            )
+
+        val failure = assertFailsWith<IncompleteDenialsException> { log.open(recordedTag, marker()).finish() }
+
+        assertEquals(recordedDenials, failure.denials)
     }
 
     @Test

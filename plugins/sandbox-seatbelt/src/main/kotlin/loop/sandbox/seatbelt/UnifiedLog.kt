@@ -194,8 +194,8 @@ internal class UnifiedLog(
                         last = result.read
                         problem = ""
                         if (START in result.read.markers && END in result.read.markers) {
-                            val denied = result.read.denials.size + result.read.overflow >= settleMinDenials
-                            return complete(if (denied) settle(result.read, deadline) else result.read)
+                            if (best.total() >= settleMinDenials) settle(result.read, deadline)
+                            return complete(best)
                         }
                         if (END in result.read.markers && START !in result.read.markers && endWithoutStartDeadline == null) {
                             val graceDeadline = System.nanoTime() + missingStartGrace.inWholeNanoseconds
@@ -211,7 +211,7 @@ internal class UnifiedLog(
                     is Shown.Unrunnable -> {
                         throw IncompleteDenialsException(
                             "could not read the unified log: ${result.why}",
-                            last?.denials.orEmpty(),
+                            best.denials,
                         )
                     }
                 }
@@ -221,54 +221,52 @@ internal class UnifiedLog(
                 TimeUnit.NANOSECONDS.sleep(wait)
                 pause = minOf(pause * 2, MAX_RETRY)
             }
-            val read = last ?: LogShowRead(emptyList(), emptySet(), 0)
+            val markers = last?.markers.orEmpty()
             val why = if (problem.isEmpty()) "" else ", the last one $problem"
-            if (END in read.markers && START !in read.markers) {
+            if (END in markers && START !in markers) {
                 val waitLabel = if (cutShortByMissingStart) "$missingStartGrace after the end marker" else "$readTimeout"
                 val detail = startStatus?.describe("start marker").orEmpty()
                 throw IncompleteDenialsException(
                     "the unified log shows the end marker but not its start marker within $waitLabel, " +
                         "after ${reads(reads)} of log show, so the read from ${format(opened - SLACK_JAVA)} missed the start$detail$why",
-                    read.denials,
+                    best.denials,
                     missingStartMarker = true,
                 )
             }
             val detail = endStatus?.describe("end marker").orEmpty()
             throw IncompleteDenialsException(
                 "the unified log did not show its end marker within $readTimeout, after ${reads(reads)} of log show$detail$why",
-                read.denials,
+                best.denials,
             )
         }
 
         /**
          * Bounded settle after both markers appear on a read of at least [settleMinDenials] denials: pauses
          * [settlePause], doubling up to [settleMaxPause], and re-reads until two reads in a row return the same denials,
-         * staying strictly within [settleTimeout] and [readDeadline]. Always returns the read with the most denials seen; if a re-read fails or is unrunnable,
-         * stops settling and returns the best read already obtained rather than discarding it.
+         * staying strictly within [settleTimeout] and [readDeadline]. A re-read that fails or is unrunnable
+         * ends it too. [best] then holds the read with the most denials.
          */
         private fun settle(
             first: LogShowRead,
             readDeadline: Long,
-        ): LogShowRead {
+        ) {
             val settleDeadline = minOf(readDeadline, System.nanoTime() + settleTimeout.inWholeNanoseconds)
             val callReserve = minOf(MIN_CALL.inWholeNanoseconds, (settleTimeout / 2).inWholeNanoseconds).coerceAtLeast(1L)
             var previous = first
-            var longest = first
             var pause = settlePause
             while (true) {
                 val remainingBeforeSleep = settleDeadline - System.nanoTime()
                 val maxWait = remainingBeforeSleep - callReserve
-                if (maxWait <= 0) return longest
+                if (maxWait <= 0) return
                 TimeUnit.NANOSECONDS.sleep(minOf(pause.inWholeNanoseconds, maxWait))
                 val left = settleDeadline - System.nanoTime()
-                if (left <= 0) return longest
+                if (left <= 0) return
                 when (val next = show(minOf(left, MAX_CALL.inWholeNanoseconds))) {
                     is Shown.Read -> {
-                        if (next.read.total() >= longest.total()) longest = next.read
-                        if (next.read.denials == previous.denials) return longest
+                        if (next.read.denials == previous.denials) return
                         previous = next.read
                     }
-                    is Shown.Failed, is Shown.Unrunnable -> return longest
+                    is Shown.Failed, is Shown.Unrunnable -> return
                 }
                 pause = minOf(pause * 2, settleMaxPause)
             }

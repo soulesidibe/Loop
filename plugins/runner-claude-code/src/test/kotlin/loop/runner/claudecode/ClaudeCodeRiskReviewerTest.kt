@@ -39,6 +39,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * m2-28: the merge risk reviewer of Claude Code runs one read only headless invocation in the workspace, the prompt on
@@ -336,6 +337,47 @@ echo '{"type":"result","is_error":false,"result":"ok"}'""",
             while (!Files.exists(pid) || pid.readText().isBlank()) delay(20)
             review.cancelAndJoin()
             assertEquals(listOf(true, true), asked)
+        }
+
+    @Test
+    fun `a sandbox that ignores the end of the read of its denials does not hold the review`() =
+        runBlocking<Unit> {
+            val loopHome = Files.createDirectories(folder.resolve("loop-home"))
+            val deaf =
+                object : RunnerSandbox by FakeRunnerSandbox(loopHome) {
+                    override val sandbox =
+                        object : Sandbox {
+                            override val kind = "deaf"
+
+                            override fun wrap(
+                                command: SandboxCommand,
+                                profile: SandboxProfile,
+                            ) = object : SandboxedCommand {
+                                override val argv = command.argv
+                                override val environment = command.environment
+
+                                override fun denials(): List<SandboxDenial> {
+                                    val end = System.nanoTime() + 60_000_000_000
+                                    while (System.nanoTime() < end) runCatching { Thread.sleep(100) }
+                                    return emptyList()
+                                }
+                            }
+                        }
+                }
+            val reviewer =
+                ClaudeCodeRiskReviewer(
+                    fakeClaude("exit 1").toString(),
+                    host,
+                    emptySet(),
+                    null,
+                    emptyList(),
+                    ClaudeSandbox(deaf, host, prepareHome = { Result.success(Unit) }),
+                    readLimit = 500.milliseconds,
+                )
+
+            val result = withTimeout(40_000) { reviewer.review(request(timeoutMs = 30_000)) }
+
+            assertIs<RiskReviewError.Crashed>(result.exceptionOrNull())
         }
 
     @Test

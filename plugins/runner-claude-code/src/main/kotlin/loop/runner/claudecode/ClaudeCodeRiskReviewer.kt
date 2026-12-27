@@ -1,8 +1,10 @@
 package loop.runner.claudecode
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.future.await
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,6 +31,8 @@ import java.io.InputStream
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * The merge risk reviewer of Claude Code (m2-28): one headless, read only invocation, `<command> -p --output-format json
@@ -62,6 +66,8 @@ class ClaudeCodeRiskReviewer internal constructor(
     private val sandbox: ClaudeSandbox?,
     /** Loop-330: where a `loop:` line the review has no answer for goes, a holdout rule kept under a sandbox; stderr by default. */
     private val warn: (String) -> Unit = { System.err.println(it) },
+    /** How long the denials of the ended reviewer may take. */
+    private val readLimit: Duration = ProcessEnding.READ_LIMIT,
 ) : RiskReviewer {
     constructor(
         command: String,
@@ -227,11 +233,14 @@ class ClaudeCodeRiskReviewer internal constructor(
 
     /**
      * m5-19: the denials of the ended reviewer go through the seam, where the host records them, or what of them was read
-     * when the limit interrupts it.
+     * when the limit interrupts it. Read apart from the wait, so a sandbox that ignores the interrupt cannot hold the
+     * review.
      */
     private suspend fun readDenials(wrapped: SandboxedCommand) {
-        withTimeoutOrNull(ProcessEnding.READ_LIMIT) {
-            runInterruptible(Dispatchers.IO) { runCatching { wrapped.denials() } }
+        val reading = CoroutineScope(Dispatchers.IO).launch { runInterruptible { runCatching { wrapped.denials() } } }
+        if (withTimeoutOrNull(readLimit) { reading.join() } == null) {
+            reading.cancel()
+            withTimeoutOrNull(PARTIAL_WAIT) { reading.join() }
         }
     }
 
@@ -289,6 +298,9 @@ class ClaudeCodeRiskReviewer internal constructor(
         /** No CLAUDE.md or other memory file of the workspace, the user or the auto memory reaches the reviewer. */
         val ISOLATION_ENV = mapOf("CLAUDE_CODE_DISABLE_CLAUDE_MDS" to "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY" to "1")
         const val JOIN_MS = 5_000L
+
+        /** How long an interrupted sandbox gets to hand back the denials it had read. */
+        val PARTIAL_WAIT = 3.seconds
 
         /** How long a killed reviewer may take to be gone before its denials are read. */
         const val STOP_MS = 5_000L

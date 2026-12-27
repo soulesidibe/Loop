@@ -464,7 +464,10 @@ class CodexAppServerRunner internal constructor(
                     process.ending.exit(stopGrace)
                     latest?.let { unreported.add(process.ending, it) }
                 }
-                unreported.take().forEach { (ending, ids) -> reports += denials(ending, ending.drain(), ids) }
+                unreported.take().forEach { (ending, ids) ->
+                    ending.drain()
+                    reports += denials(ending, ids)
+                }
                 // Without a sandbox nothing is kept to report, and the collector ends here.
                 process?.ending?.drain()
                 scope.cancel()
@@ -487,20 +490,16 @@ class CodexAppServerRunner internal constructor(
         }
 
         /**
-         * What the sandbox denied an app server that ended with [events], or that its denials are not known when it never
-         * handed them back.
+         * What the sandbox denied the app server of [ending], or that its denials are not known when it never handed them
+         * back. Nothing when they were reported already.
          */
         private fun denials(
             ending: ProcessEnding,
-            events: List<ProcessEvent>,
             ids: Pair<SessionId, TurnId>,
         ): List<RunnerEvent> {
-            val exited = events.filterIsInstance<ProcessEvent.Exited>().firstOrNull()
-            return when {
-                exited != null -> CodexSandbox.denials(exited, ids.first, ids.second)
-                ending.unsettled -> listOf(RunnerEvent.SandboxDenialsIncomplete(ids.first, ids.second, null, DENIALS_UNREAD))
-                else -> emptyList()
-            }
+            if (!ending.unsettled) return emptyList()
+            return ending.exited?.let { CodexSandbox.denials(it, ids.first, ids.second) }
+                ?: listOf(RunnerEvent.SandboxDenialsIncomplete(ids.first, ids.second, null, DENIALS_UNREAD))
         }
 
         /**
@@ -607,6 +606,9 @@ class CodexAppServerRunner internal constructor(
 
             // What was read before the start event, built at the start, so a telemetry event gets the turn's real ids.
             private val held = mutableListOf<() -> RunnerEvent>()
+
+            // The app servers whose denials are among those held: a cancel before the start leaves them to the stop.
+            private val heldEndings = mutableListOf<ProcessEnding>()
 
             private val sessionId get() = SessionId("$threadId-${turnId.value}")
 
@@ -784,10 +786,8 @@ class CodexAppServerRunner internal constructor(
                             return fail(null, if (wrapFailed) "$SANDBOX_FAILED: ${event.message}" else agentNotFound(event.message))
                         }
                         is ProcessEvent.Exited -> {
-                            // m5-21: what the sandbox denied the app server, known once it ended. Live until it is reported, so
-                            // a cancel leaves it to the stop.
-                            CodexSandbox.denials(event, sessionId, turnId).forEach { denial -> out { denial } }
-                            process.ending.settle()
+                            // m5-21: what the sandbox denied the app server, known once it ended.
+                            reportDenials(process)
                             if (live === process) live = null
                             if (!respawned && threadKnown && handshake.pendingMethod == TURN_START) return respawn(null, input)
                             val reason =
@@ -933,6 +933,15 @@ class CodexAppServerRunner internal constructor(
                 out.emit(event)
                 held.forEach { out.emit(it()) }
                 held.clear()
+                unreported.reported(heldEndings)
+            }
+
+            /** Reports the denials of the ended [process]; a cancel before they are emitted leaves them to the stop. */
+            private suspend fun reportDenials(process: LiveProcess) {
+                val ids = sessionId to turnId
+                unreported.add(process.ending, ids)
+                denials(process.ending, ids).forEach { denial -> out { denial } }
+                if (started) unreported.reported(process.ending) else heldEndings += process.ending
             }
 
             private suspend fun out(event: RunnerEvent) = out { event }
@@ -967,8 +976,7 @@ class CodexAppServerRunner internal constructor(
                 // A cancel from here on leaves the denials to the stop.
                 val events = process.ending.drain()
                 events.forEach { if (it is ProcessEvent.Line) out(echoed(it)) }
-                denials(process.ending, events, sessionId to turnId).forEach { denial -> out { denial } }
-                unreported.reported(process.ending)
+                reportDenials(process)
                 end(event)
             }
         }

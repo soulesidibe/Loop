@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -44,6 +45,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.deleteRecursively
@@ -337,6 +339,9 @@ class ClaudeCodeRunner internal constructor(
         // The processes a turn killed whose denials it did not report, for [shutdown].
         private val unreported = UnreportedEndings<Ids>()
 
+        /** The last denial of each ended process a turn sent or holds back, until the collector handled it ([heard]). */
+        private val handedOver = ConcurrentLinkedQueue<Pair<RunnerEvent, ProcessEnding>>()
+
         // The turn that runs now, the one [interrupt] ends.
         @Volatile private var running: Turn? = null
 
@@ -358,7 +363,17 @@ class ClaudeCodeRunner internal constructor(
                 } finally {
                     if (running === current) running = null
                 }
+            }.transform { event ->
+                emit(event)
+                heard(event)
             }
+
+        /** The collector handled [event]: when it is the last denial of an ended process, the stop has none to report. */
+        private fun heard(event: RunnerEvent) {
+            val last = handedOver.firstOrNull { it.first === event } ?: return
+            unreported.reported(last.second)
+            handedOver -= last
+        }
 
         override fun interrupt() {
             running?.interrupt()
@@ -411,7 +426,7 @@ class ClaudeCodeRunner internal constructor(
                             }
                         }
                         if (!exited) graceExpired(wake).forEach(report)
-                        latest?.let { denials(process.ending, events, it) }?.forEach(report)
+                        latest?.let { denials(process.ending, it) }?.forEach(report)
                         // When the launcher failed while the process was idle, whether the group is gone is unknown: the probe decides.
                         val pid = process.pid
                         if ((!exited || process.ending.failed) && pid != null && probe(pid)) leftGroups += pid
@@ -428,23 +443,23 @@ class ClaudeCodeRunner internal constructor(
 
         /** Gives [report] the denials of the processes a turn killed and did not report. */
         private suspend fun reportKilled(report: (RunnerEvent) -> Unit) =
-            unreported.take().forEach { (ending, ids) -> denials(ending, ending.drain(), ids).forEach(report) }
+            unreported.take().forEach { (ending, ids) ->
+                ending.drain()
+                denials(ending, ids).forEach(report)
+                ending.settle()
+            }
 
         /**
-         * m5-19: what the sandbox denied a process that ended with [events], known once it ended, or that its denials are
-         * not known when it never handed them back.
+         * m5-19: what the sandbox denied the process of [ending], known once it ended, or that its denials are not known
+         * when it never handed them back. Nothing when they were reported already.
          */
         private fun denials(
             ending: ProcessEnding,
-            events: List<ProcessEvent>,
             ids: Ids,
         ): List<RunnerEvent> {
-            val exited = events.filterIsInstance<ProcessEvent.Exited>().firstOrNull()
-            return when {
-                exited != null -> ClaudeSandbox.denials(exited, ids.sessionId, ids.turnId)
-                ending.unsettled -> listOf(RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD))
-                else -> emptyList()
-            }
+            if (!ending.unsettled) return emptyList()
+            return ending.exited?.let { ClaudeSandbox.denials(it, ids.sessionId, ids.turnId) }
+                ?: listOf(RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD))
         }
 
         /**
@@ -660,8 +675,7 @@ class ClaudeCodeRunner internal constructor(
                             line(event, process, idle = true)
                         }
                         is ProcessEvent.Exited -> {
-                            ClaudeSandbox.denials(event, sessionId, turnId).forEach { emit(it) }
-                            process.ending.settle()
+                            reportDenials(process)
                             return gone(process)
                         }
                         is ProcessEvent.SpawnFailed -> return gone(process)
@@ -681,8 +695,7 @@ class ClaudeCodeRunner internal constructor(
                 // from here on leaves them to the stop.
                 val events = process.ending.drain()
                 events.forEach { if (it is ProcessEvent.Line) line(it, process, idle = true) }
-                denials(process.ending, events, ids).forEach { emit(it) }
-                unreported.reported(process.ending)
+                reportDenials(process)
                 failed(cleanup, RunnerEvent.TurnFailed(sessionId, turnId, exitCode = null, reason = reason))
                 return null
             }
@@ -885,8 +898,7 @@ class ClaudeCodeRunner internal constructor(
                             return false
                         }
                         is ProcessEvent.Exited -> {
-                            ClaudeSandbox.denials(event, sessionId, turnId).forEach { emit(it) }
-                            process.ending.settle()
+                            reportDenials(process)
                             if (reused && !answered) {
                                 gone(process)
                                 return true
@@ -990,6 +1002,14 @@ class ClaudeCodeRunner internal constructor(
 
             private suspend fun emit(event: RunnerEvent) {
                 if (started) out.send(event) else held.add(event)
+            }
+
+            /** Reports the denials of the ended [process]; a cancel before the collector handled them leaves them to the stop. */
+            private suspend fun reportDenials(process: LiveProcess) {
+                unreported.add(process.ending, ids)
+                val denials = denials(process.ending, ids)
+                if (denials.isEmpty()) unreported.reported(process.ending) else handedOver += denials.last() to process.ending
+                denials.forEach { emit(it) }
             }
 
             private suspend fun start(runtimeSessionId: String?) {

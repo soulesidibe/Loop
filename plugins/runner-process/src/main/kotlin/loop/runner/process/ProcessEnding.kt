@@ -35,16 +35,27 @@ class ProcessEnding(
     private var goneSince: TimeMark? = null
     private val read = mutableListOf<ProcessEvent>()
 
+    /** The end of the process with its denials, once the launch gave it, whoever took it from the queue; see [drain]. */
+    @Volatile var exited: ProcessEvent.Exited? = null
+        private set
+
     /** True once [drain] found that the launch itself failed, so whether the process is gone is unknown. */
     var failed = false
         private set
 
-    /** Whether the process may have denials that no one reported yet. */
-    val unsettled: Boolean get() = sandboxed && started && !settled
+    /** Whether the process may have denials that no one reported yet. Final after [drain]: its start can be heard late. */
+    val unsettled: Boolean get() = open && started
+
+    /** Whether the launch, even one whose start was not heard yet, may leave denials that no one reported. */
+    internal val open: Boolean get() = sandboxed && !settled
 
     /** Hears each [event] of the launch, in its collector. */
     fun observe(event: ProcessEvent) {
-        if (event is ProcessEvent.Started) started = true
+        when (event) {
+            is ProcessEvent.Started -> started = true
+            is ProcessEvent.Exited -> exited = event
+            else -> Unit
+        }
     }
 
     /** The denials of the process were reported. */
@@ -82,9 +93,9 @@ class ProcessEnding(
     }
 
     /**
-     * After [exit] or [kill], every event left in the queue. [ProcessEvent.Exited] is among them once the sandbox handed
-     * back the denials, or those it had read [READ_LIMIT] after the process was gone. Safe to call again, after a cancel
-     * for example: it returns the same events.
+     * After [exit] or [kill], every event left in the queue. [exited] is known then, once the sandbox handed back the
+     * denials, or those it had read [READ_LIMIT] after the process was gone. Safe to call again, after a cancel for
+     * example: it returns the same events.
      */
     suspend fun drain(): List<ProcessEvent> {
         val left = READ_LIMIT - (goneSince?.elapsedNow() ?: Duration.ZERO)
@@ -128,18 +139,22 @@ class ProcessEnding(
 
 /**
  * The ended processes of a session whose denials no turn reported yet, each with the ids [I] of the turn that ended it:
- * a cancelled turn has no one to report to, so the stop of the session does.
+ * a cancelled turn has no one to report to, so the stop of the session does. A turn that reports them itself calls
+ * [reported] only once they reached its collector, not while it holds them back for its start event.
  */
 class UnreportedEndings<I : Any> {
     private val endings = LinkedHashMap<ProcessEnding, I>()
 
-    /** Keeps [ending] for the stop, unless its denials are reported already or it has none. */
+    /**
+     * Keeps [ending] for the stop, unless its denials are reported already or it runs in no sandbox. Its start may not be
+     * heard yet, so [ProcessEnding.unsettled] is asked only at the stop.
+     */
     @Synchronized
     fun add(
         ending: ProcessEnding,
         ids: I,
     ) {
-        if (ending.unsettled) endings.putIfAbsent(ending, ids)
+        if (ending.open) endings.putIfAbsent(ending, ids)
     }
 
     /** The denials of [ending] were reported. */
@@ -147,6 +162,12 @@ class UnreportedEndings<I : Any> {
     fun reported(ending: ProcessEnding) {
         ending.settle()
         endings -= ending
+    }
+
+    /** The denials of each of [ended] were reported; [ended] is then empty. */
+    fun reported(ended: MutableList<ProcessEnding>) {
+        ended.forEach(::reported)
+        ended.clear()
     }
 
     /** Every kept ending, in order, no longer kept. */

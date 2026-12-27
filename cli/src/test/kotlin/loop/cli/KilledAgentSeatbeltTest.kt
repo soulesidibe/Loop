@@ -1,8 +1,16 @@
 package loop.cli
 
+import loop.api.Sandbox
+import loop.api.SandboxCommand
+import loop.api.SandboxDenial
+import loop.api.SandboxProfile
+import loop.api.SandboxProvider
+import loop.api.SandboxedCommand
+import loop.core.sandbox.GitDenials
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.writeText
@@ -120,6 +128,60 @@ class KilledAgentSeatbeltTest {
         val parked = result.stderr.lines().single { "event=issue outcome=parked" in it }
         assertContains(parked, "park_reason=audit")
         assertContains(parked, ".ssh/id_ed25519")
+    }
+
+    @Test
+    fun `the end of the reads at the shutdown ends those of Loop's own git too`() {
+        project(readMs = 0, stallMs = 0)
+        val asked = AtomicInteger()
+        val slow =
+            object : Sandbox {
+                override val kind = "denying"
+
+                override fun wrap(
+                    command: SandboxCommand,
+                    profile: SandboxProfile,
+                ) = object : SandboxedCommand {
+                    override val argv = command.argv
+                    override val environment = command.environment
+
+                    override fun denials(): List<SandboxDenial> = emptyList<SandboxDenial>().also { asked.incrementAndGet() }
+                }
+            }
+        val provider =
+            object : SandboxProvider {
+                override val kind = "denying"
+
+                override fun create(): Sandbox = slow
+            }
+        val env = mapOf("PATH" to System.getenv("PATH"), "HOME" to fixture.homeDir.toString(), "LOOP_HOME" to fixture.loopHome.toString())
+        val plugins = SandboxPlugins.of(listOf(PluginFolder.Found(provider, "denying"))).getOrThrow()
+        val host =
+            Host(
+                env = env,
+                launcherProperty = null,
+                userHome = fixture.homeDir.toString(),
+                sandboxes = Result.success(plugins),
+            )
+        val workflow = workflowLoader(env, fixture.homeDir, sandboxes = plugins).load(fixture.workflow).getOrThrow()
+        val workspace = workflow.workspaceRoot.resolve("t-1").createDirectories()
+        val recorded = mutableListOf<GitDenials>()
+        val git = checkNotNull(gitSandboxFor(workflow, host) { recorded += it }).getOrThrow()
+
+        host.denialReads.end()
+        val wrap = git.wrap(SandboxCommand(listOf("git", "version"), workspace, env), workspace)
+        wrap.ended(readDenials = true)
+        wrap.close()
+
+        assertEquals(0, asked.get(), "the read was started")
+        assertContains(
+            recorded
+                .single()
+                .gap
+                ?.reason
+                .orEmpty(),
+            "Loop is stopping",
+        )
     }
 
     @Test

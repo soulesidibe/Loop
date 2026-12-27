@@ -346,7 +346,10 @@ class AcpRunner internal constructor(
                             }
                         }
                     }
-                    unreported.take().forEach { (ending, ids) -> reports += denials(ending, ending.drain(), ids) }
+                    unreported.take().forEach { (ending, ids) ->
+                        ending.drain()
+                        reports += denials(ending, ids)
+                    }
                 } finally {
                     releaseIsolationDir()
                     temps.forEach { temp -> temp.delete()?.let { warn(ctx, it) } }
@@ -358,20 +361,16 @@ class AcpRunner internal constructor(
         }
 
         /**
-         * m5-22a: what the sandbox denied a process that ended with [events], or that its denials are not known when it
-         * never handed them back.
+         * m5-22a: what the sandbox denied the process of [ending], or that its denials are not known when it never handed
+         * them back. Nothing when they were reported already.
          */
         private fun denials(
             ending: ProcessEnding,
-            events: List<ProcessEvent>,
             ids: TurnIds,
         ): List<RunnerEvent> {
-            val exited = events.filterIsInstance<ProcessEvent.Exited>().firstOrNull()
-            return when {
-                exited != null -> AgySandbox.denials(exited, ids.sessionId, ids.turnId)
-                ending.unsettled -> listOf(RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD))
-                else -> emptyList()
-            }
+            if (!ending.unsettled) return emptyList()
+            return ending.exited?.let { AgySandbox.denials(it, ids.sessionId, ids.turnId) }
+                ?: listOf(RunnerEvent.SandboxDenialsIncomplete(ids.sessionId, ids.turnId, null, DENIALS_UNREAD))
         }
 
         private fun drainStoppedUsage(line: String): RunnerEvent.Usage? {
@@ -565,6 +564,9 @@ class AcpRunner internal constructor(
             private var runtimeSessionId: String? = resumeFrom
             private val held = mutableListOf<RunnerEvent>()
 
+            /** The processes whose denials are among [held]: a cancel before [start] leaves them to the stop. */
+            private val heldEndings = mutableListOf<ProcessEnding>()
+
             /** Why the agent could not load [pendingResume], set when [read] stops to fall back to a fresh session. */
             private var resumeRefusal: String? = null
 
@@ -742,10 +744,8 @@ class AcpRunner internal constructor(
                             return fail(null, if (sandboxFailed) "$SANDBOX_FAILED: ${event.message}" else agentNotFound(event.message))
                         }
                         is ProcessEvent.Exited -> {
-                            // m5-22a: what the sandbox denied the process, known once it ended, comes before the end. Live until it
-                            // is reported, so a cancel leaves it to the stop.
-                            AgySandbox.denials(event, sessionId, turnId).forEach { out(it) }
-                            process.ending.settle()
+                            // m5-22a: what the sandbox denied the process, known once it ended, comes before the end.
+                            reportDenials(process)
                             if (live === process) live = null
                             val reason =
                                 when {
@@ -949,6 +949,14 @@ class AcpRunner internal constructor(
                 out.emit(event)
                 held.forEach { out.emit(it) }
                 held.clear()
+                unreported.reported(heldEndings)
+            }
+
+            /** Reports the denials of the ended [process]; a cancel before they are emitted leaves them to the stop. */
+            private suspend fun reportDenials(process: LiveProcess) {
+                unreported.add(process.ending, ids)
+                denials(process.ending, ids).forEach { out(it) }
+                if (started) unreported.reported(process.ending) else heldEndings += process.ending
             }
 
             private suspend fun out(event: RunnerEvent) {
@@ -1043,8 +1051,7 @@ class AcpRunner internal constructor(
             private suspend fun drain(process: LiveProcess) {
                 val events = process.ending.drain()
                 events.forEach { if (it is ProcessEvent.Line) out(echoed(it)) }
-                denials(process.ending, events, ids).forEach { out(it) }
-                unreported.reported(process.ending)
+                reportDenials(process)
             }
         }
     }
