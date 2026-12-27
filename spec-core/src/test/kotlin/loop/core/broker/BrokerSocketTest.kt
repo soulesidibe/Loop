@@ -21,6 +21,7 @@ import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -43,8 +44,12 @@ import kotlin.time.TimeSource
  * bind and the listen a connect is refused, so a stale sweep at that moment would remove a live socket.
  */
 class BrokerSocketTest {
-    /** Short, so the socket path stays under the macOS cap whatever the host. */
-    private val tmp: Path = Files.createTempDirectory(ShortTemp.base, "lb").toRealPath()
+    /**
+     * Short, so the socket path stays under the macOS cap whatever the host. [Files.createTempDirectory] adds up to 20
+     * characters, too many for `loop-<user>/<name>.sock` in the run folder of Loop's own check.
+     */
+    private val tmp: Path =
+        Files.createDirectory(ShortTemp.base.resolve("lb" + UUID.randomUUID().toString().take(6))).toRealPath()
 
     private val opened = mutableListOf<BrokerSocket>()
 
