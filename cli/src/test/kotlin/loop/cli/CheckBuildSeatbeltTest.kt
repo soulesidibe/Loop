@@ -262,6 +262,11 @@ class CheckBuildSeatbeltTest {
                     methodName = "the fingerprint of a clean git work tree names its commit, any uncommitted change does not",
                 ),
                 SliceTarget(
+                    task = ":spec-core:test",
+                    className = "loop.core.broker.BrokerSocketTest",
+                    methodName = "a base whose socket path would not fit creates no folder there",
+                ),
+                SliceTarget(
                     task = ":plugins:runner-acp:test",
                     className = "loop.runner.acp.ProtectedRootsCheckTest",
                 ),
