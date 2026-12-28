@@ -90,7 +90,9 @@ The version shows in three places:
 
 `loop run` gives `LOOP_JAVA_HOME` to its agents. Its value is the home of the Java that runs Loop. The agent's `loop tool` commands then start on that Java. The agent's own `JAVA_HOME` does not change.
 
-`bin/loop` sets and exports nothing: agents inherit Loop's environment, so a `JAVA_HOME` set for Loop would make the project's build run with Loop's JDK. A packaged install bundles Java 25 as `runtime/` instead, and a project that needs another JDK keeps its own `JAVA_HOME`.
+`bin/loop` sets and exports nothing. A packaged install bundles Java 25 as `runtime/`.
+
+An agent and a check do not inherit the environment of Loop. From that environment, they get `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, each `LC_*` name, and the names in `agent.env_allow`. An agent also gets the values of `agent.env`. To pass your `JAVA_HOME` to the build of a project, add `env_allow: [JAVA_HOME]` under `agent:`. For the full rule, see [the agent environment](spec-decisions.md#agent-environment-extension-m1-05-m1-23-bl-01-and-m5-11).
 
 Loop needs Java 21 or later, whether it runs in a terminal or not. Before `bin/loop` starts the Java that it found, it reads `JAVA_VERSION` from the `release` file of that Java's home. When the version is older than 21, `bin/loop` stops with exit code 1. The message names the Java, for example `Loop needs Java 21 or later, found 17.0.2 at /path/to/jdk/bin/java (from JAVA_HOME)`. The source in the message is `runtime`, `LOOP_JAVA_HOME`, `JAVA_HOME` or `PATH`. A Java with no `release` file in its home, such as the macOS `/usr/bin/java` stub, starts without the check.
 
