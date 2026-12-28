@@ -166,6 +166,8 @@ internal class AutoMergeGate(
                 testGlobs = testGlobs,
                 criteria = if (waitsForJudgmentCalls) criteriaFacts(verification, issue) else null,
                 unconfinedSimulator = AutoMerge.hasUnconfinedSimulator(kind.checks + kind.holdout),
+                // Fail closed: a list that cannot be read fails the condition.
+                untracked = step { git.untracked(workspace) },
             )
         var failures = AutoMerge.failures(facts)
         events.exceptionOrNull()?.let { error ->

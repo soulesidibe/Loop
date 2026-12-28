@@ -60,6 +60,13 @@ enum class AutoMergeCondition(
     UNCONFINED_SIMULATOR("unconfined_simulator"),
 
     /**
+     * The workspace holds no file outside the commit that a check could have read: every entry that git ignores or does
+     * not track is one of [AutoMerge.KNOWN_UNTRACKED]. The checks run in the workspace, so they can pass on such a file,
+     * and the merged commit does not hold it.
+     */
+    WORKSPACE_ONLY_FILES("workspace_only_files"),
+
+    /**
      * No change request of a trusted reviewer stands, on any head (bl-265): GitHub keeps one in force until its reviewer
      * reviews again, whatever the agent pushed since. Read with CI, after the merge risk review, see
      * [AutoMerge.changeRequestFailure].
@@ -109,7 +116,9 @@ data class CriteriaFacts(
  * [diff] against the checked base, the [autoMerge] config, whether the attempt recorded `diff_base_unpinned`,
  * [unpinned], and the [testGlobs] of the guards' languages, whose files `diff_size` does not count (bl-96). [criteria] is
  * read under `judgment_calls: wait` only, null otherwise. [unconfinedSimulator] is whether a check of the kind holds an iOS
- * simulator, see [AutoMerge.hasUnconfinedSimulator]. The CI condition reads [CiFacts] instead, later.
+ * simulator, see [AutoMerge.hasUnconfinedSimulator]. [untracked] is every entry of the workspace that git ignores or does
+ * not track, a folder with no tracked file as one entry that ends with `/`, or why it could not be listed. The CI
+ * condition reads [CiFacts] instead, later.
  */
 data class AutoMergeFacts(
     val verifiedVerdict: Boolean,
@@ -126,6 +135,7 @@ data class AutoMergeFacts(
     val testGlobs: List<String> = emptyList(),
     val criteria: CriteriaFacts? = null,
     val unconfinedSimulator: Boolean = false,
+    val untracked: Result<List<String>> = Result.success(emptyList()),
 )
 
 /**
@@ -190,6 +200,38 @@ object AutoMerge {
             (check is CheckConfig.Command && check.resource?.trim()?.equals(IOS_SIMULATOR_RESOURCE, ignoreCase = true) == true) ||
                 (check is CheckConfig.IosUiTest && check.sandboxMode == IosSandboxMode.Unconfined)
         }
+
+    /**
+     * The names of the folders and files outside the commit that an auto merge accepts in a workspace, at any depth: the
+     * dependencies and the build output that the tools of a build fill again, what an editor or the system leaves, and
+     * `.scratch`, where Loop keeps the Gradle daemon registry of a sandboxed check and an agent its notes. `dist` and `out`
+     * are left out, since a project loads code from them.
+     */
+    val KNOWN_UNTRACKED: Set<String> =
+        setOf(
+            "node_modules",
+            ".venv",
+            "venv",
+            "build",
+            ".gradle",
+            ".kotlin",
+            "target",
+            ".build",
+            ".swiftpm",
+            "DerivedData",
+            "__pycache__",
+            ".pytest_cache",
+            ".idea",
+            ".DS_Store",
+            ".scratch",
+        )
+
+    /** The result file of the attempt, which is what the agent tells Loop, not a file a check reads. */
+    private const val RESULT_FILE = ".loop/result.json"
+
+    /** The entries of [untracked] that are not under a name of [KNOWN_UNTRACKED] and are not the result file. */
+    fun unknownUntracked(untracked: List<String>): List<String> =
+        untracked.filter { entry -> entry != RESULT_FILE && entry.split('/').none { it in KNOWN_UNTRACKED } }
 
     /** The [AutoMergeCondition.UNCONFINED_SIMULATOR] failure when [checks] holds an unconfined simulator, else null. */
     fun unconfinedSimulatorFailure(checks: List<CheckConfig>): FailedCondition? =
@@ -397,6 +439,16 @@ object AutoMerge {
                     null
                 }
             AutoMergeCondition.UNCONFINED_SIMULATOR -> if (facts.unconfinedSimulator) UNCONFINED_SIMULATOR_REASON else null
+            AutoMergeCondition.WORKSPACE_ONLY_FILES ->
+                facts.untracked.fold(
+                    { entries ->
+                        unknownUntracked(entries).takeIf { it.isNotEmpty() }?.let {
+                            "the workspace holds files that git ignores or does not track, so the checks could read them " +
+                                "and the commit does not hold them: ${shown(it)}"
+                        }
+                    },
+                    { "cannot list the files of the workspace that git ignores or does not track: ${firstLine(it)}" },
+                )
         }
 
     /**

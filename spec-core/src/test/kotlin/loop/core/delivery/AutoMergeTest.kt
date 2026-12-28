@@ -12,9 +12,11 @@ import loop.core.workflow.CiMode
 import loop.core.workflow.CiNoRun
 import loop.core.workflow.DenyGuard
 import loop.core.workflow.TestLanguage
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -417,6 +419,43 @@ class AutoMergeTest {
     @Test
     fun `a diff_base_unpinned event on the delivered attempt fails diff_base_pinned`() {
         assertEquals(listOf(AutoMergeCondition.DIFF_BASE_PINNED), failed(holding.copy(unpinned = true)))
+    }
+
+    @Test
+    fun `a file that git ignores or does not track fails workspace_only_files, and the reason names it`() {
+        val entries = listOf("dist/", "lib/generated.js", "node_modules/", "app/build/", ".loop/result.json")
+
+        val failure = AutoMerge.failures(holding.copy(untracked = Result.success(entries))).single()
+
+        assertEquals(AutoMergeCondition.WORKSPACE_ONLY_FILES, failure.condition)
+        assertEquals("workspace_only_files", failure.condition.wire)
+        assertContains(failure.reason, "the commit does not hold them: dist/, lib/generated.js")
+        assertFalse("node_modules" in failure.reason)
+        assertFalse("build" in failure.reason)
+        assertFalse("result.json" in failure.reason)
+    }
+
+    @Test
+    fun `the dependencies, the build output and the result file alone hold workspace_only_files`() {
+        val nested = listOf("cli/build/", "a/b/__pycache__/x.pyc", ".DS_Store", ".loop/result.json")
+        val known = AutoMerge.KNOWN_UNTRACKED.map { "$it/" } + nested
+
+        assertEquals(emptyList(), AutoMerge.failures(holding.copy(untracked = Result.success(known))))
+        assertEquals(emptyList(), AutoMerge.failures(holding))
+        // A name of the list is a whole folder or file name, and the result file is the one at the top.
+        val near = listOf("builds/", "src/target.js", "app/.loop/result.json", ".loop/other.json", "out/")
+        assertEquals(near, AutoMerge.unknownUntracked(near))
+    }
+
+    @Test
+    fun `a list of the workspace that cannot be read fails workspace_only_files`() {
+        val unread = Result.failure<List<String>>(IOException("git ls-files exited with code 128"))
+
+        val failure = AutoMerge.failures(holding.copy(untracked = unread)).single()
+
+        assertEquals(AutoMergeCondition.WORKSPACE_ONLY_FILES, failure.condition)
+        assertContains(failure.reason, "cannot list the files of the workspace")
+        assertContains(failure.reason, "exited with code 128")
     }
 
     @Test
