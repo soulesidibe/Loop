@@ -343,6 +343,21 @@ class AutoMergeTest {
         assertHeldByDefault("**/.agents/", ".agents/hooks.json", "app/.agents/skills/x/SKILL.md", ".Agents/skills.json")
     }
 
+    @Test
+    fun `the agent customization folder without the last letter is protected by default at any depth`() {
+        assertHeldByDefault("**/.agent/", ".agent/hooks.json", "app/.agent/skills/x/SKILL.md", ".Agent/skills.json")
+    }
+
+    @Test
+    fun `the agents customization folder with an underscore is protected by default at any depth`() {
+        assertHeldByDefault("**/_agents/", "_agents/hooks.json", "app/_agents/skills/x/SKILL.md", "_Agents/skills.json")
+    }
+
+    @Test
+    fun `the agent customization folder with an underscore is protected by default at any depth`() {
+        assertHeldByDefault("**/_agent/", "_agent/hooks.json", "app/_agent/skills/x/SKILL.md", "_Agent/skills.json")
+    }
+
     /** A diff that touches one of [paths] fails `protected_paths` under the default list, and the reason names [glob]. */
     private fun assertHeldByDefault(
         glob: String,

@@ -762,7 +762,7 @@ The default `auto_merge.protected_paths` also apply. A diff that touches one of 
 
 - At the root of the repository: `WORKFLOW.md`, `scripts/`, `.github/`, `build-logic/`, `gradle/`, `.loop/`, `docs/adr/`, `CONTEXT.md` and `.mcp.json`.
 - The Gradle files, in any folder: `*.gradle`, `*.gradle.kts`, `gradle.properties`, `gradlew` and `gradlew.bat`.
-- The files that steer an agent or the merge risk reviewer, in any folder: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.claude/`, `.codex/`, `.gemini/` and `.agents/`.
+- The files that steer an agent or the merge risk reviewer, in any folder: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.claude/`, `.codex/`, `.gemini/`, `.agents/`, `.agent/`, `_agents/` and `_agent/`.
 - The files that change how git reads the repository, in any folder: `.gitattributes` and `.gitmodules`.
 
 `auto_merge.extra_protected_paths` adds paths to this list. `loop init` writes the build and test files of the project there when the user agrees to auto merge.

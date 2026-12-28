@@ -344,7 +344,7 @@ data class AutoMergeConfig(
         /**
          * What only a human merges by default: the harness, its build and its decisions, and what steers an agent or the
          * merge risk reviewer or changes how git diffs (send back 3 of PR #75): Claude Code settings and memory files,
-         * the MCP config and git attributes. The last five are what Codex and Gemini load from a project as
+         * the MCP config and git attributes. The last eight are what Codex and Gemini load from a project as
          * instructions or settings.
          */
         val DEFAULT_PROTECTED_PATHS: List<String> =
@@ -374,6 +374,9 @@ data class AutoMergeConfig(
                 "**/.codex/",
                 "**/.gemini/",
                 "**/.agents/",
+                "**/.agent/",
+                "**/_agents/",
+                "**/_agent/",
             )
         const val DEFAULT_MAX_DIFF_LINES: Int = 400
 
