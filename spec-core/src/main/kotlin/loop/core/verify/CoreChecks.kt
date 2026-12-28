@@ -1,6 +1,7 @@
 package loop.core.verify
 
 import loop.api.CloneLayout
+import loop.api.HostGit
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.TestLanguage
 import loop.core.workspace.LinkedWorkspace
@@ -691,7 +692,7 @@ object CoreChecks {
             input: String? = null,
         ): Run {
             // bl-28: the same pins as every other git Loop runs in a workspace, whose config the agent may write.
-            val command = listOf("git") + WorkspaceGit.PINS + listOf("-C", root.toString(), "--no-replace-objects") + args
+            val command = listOf(HostGit.command(env)) + WorkspaceGit.PINS + listOf("-C", root.toString(), "--no-replace-objects") + args
             val pins = if (clone) clonePins() else emptyMap()
             val builder = ProcessBuilder(command)
             val processEnv = builder.environment()

@@ -236,6 +236,38 @@ class ProfilesTest {
     }
 
     @Test
+    fun `the tool caches of the user temporary and cache folders are read only in every profile, the folders stay writable`() {
+        val caches =
+            listOf(
+                SandboxPath(userTemp.resolve("xcrun_db").toString(), Match.Prefix),
+                subpath(userCache.resolve("clang")),
+                subpath(userCache.resolve("com.apple.DeveloperTools")),
+            )
+        for ((name, profile) in everyProfile(DenyList())) {
+            assertTrue(profile.unwritable.containsAll(caches), "$name: every tool cache is unwritable: ${profile.unwritable}")
+            // An unwritable path is denied writes only, after every allow: it stays readable, and is no audit violation.
+            for (cache in caches) {
+                assertFalse(cache in profile.denied + profile.secrets + profile.readOnly, "$name: $cache is denied writes only")
+            }
+        }
+        for (name in listOf("agent", "check", "holdout", "hook")) {
+            val profile = everyProfile(DenyList()).first { it.first == name }.second
+            assertTrue(subpath(userTemp) in profile.writable, "$name: the user temporary folder stays writable")
+            assertTrue(subpath(userCache) in profile.writable, "$name: the user cache folder stays writable")
+        }
+    }
+
+    @Test
+    fun `a link at the name of a tool cache folder is named itself, never followed`() {
+        val elsewhere = root.resolve("elsewhere").createDirectories()
+        Files.createSymbolicLink(userCache.resolve("clang"), elsewhere)
+        for ((name, profile) in everyProfile(DenyList())) {
+            assertTrue(subpath(userCache.resolve("clang")) in profile.unwritable, "$name: the rule names the link")
+            assertFalse(profile.unwritable.any { it.path.startsWith(elsewhere.toString()) }, "$name: no rule names the link's target")
+        }
+    }
+
+    @Test
     fun `gh-334 no silent path of any profile matches DenyPaths, holds a deny path or sits under Library Keychains`() {
         val deploy = bin.resolve("deploy").toString()
         val deny = DenyList(DenyList.BUILT_IN + DenyEntry("deploy", DenyClass.Violation, listOf("deploy"), listOf(deploy)))

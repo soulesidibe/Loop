@@ -1,5 +1,6 @@
 package loop.core.sandbox
 
+import loop.api.HostGit
 import loop.api.ResourceSandboxNeeds
 import loop.api.SandboxNeeds
 import loop.api.SandboxNetwork
@@ -72,8 +73,8 @@ data class HostPaths(
             runCatching {
                 val home = Path.of(env["HOME"]?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home"))
                 val path = env["PATH"].orEmpty()
-                val gitExecPath =
-                    output(listOf("git", "--exec-path"), env)?.takeIf { it.isNotEmpty() }?.let { listOf(Path.of(it)) }.orEmpty()
+                val execPath = output(listOf(HostGit.command(env), "--exec-path"), env)
+                val gitExecPath = execPath?.takeIf { it.isNotEmpty() }?.let { listOf(Path.of(it)) }.orEmpty()
                 val gradle = env["GRADLE_USER_HOME"]?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
                 HostPaths(
                     home = home,
@@ -196,6 +197,12 @@ object Profiles {
 
     /** The prefix of every host side entry of Loop in a temporary folder: `loop/`, `loop-push-*`, `loop_workspaces`. */
     const val LOOP_ENTRY_PREFIX = "loop"
+
+    /** The name of the tool lookup cache of `xcrun` in the user temporary folder, see [toolCaches]. */
+    private const val LOOKUP_CACHE = "xcrun_db"
+
+    /** The folders of the user cache folder that clang and Xcode's tools keep their caches in, see [toolCaches]. */
+    private val TOOL_CACHE_FOLDERS = listOf("clang", "com.apple.DeveloperTools")
 
     /** The device files a process needs, writable in every profile; `/dev/fd` is a folder. */
     private val DEVICE_FILES = listOf("/dev/null", "/dev/zero", "/dev/dtracehelper")
@@ -439,6 +446,7 @@ object Profiles {
                 writable = writes.distinct(),
                 readable = reads.distinct(),
                 readOnly = readOnly.distinct(),
+                unwritable = toolCaches(host),
                 closed = listOf(subpath(home)),
                 denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }.distinct(),
                 exceptions = exceptions.distinct(),
@@ -626,7 +634,7 @@ object Profiles {
             (listOf(agentHome) + listOfNotNull(temp) + sandbox.readHome).map(::subpath) + readOnlyPaths.map(::resolved) +
                 needs.login.map(::fileOrFolder)
         val readOnly = sharedNodes(host)
-        val unwritable = needs.config.map(::nodeSubpath)
+        val unwritable = needs.config.map(::nodeSubpath) + toolCaches(host)
         val exceptions = (listOf(agentHome) + listOfNotNull(temp)).map(::subpath)
         val secrets =
             SECRET_FOLDERS.map { subpath(home.resolve(it)) } +
@@ -876,7 +884,7 @@ object Profiles {
                 (if (writes) emptyList() else listOf(ownWorkspace)) + holdouts.map(::subpath) + sharedNodes(host) + extra.readOnly
         // Loop-252: the runner's config, the agent home's and its session's, is never writable and opens no read: the
         // folders that hold it are readable already, and a rule that also read would open a link's target.
-        val unwritable = needs.config.map(::nodeSubpath)
+        val unwritable = needs.config.map(::nodeSubpath) + toolCaches(host)
         val denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }
         // The agent home sits in LOOP_HOME, which every profile denies: readable again, and writable again where it is
         // also writable, its state.
@@ -1130,6 +1138,19 @@ object Profiles {
      * stops that rename too, but Loop neither sets nor checks it.
      */
     private fun sharedNodes(host: HostPaths): List<SandboxPath> = listOf(literal(host.userTemp), literal(host.userCache))
+
+    /**
+     * The caches of the developer tools in the user temporary and cache folders, read only in every profile: the tool
+     * lookup cache of `xcrun`, `xcrun_db` and each entry beside it whose name starts the same, the name of the file it
+     * writes before a rename included, then the `clang` and `com.apple.DeveloperTools` folders of the user cache folder.
+     * The tools of the owner outside the sandbox read the same files, so only a process outside the sandbox writes them.
+     * The two folders stay writable for every other entry, which builds need. A sandboxed process still reads these
+     * caches: `xcrun` looks a tool up again when the cache does not hold it, and clang writes its modules where
+     * [environment] points `CLANG_MODULE_CACHE_PATH`. Each rule is the real path of its folder, then the entry's own name
+     * as written, never followed, like a runner's config ([nodeSubpath]).
+     */
+    private fun toolCaches(host: HostPaths): List<SandboxPath> =
+        listOf(prefix(host.userTemp.resolve(LOOKUP_CACHE))) + TOOL_CACHE_FOLDERS.map { nodeSubpath(host.userCache.resolve(it)) }
 
     /**
      * Why the runner's agent home cannot be an exception: it is or holds a denied folder, `LOOP_HOME` or the workspace

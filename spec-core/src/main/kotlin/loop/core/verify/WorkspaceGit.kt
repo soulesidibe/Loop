@@ -1,6 +1,7 @@
 package loop.core.verify
 
 import loop.api.CloneLayout
+import loop.api.HostGit
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -40,7 +41,7 @@ import kotlin.time.Duration.Companion.minutes
  */
 class WorkspaceGit(
     env: Map<String, String> = System.getenv(),
-    private val git: String = "git",
+    private val git: String = HostGit.command(env),
     private val timeout: Duration = DEFAULT_TIMEOUT,
     private val startProcess: (ProcessBuilder) -> Process = { it.start() },
     private val workTreeLimits: WorkTreeLimits = WorkTreeLimits(),

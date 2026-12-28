@@ -1,5 +1,6 @@
 package loop.runner.claudecode
 
+import loop.api.HostGit
 import loop.runner.process.RunnerDoctor
 import loop.runner.process.resolveExecutable
 import java.nio.file.Path
@@ -37,7 +38,7 @@ data class AgentGitConfig(
             hostEnv: Map<String, String>,
             probe: (List<String>, Map<String, String>) -> RunnerDoctor.Probe? = RunnerDoctor::probe,
         ): AgentGitConfig {
-            val git = resolveExecutable("git", hostEnv, Path.of("/")).firstOrNull()?.toString()
+            val git = resolveExecutable("git", hostEnv, Path.of("/")).firstOrNull()?.let(HostGit::binary)?.toString()
 
             fun read(key: String): String? {
                 git ?: return null

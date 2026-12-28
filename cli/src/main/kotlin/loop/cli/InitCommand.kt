@@ -8,6 +8,7 @@ import com.github.ajalt.clikt.core.parse
 import com.github.ajalt.clikt.core.terminal
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
+import loop.api.HostGit
 import loop.cli.starter.ActionsWorkflows
 import loop.cli.starter.AutoMergeAnswer
 import loop.cli.starter.AutoMergeQuestion
@@ -884,6 +885,7 @@ private class GitReader(
             .filter { it.isNotBlank() }
             .map { Path(it, "git") }
             .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
+            ?.let(HostGit::binary)
             ?.toString() ?: "git"
 
     /** The trimmed standard output of git, or null when it fails, cannot start or runs past [timeout]. */

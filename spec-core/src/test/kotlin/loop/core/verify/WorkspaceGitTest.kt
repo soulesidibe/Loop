@@ -1,5 +1,6 @@
 package loop.core.verify
 
+import loop.api.HostGit
 import loop.api.IsolatedGit
 import java.io.IOException
 import java.nio.file.Files
@@ -165,6 +166,27 @@ class WorkspaceGitTest {
         assertFalse("GIT_DIR" in env)
         assertTrue("GIT_TERMINAL_PROMPT" in env)
         assertFalse(log.readText().contains("ghp_secretToken"))
+    }
+
+    @Test
+    fun `host side git starts by the command of HostGit, never by the launcher of macOS`() {
+        forked()
+        val started = mutableListOf<String>()
+        val recording =
+            WorkspaceGit(hostEnv, startProcess = { builder ->
+                started += builder.command().first()
+                builder.start()
+            })
+
+        recording.run(repo, "status")
+        recording.stream(repo, listOf("log", "-1")) { it.readBytes() }
+        recording.head(repo)
+
+        assertTrue(started.size >= 3, "git ran ${started.size} times")
+        started.forEach { command ->
+            assertEquals(HostGit.command(hostEnv), command)
+            assertFalse(Path.of(command).isAbsolute && Path.of(command).toRealPath() == Path.of("/usr/bin/git"), command)
+        }
     }
 
     @Test

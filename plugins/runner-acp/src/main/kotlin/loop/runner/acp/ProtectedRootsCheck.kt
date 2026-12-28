@@ -1,6 +1,7 @@
 package loop.runner.acp
 
 import loop.api.CloneLayout
+import loop.api.HostGit
 import loop.runner.process.ProtectedWorkspaceRoots
 import java.io.BufferedInputStream
 import java.io.IOException
@@ -125,7 +126,7 @@ internal object ProtectedRootsCheck {
         baseRef: String?,
         gitTimeoutSeconds: Long = GIT_TIMEOUT_SECONDS,
         clone: Boolean = false,
-        gitCommand: String = "git",
+        gitCommand: String = HostGit.command(),
         baseEnv: Map<String, String> = System.getenv(),
     ): String? {
         val normalizedWorkspace = workspace.toAbsolutePath().normalize()
@@ -534,7 +535,7 @@ internal object ProtectedRootsCheck {
         repoRoot: Path,
         args: List<String>,
         timeoutSeconds: Long = GIT_TIMEOUT_SECONDS,
-        gitCommand: String = "git",
+        gitCommand: String = HostGit.command(),
         stdinBytes: ByteArray? = null,
         baseEnv: Map<String, String> = System.getenv(),
         clone: Boolean = false,
