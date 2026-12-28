@@ -22,7 +22,8 @@ internal enum class IosUiTestMode(
 
 /**
  * A type of project that `loop init` knows, such as Gradle or a Swift package. A new type is one file with an object of
- * this interface, one line in [PROJECT_TYPES] and one test file: no other code of `loop init` names a type.
+ * this interface, one line in [PROJECT_TYPES], its name in [PROJECT_TYPE_NAMES] and one test file: no other code of
+ * `loop init` names a type.
  */
 internal fun interface ProjectType {
     /**

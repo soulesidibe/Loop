@@ -2,6 +2,8 @@ package loop.cli
 
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import loop.api.MergeMethod
+import loop.cli.starter.PROJECT_TYPES
+import loop.cli.starter.PROJECT_TYPE_NAMES
 import loop.cli.starter.StarterCheck
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.AutoMergeCondition
@@ -15,6 +17,7 @@ import loop.core.workflow.CiNoRun
 import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.JudgmentCallsMode
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -200,6 +203,149 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         assertContains(asked.stdout, "Auto merge is off, because of --no-auto-merge.\n")
         assertNotAsked(asked)
         assertOff()
+    }
+
+    // The guesses of init.
+
+    /** The remote has a `main`, and git has the record that it is the default branch, as after a clone. */
+    private fun defaultBranchRecorded() {
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    }
+
+    @Test
+    fun `--yes turns it on with one type of project, a recorded default branch and a test`() {
+        goProject()
+        defaultBranchRecorded()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.stdout, ", auto merge on for low risk changes into main.\n")
+        assertFalse("Auto merge is off" in result.stdout, result.output)
+        assertFalse("has no record" in result.stdout, result.output)
+        assertOn()
+    }
+
+    @Test
+    fun `--yes keeps it off beside a second type of project, and names the type that the check does not test`() {
+        goProject(*PYTHON)
+        defaultBranchRecorded()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(
+            result.stdout,
+            "Auto merge is off: this folder also has a Python project, and the check does not test it. To turn auto merge on, " +
+                "run loop init --force, type a check command that also tests it, and answer yes.\n",
+        )
+        assertNotAsked(result)
+        assertContains(result.stdout, ", delivered as a pull request on your approval, auto merge off.\n")
+        assertOff()
+        assertContains(checkCommand().orEmpty(), "go test")
+        assertFalse("python" in checkCommand().orEmpty(), written())
+    }
+
+    @Test
+    fun `--yes keeps it off when git has no record of the default branch, and names the branch that Loop took`() {
+        goProject()
+        repo.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        repo.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        repo.git("checkout", "--quiet", "-b", "develop")
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(
+            result.stdout,
+            "Auto merge is off: git has no record of the default branch of origin, so Loop took master by its name. " +
+                "To confirm the branch, run git remote set-head origin --auto, then loop init --force.\n",
+        )
+        assertNotAsked(result)
+        assertOff()
+        assertContains(deliveryBlock(), "      base: master\n")
+
+        repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        val recorded = init("--force", "--yes")
+        assertContains(recorded.stdout, ", auto merge on for low risk changes into develop.\n")
+        assertOn()
+    }
+
+    @Test
+    fun `--yes names each guess on its own line`() {
+        goProject(*PYTHON, "CMakeLists.txt" to "project(widgets)\n")
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.stdout, "also has a Python project and a CMake project, and the check does not test them. ")
+        assertContains(result.stdout, "type a check command that also tests them, and answer yes.\n")
+        assertContains(result.stdout, "so Loop took main by its name. ")
+        assertOff()
+    }
+
+    @Test
+    fun `after a guess, no is the default answer, and a typed yes turns it on`() {
+        goProject()
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        val unsure = question.replace("[yes]", "[no]")
+
+        for (result in listOf(answer("", terminal = true), answer(""))) {
+            assertContains(
+                result.stdout,
+                "The default answer is no: git has no record of the default branch of origin, so Loop took main by its name. ",
+            )
+            assertContains(result.stdout, "It does that only when all of this holds:")
+            assertContains(result.stdout, unsure)
+            assertContains(result.stdout, "No clear yes, so auto merge stays off.\n")
+            assertOff()
+        }
+
+        for (result in listOf(answer("yes", terminal = true), answer("y"))) {
+            assertContains(result.stdout, unsure)
+            assertContains(result.stdout, ", auto merge on for low risk changes into main.\n")
+            assertOn()
+        }
+    }
+
+    @Test
+    fun `beside a second type of project, a typed command of another tool keeps the usual question`() {
+        goProject(*PYTHON)
+        val check = { command: String -> init("--force", stdin = "\n\n$command\nyes\n") }
+
+        val same = check("go test ./...")
+        assertContains(same.stdout, "The default answer is no: this folder also has a Python project, and the check does not test it. ")
+        assertContains(same.stdout, question.replace("[yes]", "[no]"))
+
+        val other = check("make test")
+        assertFalse("also has a Python project" in other.stdout, other.output)
+        assertContains(other.stdout, question)
+        assertOn()
+    }
+
+    @Test
+    fun `each type has a name, and one build or an Xcode project that the check protects is no second type`() {
+        assertEquals(PROJECT_TYPES.toSet(), PROJECT_TYPE_NAMES.keys)
+        val gradle = arrayOf("settings.gradle.kts" to "include(\":app\")\n", "build.gradle.kts" to "")
+
+        assertEquals(emptyList(), untested("go.mod" to "module example.com/widgets\n"))
+        assertEquals(listOf("Python"), untested("go.mod" to "module example.com/widgets\n", *PYTHON))
+        assertEquals(listOf("Maven"), untested(*gradle, "pom.xml" to "<project/>\n"))
+        assertEquals(emptyList(), untested(*gradle, "app/build.gradle.kts" to "plugins { id(\"com.android.application\") }\n"))
+        assertEquals(emptyList(), untested(*gradle, "App.xcodeproj/project.pbxproj" to ""))
+        // A package.json with no test gives way, so its check is not the one that init writes.
+        assertEquals(emptyList(), untested("package.json" to "{}\n", *PYTHON))
+    }
+
+    /** The other types that init finds in a new project that holds [written] alone. */
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    private fun untested(vararg written: Pair<String, String>): List<String> {
+        if (project.exists()) project.deleteRecursively()
+        project.createDirectories()
+        files(*written)
+        return StarterFound.read(project, host(MAC), { null }).untestedTypes
     }
 
     @Test
@@ -952,6 +1098,12 @@ internal class InitAutoMergeTest : InitCommandFixture() {
 
     private companion object {
         const val REMOTE = "https://github.com/acme/widgets.git"
+        val PYTHON =
+            arrayOf(
+                "pyproject.toml" to "[project]\nname = \"widgets\"\ndependencies = []\n",
+                "tests/test_add.py" to
+                    "import unittest\n\n\nclass AddTest(unittest.TestCase):\n    def test_add(self):\n        self.assertTrue(True)\n",
+            )
         const val GO_TEST = "package widgets\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Error(\"no\")\n}\n"
     }
 }
