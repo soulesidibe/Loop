@@ -4830,13 +4830,15 @@ guards:
 - **More files count as tests.** `diff_size` and the merge risk facts use the same globs, except for Rust, C and C++. So the test files of a named language do not count in `auto_merge.max_diff_lines`.
 - **A runner collects a file by its name.** For five languages, the guards read more files than the test runners collect. The guards read every file of a test folder, because a helper can hold a test. A runner collects only the names below. When a test moves from a collected name to another file, the runner no longer runs the test. So `deleted_tests` refutes the result. This is also true when an agent renames the whole file. The other files of a test folder keep the old rule: `deleted_tests` finds their tests in any test file.
 
-  | Language | Collected names |
-  |---|---|
-  | `javascript` | `*.test.*`, `*.spec.*`, `*.cy.*`, `*-test.*`, `*_test.*` and `test.*` in any folder, and the files under `__tests__/` |
-  | `python` | `test_*.py`, `*_test.py` and `tests.py` in any folder |
-  | `php` | `*Test.php` and `*Cest.php` in any folder |
-  | `ruby` | `*_spec.rb` in any folder, and `*_test.rb` and `test_*.rb` under a `test/` folder |
-  | `dart` | `*_test.dart` under a `test/` or an `integration_test/` folder |
+  | Language | Collected names | Runners |
+  |---|---|---|
+  | `javascript` | `*.test.*`, `*.spec.*`, `*.cy.*`, `*-test.*`, `*_test.*` and `test.*` in any folder, and the files under `__tests__/`. Also `test-*.*` and `spec.*` under a `test/` or a `tests/` folder | Jest, Vitest, `node --test`, Playwright, Cypress, Deno |
+  | `python` | `test_*.py`, `*_test.py` and `tests.py` in any folder. Also the other `test*.py` names under a `tests/` or a `test/` folder | pytest, `unittest`, Django |
+  | `php` | `*Test.php` and `*Cest.php` in any folder | PHPUnit, Pest, Codeception |
+  | `ruby` | `*_spec.rb` under a `spec/` folder, and `*_test.rb` and `test_*.rb` under a `test/` folder. Also `test*.rb` directly in the `test/` folder of the repository | RSpec, Rake, Minitest, Rails |
+  | `dart` | `*_test.dart` under a `test/` or an `integration_test/` folder | `dart test`, `flutter test` |
+
+  Each list is the union of the default names of its runners. A name is under a folder in two cases. In the first case, each runner that collects the name reads only this folder by default, as RSpec reads `spec/`. In the second case, the guards read the name only in this folder. PHPUnit has no default folder, so `*Test.php` is a collected name in any folder. `*Cept.php`, the scenario files of Codeception, are not in the list, because they hold no test that the guards name.
 
   The other languages have no such list. Go has only collected names. Gradle, Xcode, `dotnet test`, Cargo and CMake do not collect a file by its name. Maven does, but Gradle does not, so `java` has no list. A map of your own has no list.
 - **Rust source still counts.** Rust unit tests are inside the source files, so the guards read every `.rs` file. For `diff_size` and the merge risk facts, only `**/tests/**/*.rs`, `**/tests.rs`, `**/*_test.rs` and `**/*_tests.rs` are test files. Without this rule, no Rust change would count in the size limit.
@@ -4860,7 +4862,8 @@ guards:
 - `javascript` does not see a condition as an option, such as `{ skip: isMac }`.
 - The collected names are the defaults of the test runners. When a project gives its runner other names, the guards do not know them. Mocha and `node --test` also run every file of a `test/` folder. In such a project, a test file renamed from `calc.test.js` to `calc.js` still runs, but `deleted_tests` refutes the result.
 - A test that moves from a collected file to a shared file reads as removed, also when a collected file loads the shared file. Examples are an RSpec shared example in `spec/support/` and an abstract PHPUnit test case.
-- A collected name of one runner is not always collected by another runner. pytest does not collect `tests.py`, and Vitest does not collect every file under `__tests__/`. The guards accept both names.
+- A collected name of one runner is not always collected by another runner. pytest does not collect `tests.py` or `testviews.py`. Vitest does not collect every file under `__tests__/`, and Jest does not collect `tests/test-utils.js`. Rails does not collect `test/test_helper.rb`. The guards accept these names, so they do not refute a test that moves to such a file.
+- RSpec reads only `spec/` by default. When a project gives RSpec another folder, `deleted_tests` still refutes a spec that moves out of `spec/`. PHPUnit reads the folders that the project names. The guards do not know these folders, so they do not refute a `*Test.php` file that moves out of them.
 - `python` reads a test inside a `"""` string as code, because only `#` opens a comment.
 - `go` does not see a build tag such as `//go:build ignore`, because the tag is a comment. `go` also does not see a case that leaves a table of cases.
 - `rust` does not see doc tests, because they are comments, or tests that a macro writes. It reads an `assert!` in source code as an assertion of a test.

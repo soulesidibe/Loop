@@ -96,8 +96,9 @@ object RubyDartSpecTestLanguages {
             assertion = outside(RUBY_STRING, RUBY_COMMENT, RUBY_ASSERTION),
             lineComments = listOf(LineComment("#")),
             blockComment = "=begin" to "=end",
-            // RSpec, Rake and Rails find a file by its name, so `spec/support/calc.rb` runs only when a spec loads it.
-            collected = listOf("**/*_spec.rb", "**/test/**/*_test.rb", "**/test/**/test_*.rb"),
+            // RSpec reads `spec`, and Rake, Minitest and Rails read `test`. They find a file there by its name, so
+            // `spec/support/calc.rb` runs only when a spec loads it. Rake takes `test*.rb` at the top of `test` only.
+            collected = listOf("**/spec/**/*_spec.rb", "**/test/**/*_test.rb", "**/test/**/test_*.rb", "**/test/test*.rb"),
         )
 
     // dart

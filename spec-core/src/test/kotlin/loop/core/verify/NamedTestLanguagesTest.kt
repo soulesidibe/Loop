@@ -155,6 +155,20 @@ class NamedTestLanguagesTest {
     }
 
     @Test
+    fun `javascript keeps the tests of a file renamed to the test- name of node test or the spec name of Jest`() {
+        val text = "test('adds', () => { expect(add(2, 2)).toBe(4); });\n"
+        val from = GuardedTestFile(NamedTestLanguages.JAVASCRIPT, "tests/calc.test.js")
+        val node = GuardedTestFile(NamedTestLanguages.JAVASCRIPT, "tests/test-calc.js")
+
+        from.assertRenameKeeps(text, "tests/test-calc.js", "tests/unit/test-calc.mts", "tests/spec.js", "tests/unit/spec.tsx")
+        from.assertRenameLoses("tests/calc-cases.js", text, "1 test: adds")
+        from.assertRenameLoses("tests/testcalc.js", text, "1 test: adds")
+        from.assertRenameLoses("tests/calc.specs.js", text, "1 test: adds")
+        node.assertRenameLoses("tests/calc-cases.js", text, "1 test: adds")
+        node.assertRenameKeeps(text, "tests/calc.test.js")
+    }
+
+    @Test
     fun `javascript finds the tests of Jest, Vitest, Mocha, node test, Playwright, Deno and QUnit`() {
         val text =
             """
@@ -360,6 +374,19 @@ class NamedTestLanguagesTest {
 
         python.assertRenameLoses("tests/calc_cases.py", text, "1 test: test_adds")
         python.assertRenameKeeps(text, "tests/test_sums.py", "tests/unit/sums_test.py", "test_calc.py", "shop/tests.py")
+    }
+
+    @Test
+    fun `python keeps the tests of a file renamed to a name that starts with test, as unittest and Django collect it`() {
+        val text = "def test_adds():\n    assert add(2, 2) == 4\n"
+        val from = GuardedTestFile(NamedTestLanguages.PYTHON, "app/tests/test_views.py")
+        val plain = GuardedTestFile(NamedTestLanguages.PYTHON, "app/tests/testviews.py")
+
+        from.assertRenameKeeps(text, "app/tests/testviews.py", "app/tests/unit/testViews.py")
+        from.assertRenameLoses("app/tests/view_helpers.py", text, "1 test: test_adds")
+        from.assertRenameLoses("app/tests/views_tests.py", text, "1 test: test_adds")
+        plain.assertRenameLoses("app/tests/view_helpers.py", text, "1 test: test_adds")
+        plain.assertRenameKeeps(text, "app/tests/test_views.py")
     }
 
     @Test

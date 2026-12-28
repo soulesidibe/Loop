@@ -106,6 +106,9 @@ object DenyGuards {
             // A name that the helpers gained, and that this collected file lost: its test moved to a helper.
             val hidden = if (side.oldCollected) names.count(helperNames::take) else 0
             val renamed = side.file.newPath.takeIf { it != path && side.newReader === reader && !side.newCollected }
+            // The renamed form says that the new file holds the tests, so the new file must hold each of them.
+            val held = Multiset<String>().also { if (renamed != null) reader.testNames(side.newLines).forEach(it::add) }
+            val moved = renamed != null && hidden == names.size && names.all(held::take)
             val where =
                 when (hidden) {
                     0 -> ""
@@ -114,7 +117,7 @@ object DenyGuards {
                 }
             val message =
                 when {
-                    hidden > 0 && renamed != null -> "renamed test file $path to $renamed, $NOT_COLLECTED ($tests)"
+                    moved -> "renamed test file $path to $renamed, $NOT_COLLECTED ($tests)"
                     side in gone -> "deleted test file $path ($tests)$where"
                     else -> "removed ${plural(names.size, "test")} ${names.joinToString(", ")} from $path$where"
                 }

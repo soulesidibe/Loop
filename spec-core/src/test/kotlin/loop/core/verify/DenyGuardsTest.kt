@@ -386,6 +386,22 @@ class DenyGuardsTest {
     }
 
     @Test
+    fun `a renamed test file is named as renamed only when its new file holds each test that it lost`() {
+        val both = pyAdds + pyDivides
+        val collected = "tests/test_calc.py"
+        val helper = "tests/cases.py"
+
+        assertEquals(
+            listOf("removed tests test_adds, test_divides from $collected, 1 of them now in a test file with $notCollected"),
+            deleted(TestFile(collected, both, helper, pyAdds)),
+        )
+        assertEquals(
+            listOf("removed test test_adds from $collected, now in a test file with $notCollected"),
+            deleted(TestFile(collected, pyAdds, helper, "\n"), TestFile(newPath = "tests/shared.py", newText = pyAdds)),
+        )
+    }
+
+    @Test
     fun `a test that moves between collected files, or from a helper to one, is not a deletion`() {
         val both = pyAdds + pyDivides
 
