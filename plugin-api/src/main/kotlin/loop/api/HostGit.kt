@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The git that Loop starts on the host, outside every sandbox. On macOS `/usr/bin/git` is a launcher of `xcode-select`:
@@ -19,11 +20,13 @@ public object HostGit {
 
     private const val PATH = "PATH"
     private const val SELECT_SECONDS = 30L
+    private const val NO_REAL_GIT = "host side git starts as the launcher /usr/bin/git, which reads the tool lookup cache"
     private val LAUNCHER: Path = Path.of("/usr/bin/git")
     private val SELECT: Path = Path.of("/usr/bin/xcode-select")
 
     @Volatile
     private var selected: Path? = null
+    private val warned = AtomicBoolean()
 
     /**
      * What to start as host side git for a process that gets [env]: the absolute path of the real git when the first
@@ -68,8 +71,28 @@ public object HostGit {
     /** The git of the selected developer folder, asked once and kept while it stays a file that can run. */
     private fun selectedGit(): Path? {
         selected?.takeIf(::runnable)?.let { return it }
-        if (!runnable(SELECT)) return null
-        return gitIn(selectedDeveloperDir())?.also { selected = it }
+        return selectedGit(SELECT, ::selectedDeveloperDir, ::warnOnce)?.also { selected = it }
+    }
+
+    /**
+     * The git of the developer folder that [developerDir] names, on a host that has [select]. Null with no word on a host
+     * without [select], Linux for example, where no launcher stands in for git. Null with one line for [warn] when
+     * [select] is there and names no folder with a git: host side git then starts as the launcher, as before.
+     */
+    internal fun selectedGit(
+        select: Path,
+        developerDir: () -> String?,
+        warn: (String) -> Unit,
+    ): Path? {
+        if (!runnable(select)) return null
+        val git = gitIn(developerDir())
+        if (git == null) warn("loop: $select names no developer folder with a git, $NO_REAL_GIT")
+        return git
+    }
+
+    /** Prints [line] on stderr the first time it is asked to, never again in this process. */
+    private fun warnOnce(line: String) {
+        if (warned.compareAndSet(false, true)) System.err.println(line)
     }
 
     /** What `xcode-select --print-path` prints with an empty environment, the system's setting; null when it fails. */

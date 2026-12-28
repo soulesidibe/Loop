@@ -65,6 +65,21 @@ class HostGitTest {
     }
 
     @Test
+    fun `a host whose xcode-select names no git says so in one line, and a host without xcode-select says nothing`() {
+        val select = tool(usrBin.resolve("xcode-select"))
+        val said = mutableListOf<String>()
+        assertEquals(real, HostGit.selectedGit(select, { "$developerDir\n" }, said::add))
+        assertEquals(emptyList(), said)
+        assertNull(HostGit.selectedGit(root.resolve("no-select"), { error("not asked") }, said::add))
+        assertEquals(emptyList(), said)
+        assertNull(HostGit.selectedGit(select, { null }, said::add))
+        assertNull(HostGit.selectedGit(select, { root.resolve("no-developer").toString() }, said::add))
+        assertEquals(2, said.size, "$said")
+        val line = "loop: $select names no developer folder with a git, host side git starts as the launcher /usr/bin/git"
+        assertEquals(true, said.all { it.startsWith(line) }, "$said")
+    }
+
+    @Test
     fun `on this host the command is the name, or an absolute path of a file that is not the launcher`() {
         val command = HostGit.command()
         if (command == HostGit.NAME) return
