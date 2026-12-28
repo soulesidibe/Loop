@@ -32,6 +32,29 @@ internal class GuardedTestFile(
             .split(", ")
     }
 
+    /** The findings of `deleted_tests` when git reads the file, with [text] on both sides, as renamed to [to]. */
+    private fun renamed(
+        to: String,
+        text: String,
+    ): List<String> = DenyGuards.find(listOf(DenyGuard.DELETED_TESTS), languages, listOf(TestFile(path, text, to, text))).map { it.message }
+
+    /** A rename to [to], a name that no runner collects, loses the [tests] that [text] holds, such as `1 test: adds`. */
+    fun assertRenameLoses(
+        to: String,
+        text: String,
+        tests: String,
+    ) = assertEquals(
+        listOf("renamed test file $path to $to, a name that test runners do not collect by default ($tests)"),
+        renamed(to, text),
+        to,
+    )
+
+    /** A rename to each of [to], a name that a runner collects, loses no test. */
+    fun assertRenameKeeps(
+        text: String,
+        vararg to: String,
+    ) = to.forEach { assertEquals(emptyList(), renamed(it, text), it) }
+
     fun assertSkips(vararg lines: String) =
         lines.forEach { line ->
             assertEquals(listOf("added a skip to $path: $line"), find("\n", "$line\n", DenyGuard.ADDED_SKIPS).distinct(), line)

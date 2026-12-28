@@ -40,6 +40,18 @@ class RubyDartSpecTestLanguagesTest {
     }
 
     @Test
+    fun `ruby loses the tests of a file renamed to a name that only its folder makes a test file`() {
+        val spec = "it 'adds' do\n  expect(add(2, 2)).to eq 4\nend\n"
+        val minitest = "class CalcTest < Minitest::Test\n  def test_adds\n    assert_equal 4, add(2, 2)\n  end\nend\n"
+        val test = GuardedTestFile(RubyDartSpecTestLanguages.RUBY, "test/calc_test.rb")
+
+        ruby.assertRenameLoses("spec/calc_examples.rb", spec, "1 test: adds")
+        ruby.assertRenameKeeps(spec, "spec/sums_spec.rb", "spec/models/calc_spec.rb", "app/calc_spec.rb")
+        test.assertRenameLoses("test/calc_cases.rb", minitest, "1 test: test_adds")
+        test.assertRenameKeeps(minitest, "test/sums_test.rb", "test/test_calc.rb", "test/models/calc_test.rb")
+    }
+
+    @Test
     fun `ruby finds the tests of RSpec`() {
         val text =
             """
@@ -272,6 +284,14 @@ class RubyDartSpecTestLanguagesTest {
                 ),
             others = listOf("lib/calc.dart", "lib/ab_test.dart", "lib/quiz/test/test_page.dart", "test/calc_test.json"),
         )
+    }
+
+    @Test
+    fun `dart loses the tests of a file renamed to a name that only its folder makes a test file`() {
+        val text = "void main() {\n  test('adds', () {\n    expect(add(2, 2), 4);\n  });\n}\n"
+
+        dart.assertRenameLoses("test/calc_cases.dart", text, "1 test: adds")
+        dart.assertRenameKeeps(text, "test/sums_test.dart", "test/src/calc_test.dart", "integration_test/calc_test.dart")
     }
 
     @Test

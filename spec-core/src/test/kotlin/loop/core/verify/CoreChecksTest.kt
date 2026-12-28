@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import loop.api.IsolatedGit
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.DenyGuard
+import loop.core.workflow.NamedTestLanguages
 import loop.core.workflow.TestLanguage
 import java.nio.file.Files
 import java.nio.file.Path
@@ -663,6 +664,32 @@ class CoreChecksTest {
         val result = deny()
 
         assertTrue(result.passed, result.toString())
+    }
+
+    @Test
+    fun `a test file renamed to a name that its runner does not collect is refuted, another collected name is not`() {
+        repo()
+        git("checkout", "-q", "main")
+        write("tests/test_calc.py", "from calc import add\n\n\ndef test_adds():\n    assert add(2, 2) == 4\n")
+        commitAll("tests")
+        git("checkout", "-q", "loop/t-1")
+        git("merge", "-q", "main")
+        val python = CheckConfig.DiffPolicy(emptyList(), "main", DenyGuard.entries, TestLanguage.BUILT_IN + NamedTestLanguages.PYTHON)
+
+        git("mv", "tests/test_calc.py", "tests/test_sums.py")
+        commitAll("another collected name")
+        val kept = run(python)
+        git("mv", "tests/test_sums.py", "tests/calc_cases.py")
+        commitAll("a name of a helper")
+        val lost = run(python)
+
+        assertTrue(kept.passed, kept.toString())
+        assertFalse(lost.passed, lost.toString())
+        assertContains(
+            lost.output,
+            "deleted_tests: renamed test file tests/test_calc.py to tests/calc_cases.py, " +
+                "a name that test runners do not collect by default (1 test: test_adds)",
+        )
     }
 
     @Test

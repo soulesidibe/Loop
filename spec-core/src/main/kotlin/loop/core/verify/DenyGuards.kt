@@ -35,7 +35,8 @@ class DenyGuardsLimit(
  * out of the test files loses its tests. The heuristics and their limits are in `docs/spec-decisions.md`:
  *
  * - `deleted_tests`: the test names of every test file of a language, old against new, across the whole diff,
- *   so a test moved to another test file is not a deletion. A deleted test file is named when it held tests.
+ *   so a test moved to another test file is not a deletion. A deleted test file is named when it held tests. A test
+ *   of a file that the runners collect by its name is kept only by such a file, see [TestLanguage.collected].
  * - `added_skips`: a skip line in a file's new text that its old text did not have and no other file lost.
  * - `weaker_assertions`: a file that lost an assertion line, not moved to another file, and added none.
  *
@@ -83,23 +84,46 @@ object DenyGuards {
         val test = reader.test
         val gone = sides.filter { it.oldReader === reader && it.newReader !== reader }
         if (test == null) return gone.map { "deleted test file ${it.file.oldPath}" to it.file.oldPath!! }
+        // The new names in the files that a runner collects by their name, and in the other test files.
         val newNames = Multiset<String>()
-        sides.filter { it.newReader === reader }.forEach { side -> reader.testNames(side.newLines).forEach(newNames::add) }
+        val helperNames = Multiset<String>()
+        sides.filter { it.newReader === reader }.forEach { side ->
+            reader.testNames(side.newLines).forEach((if (side.newCollected) newNames else helperNames)::add)
+        }
+        // A collected file's tests first, so a helper's test does not take the name that keeps one of them.
+        val old = sides.filter { it.oldReader === reader }
+        val removed = HashMap<Sides, List<String>>()
+        old.filter { it.oldCollected }.forEach { side -> removed[side] = reader.testNames(side.oldLines).filterNot(newNames::take) }
+        old.filterNot { it.oldCollected }.forEach { side ->
+            removed[side] = reader.testNames(side.oldLines).filterNot { helperNames.take(it) || newNames.take(it) }
+        }
         val found = mutableListOf<Found>()
-        for (side in sides.filter { it.oldReader === reader }) {
+        for (side in old) {
             val path = side.file.oldPath!!
-            val removed = reader.testNames(side.oldLines).filterNot { newNames.take(it) }
-            if (removed.isEmpty()) continue
-            val tests = "${removed.size} ${plural(removed.size, "test")}: ${removed.joinToString(", ")}"
+            val names = removed.getValue(side)
+            if (names.isEmpty()) continue
+            val tests = "${names.size} ${plural(names.size, "test")}: ${names.joinToString(", ")}"
+            // A name that the helpers gained, and that this collected file lost: its test moved to a helper.
+            val hidden = if (side.oldCollected) names.count(helperNames::take) else 0
+            val renamed = side.file.newPath.takeIf { it != path && side.newReader === reader && !side.newCollected }
+            val where =
+                when (hidden) {
+                    0 -> ""
+                    names.size -> ", now in a test file with $NOT_COLLECTED"
+                    else -> ", $hidden of them now in a test file with $NOT_COLLECTED"
+                }
             val message =
                 when {
-                    side in gone -> "deleted test file $path ($tests)"
-                    else -> "removed ${plural(removed.size, "test")} ${removed.joinToString(", ")} from $path"
+                    hidden > 0 && renamed != null -> "renamed test file $path to $renamed, $NOT_COLLECTED ($tests)"
+                    side in gone -> "deleted test file $path ($tests)$where"
+                    else -> "removed ${plural(names.size, "test")} ${names.joinToString(", ")} from $path$where"
                 }
             found += message to path
         }
         return found
     }
+
+    private const val NOT_COLLECTED = "a name that test runners do not collect by default"
 
     private fun addedSkips(
         reader: Reader,
@@ -177,15 +201,22 @@ object DenyGuards {
         val file: TestFile,
         readers: List<Reader>,
     ) {
-        val oldReader: Reader? = file.oldPath?.let { readerOf(it, readers) }
-        val newReader: Reader? = file.newPath?.takeIf { file.newText != null }?.let { readerOf(it, readers) }
+        private val oldFound: Reader? = file.oldPath?.let { path -> readers.firstOrNull { it.covers(path) } }
+        private val newFound: Reader? =
+            file.newPath?.takeIf { file.newText != null }?.let { path -> readers.firstOrNull { it.covers(path) } }
+        val oldReader: Reader? = oldFound?.let { shared(it, readers) }
+        val newReader: Reader? = newFound?.let { shared(it, readers) }
+
+        /** True when the runners of the side's language collect its path by its name, see [TestLanguage.collected]. */
+        val oldCollected: Boolean = oldFound?.collects(file.oldPath!!) == true
+        val newCollected: Boolean = newFound?.collects(file.newPath!!) == true
         val oldLines: List<String> by lazy { oldReader?.code(file.oldText.orEmpty()).orEmpty() }
         val newLines: List<String> by lazy { newReader?.code(file.newText.orEmpty()).orEmpty() }
 
-        private fun readerOf(
-            path: String,
+        private fun shared(
+            found: Reader,
             readers: List<Reader>,
-        ): Reader? = readers.firstOrNull { it.covers(path) }?.let { found -> readers.first { it.language.readsLike(found.language) } }
+        ): Reader = readers.first { it.language.readsLike(found.language) }
     }
 
     /** One language, its patterns compiled, and how it drops comments before matching. */
@@ -194,12 +225,15 @@ object DenyGuards {
         private val clock: Deadline,
     ) {
         private val files = ProtectedPaths(language.files)
+        private val collected = if (language.collected == language.files) files else ProtectedPaths(language.collected)
         private val stringsAndComments: Regex? = language.stringsAndComments?.let { Regex(it) }
         val test: Regex? = language.test?.let { Regex(it, RegexOption.MULTILINE) }
         val skip: Regex? = language.skip?.let { Regex(it, RegexOption.MULTILINE) }
         val assertion: Regex? = language.assertion?.let { Regex(it, RegexOption.MULTILINE) }
 
         fun covers(path: String): Boolean = files.match(path) != null
+
+        fun collects(path: String): Boolean = collected.match(path) != null
 
         /**
          * The names of the tests in the code [lines], in order: the first group that matched, else the whole match.
