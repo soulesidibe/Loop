@@ -287,6 +287,24 @@ class DenyGuardsTest {
     }
 
     @Test
+    fun `the should matchers of Kotest are assertions in a JUnit file`() {
+        val kotlin = GuardedTestFile(TestLanguage.KOTLIN, kotlinPath)
+
+        kotlin.assertAssertions("sum shouldBe 4")
+        kotlin.assertNoAssertions("val shoulder = 4", "val should = 4")
+    }
+
+    @Test
+    fun `the expect macro of Swift Testing is an assertion`() {
+        GuardedTestFile(TestLanguage.SWIFT, swiftPath).assertAssertions("#expect(add(2, 2) == 4)")
+    }
+
+    @Test
+    fun `the require macro of Swift Testing is an assertion`() {
+        GuardedTestFile(TestLanguage.SWIFT, swiftPath).assertAssertions("let sum = try #require(add(2, 2))")
+    }
+
+    @Test
     fun `removing only a coVerify line is weaker_assertions, replacing another assertion with one is not`() {
         val only = listOf(DenyGuard.WEAKER_ASSERTIONS)
         val verify = "verify { repository.save(4) }"

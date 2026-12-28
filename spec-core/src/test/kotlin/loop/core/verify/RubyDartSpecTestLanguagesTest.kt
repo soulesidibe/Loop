@@ -731,6 +731,11 @@ class RubyDartSpecTestLanguagesTest {
         )
     }
 
+    @Test
+    fun `quick reads the require macro of Swift Testing as an assertion, not as the require of Nimble`() {
+        quick.assertAssertions("let sum = try #require(value)")
+    }
+
     // bounded work
 
     @Test
