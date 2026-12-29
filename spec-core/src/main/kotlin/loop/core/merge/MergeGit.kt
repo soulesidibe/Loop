@@ -75,6 +75,9 @@ internal interface MergeGit {
         commit: String,
         dir: String,
     ): List<String>
+
+    /** Every entry of the work tree of [root] that git ignores or does not track, see [WorkspaceGit.untracked]. */
+    fun untracked(root: Path): List<String>
 }
 
 /** The [MergeGit] of a real workspace, every call through [git]. */
@@ -136,4 +139,6 @@ internal class WorkspaceMergeGit(
         commit: String,
         dir: String,
     ): List<String> = git.files(root, commit, dir)
+
+    override fun untracked(root: Path): List<String> = git.untracked(root)
 }

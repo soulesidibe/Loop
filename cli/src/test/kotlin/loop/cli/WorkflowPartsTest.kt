@@ -811,7 +811,8 @@ class WorkflowPartsTest {
         val lines = parts(pullRequest = pass, workflows = noWorkflow)
 
         assertEquals(
-            "off      CI wait: Loop finds no workflow file that runs for a pull request, so a merge goes on when no run starts. " +
+            "off      CI wait: Loop finds no workflow file that runs for a pull request, so a merge goes on when no run starts, " +
+                "unless the workspace holds an unknown file that git ignores. " +
                 "Fix: add a GitHub Actions workflow for pull requests, then remove ci_no_run.",
             lines["CI wait"],
         )

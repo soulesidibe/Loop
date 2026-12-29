@@ -43,6 +43,7 @@ import loop.core.audit.AttemptAudits
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.MergeCheck
 import loop.core.events.AutoMergeFallback
+import loop.core.events.MergeCheckFinished
 import loop.core.events.MergeCheckStarted
 import loop.core.events.MergeRiskAssessed
 import loop.core.events.MergeRoundSkipped
@@ -65,6 +66,7 @@ import loop.core.workflow.BudgetsConfig
 import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
+import loop.core.workflow.CiNoRun
 import loop.core.workflow.ContextConfig
 import loop.core.workflow.DeliveryConfig
 import loop.core.workflow.DeliveryPolicy
@@ -431,6 +433,7 @@ class AutoMergeOrchestratorTest {
         logOut: (String) -> Unit = {},
         channel: HumanChannel = HumanChannel.NONE,
         commentReaderFor: (WorkflowFile, String) -> RiskReviewer? = { _, _ -> null },
+        checks: CheckRunner = passing,
     ): Orchestrator {
         var next = 0
         val clock = SchedulerClock(testScheduler)
@@ -451,7 +454,7 @@ class AutoMergeOrchestratorTest {
             parked = FakeParkedIssues(),
             redactor = SecretRedactor(),
             secretsOf = { emptyMap() },
-            checkRunnerFor = { passing },
+            checkRunnerFor = { checks },
             waiting = waiting,
             fingerprinter = fingerprinter,
             attemptLedger = ledger,
@@ -927,6 +930,102 @@ class AutoMergeOrchestratorTest {
             assertFellBack(run, "verified", "0 of the 1 hidden checks of the kind passed")
         }
 
+    /**
+     * The project ignores `dist/`, `node_modules/` and `build/`. The worktree of `loop/t-1` holds one verified commit V and
+     * the [untracked] files, which no commit holds. Returns V.
+     */
+    private fun worktreeWith(vararg untracked: String): String {
+        git(project, "init", "-q", "-b", "main")
+        commit(project, ".gitignore", "dist/\nnode_modules/\nbuild/\n")
+        git(project, "worktree", "add", "-q", "-b", "loop/t-1", workspace.toString())
+        commit(workspace, "src/test/kotlin/AppTest.kt", "class AppTest\n")
+        val verified = commit(workspace, "src/main/kotlin/App.kt", "fun app() = 1\n")
+        untracked.forEach { file ->
+            val path = workspace.resolve(file)
+            Files.createDirectories(path.parent)
+            path.writeText("x\n")
+        }
+        return verified
+    }
+
+    @Test
+    fun `condition workspace_only_files, a result whose check passes only on a file that git ignores is not merged`() =
+        runTest {
+            val verified = worktreeWith("dist/clamp.js")
+            val tracker = FakeTracker(listOf(issue("t-1")))
+            val remote = FakeRemote().apply { base = git(project, "rev-parse", "main") }
+            val waiting = FakeWaitingIssues()
+            val sink = FakeSink()
+            val runner =
+                FakeRunner().apply {
+                    onCall =
+                        { ctx ->
+                            ToolRequestQueue(Path.of(checkNotNull(ctx.env["LOOP_TOOL_CONFIG"])).parent).enqueue(ToolRequest.Move("review"))
+                        }
+                }
+            // The check passes only while the ignored file is there: on a checkout of the commit alone it fails.
+            val needsIgnored =
+                CheckRunner { _, cwd, _ ->
+                    val code = if (Files.exists(cwd.resolve("dist/clamp.js"))) 0 else 1
+                    CheckResult(code, timedOut = false, durationMs = 5)
+                }
+            val orchestrator =
+                orchestrator(tracker, remote, waiting, sink, workflow(), reviewer(), FakeLedger(), runner, checks = needsIgnored)
+
+            repeat(4) {
+                orchestrator.tick()
+                testScheduler.advanceUntilIdle()
+            }
+
+            assertEquals(clean(verified), sink.all("verdict").first()["fingerprint"], "the ignored file is in no fingerprint")
+            assertEquals("verified", sink.all("verdict").first()["verdict"])
+            assertEquals(emptyList(), remote.merges, "nothing is merged")
+            val wait = waiting.records.values.single()
+            assertEquals(WaitReason.Approval, wait.reason)
+            assertFalse(wait.approved)
+            assertEquals("workspace_only_files", sink.all(AutoMergeFallback.name).single()["conditions"])
+            val comment =
+                tracker.comments
+                    .last()
+                    .second.text
+            assertContains(comment, "- workspace_only_files: the workspace holds files that git ignores or does not track")
+            assertContains(comment, "the commit does not hold them: dist/")
+        }
+
+    @Test
+    fun `condition workspace_only_files, a file that git ignores falls back also from a stored wait, the file named`() =
+        runTest {
+            val run = autoMerge(worktree = { worktreeWith("dist/clamp.js", "node_modules/a/index.js") })
+
+            assertFellBack(run, "workspace_only_files", "the workspace holds files that git ignores or does not track")
+            assertContains(run.comment, "the commit does not hold them: dist/")
+            assertFalse("node_modules" in run.comment)
+        }
+
+    @Test
+    fun `a result with only dependencies and build output outside the commit merges when the base did not move`() =
+        runTest {
+            val run = autoMerge(worktree = { worktreeWith("node_modules/a/index.js", "build/classes/App.class") })
+
+            assertEquals(1, run.remote.merges.size)
+            assertEquals("up_to_date", run.sink.all(MergeCheckFinished.name).single()["outcome"])
+            assertTrue(run.sink.events.none { it.kind == AutoMergeFallback.name })
+        }
+
+    @Test
+    fun `a result with only dependencies and build output outside the commit merges when the base moved`() =
+        runTest {
+            val run =
+                autoMerge(
+                    worktree = { worktreeWith("node_modules/a/index.js", "build/classes/App.class") },
+                    prepare = { it.base = commit(project, "d.txt", "moved\n") },
+                )
+
+            assertEquals(1, run.remote.merges.size)
+            assertEquals("merged", run.sink.all(MergeCheckFinished.name).single()["outcome"])
+            assertTrue(run.sink.events.none { it.kind == AutoMergeFallback.name })
+        }
+
     /** One auto merge of an attempt whose only verdict holds [data], given the fingerprint the wait delivers. */
     private suspend fun TestScope.autoMergeWithVerdict(data: (String) -> Map<String, String>): Run =
         autoMerge(events = { sha -> { Result.success(listOf(recorded("verdict", data(clean(sha))))) } })
@@ -1336,6 +1435,74 @@ class AutoMergeOrchestratorTest {
         }
 
     // The base moving during the review.
+
+    // workspace_only_files follows CI: only a run of the merged head stands for the files the workspace has and the commit not.
+
+    @Test
+    fun `workspace_only_files, under ci actions a green run of the merged head merges with a file that git ignores`() =
+        runTest {
+            val green = listed(actionsRun("build", "completed", "success"), actionsRun("docs", "completed", "skipped", workflow = 2))
+            val run =
+                autoMerge(
+                    workflow(merge = actions),
+                    prepare = sequence(green, green),
+                    worktree = { worktreeWith("dist/clamp.js") },
+                    ciPolls = 1,
+                )
+
+            assertEquals(1, run.remote.merges.size, run.waiting.records.toString())
+            assertTrue(run.sink.events.none { it.kind == AutoMergeFallback.name })
+        }
+
+    @Test
+    fun `condition workspace_only_files, a head with no Actions run falls back also when ci_no_run is pass`() =
+        runTest {
+            val run =
+                autoMerge(
+                    workflow(merge = actions.copy(ciNoRun = CiNoRun.Pass)),
+                    worktree = { worktreeWith("dist/clamp.js") },
+                    ciPolls = 4,
+                )
+
+            assertEquals("no_run_pass", run.sink.all("ci_finished").single()["outcome"])
+            assertFellBack(run, "workspace_only_files", "the workspace holds files that git ignores or does not track")
+            assertContains(run.comment, "no successful CI run tested the commit, and the commit does not hold them: dist/")
+        }
+
+    @Test
+    fun `condition workspace_only_files, a head whose Actions runs were all skipped falls back`() =
+        runTest {
+            val skipped = listed(actionsRun("build", "completed", "skipped"))
+            val run =
+                autoMerge(
+                    workflow(merge = actions),
+                    prepare = sequence(skipped, skipped),
+                    worktree = { worktreeWith("dist/clamp.js") },
+                    ciPolls = 1,
+                )
+
+            assertFellBack(run, "workspace_only_files", "the workspace holds files that git ignores or does not track")
+        }
+
+    @Test
+    fun `condition workspace_only_files, Actions runs that cannot be read at the gate prove nothing`() =
+        runTest {
+            val run =
+                autoMerge(
+                    workflow(merge = actions.copy(ciNoRun = CiNoRun.Pass)),
+                    prepare =
+                        sequence(
+                            listed(actionsRun("build", "completed", "success")),
+                            Result.failure(IllegalStateException("503 from the provider")),
+                        ),
+                    worktree = { worktreeWith("dist/clamp.js") },
+                    ciPolls = 1,
+                )
+
+            assertTrue(run.fellBack(), "nothing merged")
+            assertEquals("ci", run.sink.all(AutoMergeFallback.name).single()["conditions"])
+            assertContains(run.comment, "- ci: cannot read the Actions runs of the merged head ")
+        }
 
     @Test
     fun `send back 4, a base that moves while the reviewer runs redoes the merge check instead of merging`() =

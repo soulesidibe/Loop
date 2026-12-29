@@ -274,6 +274,7 @@ internal class DeliveryBlock(
             } else {
                 listOf(
                     "# Loop found no workflow file that runs for a pull request, so a merge waits 5 minutes for a run, then goes on.",
+                    "# It waits for you when git ignores a file there that Loop does not know, such as .env or dist/.",
                     "# When you add such a workflow, remove ci_no_run.",
                     "ci: actions",
                     "ci_no_run: pass",

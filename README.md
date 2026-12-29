@@ -385,6 +385,8 @@ After a guess, `--yes` does not turn on auto merge, and one line names the proje
 
 `loop init` reads the workflow files only when the base branch is checked out. When none of them runs for a pull request, `loop init` adds `ci_no_run: pass`. Loop then waits 5 minutes for a run, and merges if none starts. Other checks can still run on GitHub, and a failed check stops the merge. When you add a workflow for pull requests, remove `ci_no_run`.
 
+When no run starts, the result still waits for you if the workspace has an unknown file that git ignores, such as `.env` or `dist/`.
+
 If your base branch needs a review on GitHub, GitHub reports the pull request as `blocked`. Loop then never merges it by itself, and the result waits for you.
 
 To turn off auto merge, write `policy: human` in `WORKFLOW.md`. Loop then merges only after `loop approve`. To change your answer, stop `loop run`, then run `loop init --force`. This command replaces the whole `WORKFLOW.md`, so copy your own changes first.

@@ -36,6 +36,42 @@ class WorkspaceGitTest {
     }
 
     @Test
+    fun `the entries no commit holds are the ignored and the untracked ones, a folder as one line`() {
+        git("init", "-q", "-b", "main")
+        repo.resolve(".gitignore").writeText("dist/\nnode_modules/\n*.log\n")
+        Files.createDirectories(repo.resolve("src"))
+        commit("src/app.js", "one\n", "first")
+        git("add", ".gitignore")
+        git("commit", "-q", "-m", "ignore")
+        Files.createDirectories(repo.resolve("dist")).resolve("clamp.js").writeText("x\n")
+        Files.createDirectories(repo.resolve("node_modules/a/lib")).resolve("index.js").writeText("x\n")
+        repo.resolve("src/debug.log").writeText("x\n")
+        repo.resolve("src/new.js").writeText("x\n")
+        // An ignore rule that is in no diff hides a file too.
+        repo.resolve(".git/info/exclude").writeText("lib/\n")
+        Files.createDirectories(repo.resolve("lib")).resolve("generated.js").writeText("x\n")
+        Files.createDirectories(repo.resolve("empty"))
+
+        val entries = workspaceGit.untracked(repo)
+
+        assertEquals(listOf("dist/", "lib/", "node_modules/", "src/debug.log", "src/new.js"), entries)
+        assertFailsWith<IOException> { workspaceGit.untracked(folder.resolve("home")) }
+    }
+
+    @Test
+    fun `a clean work tree has no entry outside the commit, and the files of the result folder are listed each`() {
+        git("init", "-q", "-b", "main")
+        commit("a.txt", "one\n", "first")
+
+        assertEquals(emptyList(), workspaceGit.untracked(repo))
+
+        Files.createDirectories(repo.resolve(".loop")).resolve("result.json").writeText("{}\n")
+        repo.resolve(".loop/notes.md").writeText("x\n")
+
+        assertEquals(listOf(".loop/notes.md", ".loop/result.json"), workspaceGit.untracked(repo))
+    }
+
+    @Test
     fun `the files changed since a commit are the committed, the uncommitted and the untracked ones`() {
         git("init", "-q", "-b", "main")
         val start = commit("a.txt", "one\n", "first")
