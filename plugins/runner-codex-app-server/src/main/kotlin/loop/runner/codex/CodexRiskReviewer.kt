@@ -26,8 +26,8 @@ import kotlin.time.Duration.Companion.milliseconds
  * exec policy rules check and the env policy (of [hostEnv] the basic names, [allowedEnvNames] and the runtime's, m5-11) are the runner's. Each review asks for
  * the model of the request and runs [CodexAppServerSettings.readOnly]: the thread is on the `read-only` sandbox, every
  * command and file change approval is declined, and the holdout folder of [settings] is refused by the runner's rules.
- * Codex still runs the commands it holds as known safe (`cat`, `rg`, `git diff`, `git show`) without asking, which is
- * all a reviewer reads with; such a read of the holdout folder is not refused, the gap the Codex runner has (m3-20).
+ * Codex still runs the commands it holds as known safe (`cat`, `rg`, and with no sandbox `git diff` or `git show`)
+ * without asking, which is all a reviewer reads with; such a read of the holdout folder is not refused, the gap the Codex runner has (m3-20).
  * No Loop tool is declared, since the review's attempt env is empty. A request with no [RiskReviewRequest.tools], the
  * guard model's (Loop-361), runs [CodexAppServerSettings.noTools]: its thread has no shell, image or web search tool.
  *
