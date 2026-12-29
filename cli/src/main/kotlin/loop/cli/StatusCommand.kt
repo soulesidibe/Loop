@@ -178,9 +178,14 @@ class StatusCommand(
             val line = listOf("run", details, "$next, loop stop stops it at once").filter { it.isNotEmpty() }.joinToString("  ")
             echo("${DRAINING.padEnd(STATE_WIDTH)}$line")
         }
+        // One line for each tracker that does not answer the live run.
+        snapshot.silentTrackers.forEach { silent ->
+            val details = details("since" to seconds(silent.since), "reason" to silent.reason)
+            echo(redact("${TRACKER.padEnd(STATE_WIDTH)}${silent.tracker} does not answer  $details"))
+        }
         val rows = rows(snapshot, project.ids, asked.urls)
         if (rows.isEmpty()) {
-            if (snapshot.hold == null && snapshot.queuePause == null && snapshot.drain == null) {
+            if (snapshot.silentTrackers.isEmpty() && snapshot.hold == null && snapshot.queuePause == null && snapshot.drain == null) {
                 echo("Nothing running, retrying, waiting or parked.")
             }
             return
@@ -690,6 +695,7 @@ class StatusCommand(
             (model?.let { "no window for $it in context.windows or from its runner" } ?: "the runner named no model") +
                 ", so the soft and hard limits do not hold for this session"
 
+        const val TRACKER = "tracker"
         const val STATE_WIDTH = 10
         const val SHORT_ID = 8
 

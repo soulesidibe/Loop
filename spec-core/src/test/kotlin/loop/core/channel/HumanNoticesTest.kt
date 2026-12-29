@@ -59,8 +59,8 @@ class HumanNoticesTest {
         }
 
     private data class Recorded(
-        val issueId: String,
-        val identifier: String,
+        val issueId: String?,
+        val identifier: String?,
         val definition: EventDefinition,
         val data: Map<String, String>,
     )
@@ -72,8 +72,8 @@ class HumanNoticesTest {
     private val recorder =
         object : NoticeRecorder {
             override suspend fun record(
-                issueId: String,
-                identifier: String,
+                issueId: String?,
+                identifier: String?,
                 definition: EventDefinition,
                 data: Map<String, String>,
             ) {
@@ -81,8 +81,8 @@ class HumanNoticesTest {
             }
 
             override fun hookListener(
-                issueId: String,
-                identifier: String,
+                issueId: String?,
+                identifier: String?,
             ): HookListener =
                 object : HookListener {
                     override suspend fun finished(
@@ -94,8 +94,8 @@ class HumanNoticesTest {
                 }
 
             override suspend fun warn(
-                issueId: String,
-                identifier: String,
+                issueId: String?,
+                identifier: String?,
                 reason: String,
             ) {
                 warnings += reason
@@ -579,5 +579,23 @@ class HumanNoticesTest {
                 "guard claude-haiku-4-5 ran, so it was denied for want of an answer; the guard answered approve: low risk",
             shown.single().reason,
         )
+    }
+
+    @Test
+    fun `the notice of a tracker that does not answer names it, runs the hook, and is recorded on no issue`() {
+        val env = folder.resolve("tracker-env.txt")
+        val notices = notices(hook = "env | grep '^LOOP_NOTICE' > '$env'; exit 3", redact = { it.replace("s3cr3t", "[redacted]") })
+
+        runBlocking { notices.trackerUnavailable("gh", "refused s3cr3t", since) }
+
+        assertEquals(
+            "loop run: tracker gh needs you, tracker_unavailable: no answer since 2026-11-25T10:00:00Z: refused [redacted]. Next: loop doctor",
+            TerminalChannel.line(shown.single()),
+        )
+        val lines = env.readText().lines()
+        assertTrue("LOOP_NOTICE_EVENT=tracker_unavailable" in lines && "LOOP_NOTICE_IDENTIFIER=tracker gh" in lines, "$lines")
+        assertTrue("LOOP_NOTICE_COMMAND=loop doctor" in lines, "$lines")
+        assertEquals(listOf(HumanNotified, HookFailed), recorded.map { it.definition })
+        assertTrue(recorded.all { it.issueId == null && it.identifier == null }, "$recorded")
     }
 }

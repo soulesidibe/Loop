@@ -143,6 +143,8 @@ object EventDefinitions {
             RunDrained,
             RunnerHoldStarted,
             RunnerHoldLifted,
+            TrackerUnavailable,
+            TrackerAvailable,
             ClaimReleased,
         )
 

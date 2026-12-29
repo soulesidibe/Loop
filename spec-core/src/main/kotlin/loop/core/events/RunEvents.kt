@@ -212,3 +212,55 @@ object RunnerHoldLifted : EventDefinition("runner_hold_lifted") {
         return "runner available again$held, dispatch resumes"
     }
 }
+
+/**
+ * A tracker did not answer a poll it had answered before, or the first one, run level: none of its issues is read until
+ * it answers. Recorded once when the outage starts, and again, [CHANGED] set, when a later poll fails for another reason,
+ * so the last event holds the last reason. Never once per poll.
+ */
+object TrackerUnavailable : EventDefinition("tracker_unavailable") {
+    const val TRACKER = "tracker"
+    const val REASON = "reason"
+
+    /** When the first failed poll of the outage was. */
+    const val SINCE = "since"
+
+    /** `true` on an event that only gives a new reason of an outage already recorded. */
+    const val CHANGED = "changed"
+
+    override val human = HumanShow.RUN
+    override val sample =
+        mapOf(TRACKER to "gh", REASON to "The tracker answered 401: Bad credentials", SINCE to "2026-12-29T10:02:03Z")
+
+    /** Only the start of an outage gets a line. */
+    override fun humanSentence(
+        data: Map<String, String>,
+        facts: HumanFacts,
+    ): String? =
+        if (data[CHANGED] == "true") {
+            null
+        } else {
+            "tracker ${data[TRACKER]} does not answer, its issues wait until it does: ${data[REASON]}"
+        }
+}
+
+/** The end of the outage of [TrackerUnavailable]: the tracker answered a poll, or left the workflow ([REMOVED]). Run level. */
+object TrackerAvailable : EventDefinition("tracker_available") {
+    const val TRACKER = TrackerUnavailable.TRACKER
+    const val DOWN_MS = "down_ms"
+
+    /** `true` when the outage ended because `WORKFLOW.md` no longer lists the tracker. */
+    const val REMOVED = "removed"
+
+    override val human = HumanShow.RUN
+    override val sample = mapOf(TRACKER to "gh", DOWN_MS to "720000")
+
+    override fun humanSentence(
+        data: Map<String, String>,
+        facts: HumanFacts,
+    ): String {
+        if (data[REMOVED] == "true") return "tracker ${data[TRACKER]} left WORKFLOW.md, Loop no longer reads it"
+        val down = data[DOWN_MS]?.toLongOrNull()?.let { " after ${HumanText.duration(it)}" }.orEmpty()
+        return "tracker ${data[TRACKER]} answers again$down"
+    }
+}

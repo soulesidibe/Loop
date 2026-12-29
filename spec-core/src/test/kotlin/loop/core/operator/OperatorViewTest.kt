@@ -1394,4 +1394,27 @@ class OperatorViewTest {
         assertTrue(view.project("cccc").isFailure)
         assertTrue(view.project("").isFailure)
     }
+
+    @Test
+    fun `a tracker that does not answer is in the status and at the end of the status line`() =
+        runTest {
+            val outage =
+                RecordedEvent(
+                    ts = clock.now(),
+                    projectId = project,
+                    kind = "tracker_unavailable",
+                    runId = live,
+                    data = mapOf("tracker" to "gh", "since" to "2026-11-11T09:00:00Z", "reason" to "refused"),
+                )
+            val source = storeOf(events + outage)
+
+            assertEquals(
+                "Loop: 1 running, 3 waiting for you, \$0.25 of \$2.00 today, tracker gh does not answer",
+                lineView(source = source).line().getOrThrow(),
+            )
+            assertEquals(
+                """[{"tracker":"gh","since":"2026-11-11T09:00:00Z","untrusted":{"reason":"refused"}}]""",
+                view(source = source).status().getOrThrow()["silent_trackers"].toString(),
+            )
+        }
 }

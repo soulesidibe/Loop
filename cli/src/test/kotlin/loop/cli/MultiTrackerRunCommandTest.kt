@@ -284,5 +284,9 @@ class MultiTrackerRunCommandTest {
             result.stderr.lines().any { "event=poll" in it && "outcome=failed" in it && "tracker=gh" in it },
             result.toString(),
         )
+        assertTrue(
+            result.stdout.lines().any { it.startsWith("Tracker gh does not answer: The tracker answered 401") },
+            result.toString(),
+        )
     }
 }

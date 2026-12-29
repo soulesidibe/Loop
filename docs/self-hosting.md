@@ -459,6 +459,20 @@ What you see: `loop status` shows `held      runner unavailable  hold=1 next_pro
 
 The next attempt gets the session brief in its prompt, as after a rotation, and the workspace, its commits and the progress file are where the last attempt left them. When the lost session's last occupancy was below `context.soft_limit`, the claude-code runner (`claude --resume`, m4-46), the Codex runner (`thread/resume`, bl-212) and the acp runner under `preset: agy` (`session/load`, bl-213) resume that session, so the tokens it had read are not spent again. Turn 1 of the attempt file then shows a `loop:` line naming the session it resumes, such as `loop: warning: turn 1 resumes session <id> of an earlier attempt` for claude-code. At or above the soft limit, with no occupancy report, or after a restart of `loop run`, it starts a new session, which rebuilds the context from the brief. A rotation never resumes. A runner plugin opts in by overriding `AgentRunner.resumeSession`, whose default keeps the fresh session. Details in [resume after a network hold](spec-decisions.md#resume-after-a-network-hold-extension-m4-46). A failure after an idle sleep is the same case: the Mac wakes with no network yet, the turn fails with `ENOTFOUND`, and no attempt is spent (bl-156). On 2026-11-16 a 16 minute network loss failed the attempts of bl-117 and m3-07, which is what this rule prevents. Details in [network loss](spec-decisions.md#network-loss-extension-m4-08).
 
+### A tracker that does not answer
+
+A tracker can stop answering during a run: its token expired or was revoked, the network is down, or Loop cannot read the issue folder. Loop then starts no issue of that tracker, and the issues that run or wait stay as they are. The next poll tries again, and the issues of another tracker go on.
+
+What you see:
+
+- `loop status` shows one line for each tracker, with the time of the first failed poll and the last reason: `tracker   gh does not answer  since=2026-12-29T10:02:03Z reason="The tracker answered 401: Bad credentials"`.
+- `loop status --line` ends with `, tracker gh does not answer`.
+- `loop log` shows one line when the tracker stops answering, and one when it answers again.
+- After 2 minutes and 3 failed polls, you get one notice, `tracker_unavailable`, on the `loop run` terminal and through `hooks.on_human_needed`. A shorter outage sends no notice. Loop does not post this notice on GitHub, so the GitHub App does not send it to your phone. Use the hook for that.
+- `loop run --once` names the tracker and the reason. It exits 1 when no tracker answered. When another tracker answered, it runs the issues of that one and exits 0.
+
+What to do: run `loop doctor`, which checks each tracker. When the token expired, make a new one, save it where `tracker.provider.token` reads it, and start `loop run` again. Details in [a tracker that does not answer](spec-decisions.md#a-tracker-that-does-not-answer-extension).
+
 ### Gradle daemons per Attempt
 
 Loop's `WORKFLOW.md` sets one [`agent.env`](spec-decisions.md#agentenv-extension-bl-01) variable (bl-01):

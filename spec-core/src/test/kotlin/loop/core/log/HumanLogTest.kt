@@ -1110,4 +1110,24 @@ class HumanLogTest {
         assertTrue(lines.isNotEmpty(), lines.toString())
         assertTrue(lines.all { it.startsWith("17:02:11  local:m1-13  ") }, lines.toString())
     }
+
+    @Test
+    fun `an outage of a tracker gets one line when it starts and one when it ends, none for a new reason`() {
+        val log = humanLog()
+        val refused = mapOf("tracker" to "gh", "reason" to "The tracker answered 401: Bad credentials")
+
+        log.recorded(event("tracker_unavailable", refused, attempt = null))
+        log.recorded(event("tracker_unavailable", refused + ("reason" to "no network") + ("changed" to "true"), attempt = null))
+        log.recorded(event("tracker_available", mapOf("tracker" to "gh", "down_ms" to "720000"), attempt = null))
+        log.recorded(event("tracker_available", mapOf("tracker" to "gh", "down_ms" to "5", "removed" to "true"), attempt = null))
+
+        assertEquals(
+            listOf(
+                "17:02:11  tracker gh does not answer, its issues wait until it does: The tracker answered 401: Bad credentials",
+                "17:02:11  tracker gh answers again after 12m",
+                "17:02:11  tracker gh left WORKFLOW.md, Loop no longer reads it",
+            ),
+            lines,
+        )
+    }
 }

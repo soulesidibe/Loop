@@ -3,6 +3,7 @@ package loop.cli
 import kotlinx.coroutines.runBlocking
 import loop.api.ProjectId
 import loop.core.operator.LineCounts
+import loop.core.operator.SilentTrackerRow
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -108,5 +109,22 @@ class StatusSnapshotTest {
 
     private companion object {
         const val RUN = "5b2f0c3d-0000-4000-8000-000000000001"
+    }
+
+    @Test
+    fun `a tracker that does not answer is a field of its own, absent when every tracker answers, and an older file still reads`() {
+        runBlocking { writer.tick() }
+        assertTrue("silent_trackers" !in written(), written())
+        assertEquals("Loop: 1 running, 2 waiting for you, \$0.50 of \$2.00 today", StatusSnapshots.fresh(files.statusFile, RUN, now))
+
+        val silent = SilentTrackerRow("gh", now, "refused secret")
+        counts = counts.map { it.copy(silentTrackers = listOf(silent)) }
+        runBlocking { writer.tick() }
+
+        assertTrue(""""silent_trackers":[{"tracker":"gh","since":"$now","reason":"refused [redacted]"}]""" in written(), written())
+        assertEquals(
+            "Loop: 1 running, 2 waiting for you, \$0.50 of \$2.00 today, tracker gh does not answer",
+            StatusSnapshots.fresh(files.statusFile, RUN, now),
+        )
     }
 }

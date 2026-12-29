@@ -158,6 +158,8 @@ import loop.core.events.ToolRequestDropped
 import loop.core.events.ToolRequestEvent
 import loop.core.events.ToolRequestFailed
 import loop.core.events.Tracker
+import loop.core.events.TrackerAvailable
+import loop.core.events.TrackerUnavailable
 import loop.core.events.TurnCompleted
 import loop.core.events.TurnEvent
 import loop.core.events.TurnFailed
@@ -197,6 +199,7 @@ import loop.core.trackers.Followups
 import loop.core.trackers.IssueIdDisplay
 import loop.core.trackers.NamespacedId
 import loop.core.trackers.TrackerPoll
+import loop.core.trackers.TrackerRead
 import loop.core.trackers.TrackerSlots
 import loop.core.verify.AcceptanceCriteria
 import loop.core.verify.AcceptanceCriterion
@@ -361,6 +364,10 @@ data class TickResult(
      * them. Null when the poll stopped before it filtered them: a failed preflight, no tracker answered, a hold.
      */
     val leftOut: Map<String, List<LeftOutIssue>>? = null,
+    /** Why each tracker that did not answer the poll failed, by tracker id, one redacted line each. */
+    val silentTrackers: Map<String, String> = emptyMap(),
+    /** True when no tracker answered the poll, so the tick read no issue. */
+    val noTrackerAnswered: Boolean = false,
 )
 
 /**
@@ -1006,6 +1013,9 @@ class Orchestrator(
     /** bl-39: the run level hold of a runner that cannot reach its model; it gates every dispatch. */
     private val hold = RunnerHold(clock)
 
+    /** The trackers that do not answer the polls. */
+    private val outages = TrackerOutages(clock)
+
     /** m4-46: whether the next attempt of an issue the hold took resumes its last session. */
     private val networkResume = NetworkResume()
 
@@ -1155,6 +1165,12 @@ class Orchestrator(
      */
     private val issueBases = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    /** What the poll of this tick gave, null when the tick stopped before it. */
+    private var lastPoll: TrackerRead? = null
+
+    /** True when the tracker of [issueId] did not answer this tick's poll: its issue is missing from it, not gone. */
+    private fun unread(issueId: String): Boolean = lastPoll?.answered(issueId) == false
+
     /** The last `candidate_skipped` reason recorded per issue id, so an unchanged skip is recorded once. */
     private val lastSkipReasons = mutableMapOf<String, String>()
 
@@ -1199,6 +1215,8 @@ class Orchestrator(
                 attempts = attempts,
                 brokenAttempts = results.size - attempts.size,
                 leftOut = dispatched.leftOut,
+                silentTrackers = lastPoll?.failures.orEmpty().mapValues { TrackerOutages.reasonOf(it.value, redactor::redact) },
+                noTrackerAnswered = lastPoll?.nothingAnswered == true,
             )
         }
 
@@ -1218,6 +1236,7 @@ class Orchestrator(
      */
     private suspend fun dispatch(scope: CoroutineScope): Dispatched {
         retriesFired = false
+        lastPoll = null
         // op-11: each comment thread is read at most once per tick.
         tickThreads.clear()
         // Spec 8.1 and 16.2: before the preflight, so a broken WORKFLOW.md still stops what the tracker ended.
@@ -1232,9 +1251,8 @@ class Orchestrator(
         // m4-13: each tracker polled with its own active states; one that fails is skipped this tick, the others go on.
         endedSincePoll.clear()
         val polled = trackers.poll(effective.trackers)
-        polled.failures.forEach { (id, error) ->
-            log.log(LogLevel.ERROR, "poll", LogOutcome.FAILED, pollContext, fields = mapOf("tracker" to id), reason = error.describe())
-        }
+        lastPoll = polled
+        followOutages(polled)
         if (polled.nothingAnswered) return Dispatched(candidates = 0, attempts = emptyList())
         val issues = polled.issues
         // m2-02: a restart dispatches nothing before the stored retry queue is back.
@@ -1539,7 +1557,7 @@ class Orchestrator(
         issues: List<Issue>,
         missing: Map<String, List<String>>,
     ) {
-        bounced.retainAll(missing.keys)
+        bounced.retainAll { it in missing || unread(it) }
         for (issue in issues) {
             if (issue.labels.any { it.normalized() == NEEDS_INFO_LABEL } || !bounced.add(issue.id)) continue
             val context = pollContext.copy(issueId = issue.id, issueIdentifier = issue.identifier)
@@ -1571,6 +1589,50 @@ class Orchestrator(
                 },
             )
         }
+    }
+
+    /**
+     * Follows the trackers that did not answer the poll [read]: each gets its log line, the start, the new reason and the
+     * end of an outage are recorded, never each poll, and the human is told once per outage that lasts.
+     */
+    private suspend fun followOutages(read: TrackerRead) {
+        val reasons = read.failures.mapValues { TrackerOutages.reasonOf(it.value, redactor::redact) }
+        for ((id, reason) in reasons) {
+            log.log(LogLevel.ERROR, "poll", LogOutcome.FAILED, pollContext, fields = mapOf("tracker" to id), reason = reason)
+        }
+        val change = outages.polled(reasons)
+        for (outage in change.started + change.changed) {
+            recordRunEvent(
+                TrackerUnavailable,
+                mapOfNotNull(
+                    TrackerUnavailable.TRACKER to outage.tracker,
+                    TrackerUnavailable.REASON to outage.reason,
+                    TrackerUnavailable.SINCE to outage.since.toString(),
+                    TrackerUnavailable.CHANGED to "true".takeIf { outage in change.changed },
+                ),
+            )
+        }
+        for (outage in change.ended) {
+            val removed = effective.trackers.entry(outage.tracker) == null
+            recordRunEvent(
+                TrackerAvailable,
+                mapOfNotNull(
+                    TrackerAvailable.TRACKER to outage.tracker,
+                    TrackerAvailable.DOWN_MS to (clock.now() - outage.since).inWholeMilliseconds.toString(),
+                    TrackerAvailable.REMOVED to "true".takeIf { removed },
+                ),
+            )
+        }
+        for (outage in change.due) notices.trackerUnavailable(outage.tracker, outage.reason, outage.since)
+    }
+
+    /** Records an event of the run, about no issue; a sink failure is logged. */
+    private suspend fun recordRunEvent(
+        definition: EventDefinition,
+        data: Map<String, String>,
+    ) {
+        val event = definition.event(ts = clock.now(), projectId = projectId, runId = runId, data = data)
+        log.guardSink(sinkName, pollContext) { sink.record(event).getOrThrow() }
     }
 
     /** Records an issue level event outside any attempt; a sink failure is logged. */
@@ -1712,14 +1774,15 @@ class Orchestrator(
     private suspend fun recordSkips(skips: Map<Issue, String>) {
         val byId = skips.mapKeys { it.key.id }
         // Loop-221: a base skip that ended, the issue no longer skipped at all, is said, so `loop status` drops its line.
-        for ((issue, reason) in baseSkips.filterKeys { it !in byId }.values) {
+        // An issue whose tracker did not answer keeps its skip: it left nothing.
+        for ((issue, reason) in baseSkips.filterKeys { it !in byId && !unread(it) }.values) {
             recordIssueEvent(issue, CandidateSkipEnded, mapOf(CandidateSkipEnded.REASON to redactor.redact(reason)))
         }
-        baseSkips.clear()
+        baseSkips.keys.retainAll { it !in byId && unread(it) }
         for ((issue, reason) in skips) {
             if (reason.substringBefore(' ') in IssueBase.SKIP_REASONS) baseSkips[issue.id] = issue to reason
         }
-        lastSkipReasons.keys.retainAll(byId.keys)
+        lastSkipReasons.keys.retainAll { it in byId || unread(it) }
         for ((issue, reason) in skips) {
             if (lastSkipReasons[issue.id] == reason) continue
             lastSkipReasons[issue.id] = reason
