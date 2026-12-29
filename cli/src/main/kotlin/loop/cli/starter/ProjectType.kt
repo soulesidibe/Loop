@@ -22,7 +22,8 @@ internal enum class IosUiTestMode(
 
 /**
  * A type of project that `loop init` knows, such as Gradle or a Swift package. A new type is one file with an object of
- * this interface, one line in [PROJECT_TYPES] and one test file: no other code of `loop init` names a type.
+ * this interface, one line in [PROJECT_TYPES], its name in [PROJECT_TYPE_NAMES] and one test file: no other code of
+ * `loop init` names a type.
  */
 internal fun interface ProjectType {
     /**
@@ -31,6 +32,12 @@ internal fun interface ProjectType {
      * with several tools, such as npm, pnpm and yarn, chooses between them here.
      */
     fun check(folder: ProjectFolder): StarterCheck?
+
+    /**
+     * Whether [folder] holds a project of this type with something to test, for [typesWithNoCheck]. A type overrides it
+     * when its files say that there is no test, or when it gives way to a later type with its tests.
+     */
+    fun hasTests(folder: ProjectFolder): Boolean = folder.checkOf(this) != null
 }
 
 /** The check `loop init` offers, with all that the type of the project changes in the workflow and in the last lines. */
@@ -68,6 +75,8 @@ internal class StarterCheck(
     val afterCreateHook: String? = null,
     /** Extra prompt paragraphs added to `WORKFLOW.md` for this check (such as `run_ui_tests` guidance). */
     val promptNotes: List<String> = emptyList(),
+    /** Whether the user typed [command] in place of the one that init proposed, so the user chose what it tests. */
+    val fromUser: Boolean = false,
 ) {
     /** True when this check runs a real command or `ios_ui_test` check (false for a failing placeholder). */
     val hasCheck: Boolean get() = command != null || iosUiTest != null
@@ -99,6 +108,7 @@ internal class StarterCheck(
             noAutoMerge = noAutoMerge ?: XcodeProject.noAutoMerge(command, folder),
             typeFiles = typeFiles,
             unbuilt = unbuilt,
+            fromUser = true,
         )
     }
 
@@ -150,6 +160,7 @@ internal class StarterCheck(
             iosPlan = iosPlan,
             afterCreateHook = afterCreateHook,
             promptNotes = promptNotes,
+            fromUser = fromUser,
         )
 
     companion object {

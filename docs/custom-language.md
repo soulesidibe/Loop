@@ -30,7 +30,7 @@ An empty answer is always safe. You can add the part to `WORKFLOW.md` later.
 
 At the end, `loop init` asks about auto merge on macOS. If you agree and Loop reads no test, auto merge is held. Each result waits for you until you set up [the test patterns](#4-the-test-patterns). Then [protect your build file](#protect-your-build-file).
 
-`loop init --yes` asks nothing and writes no example. On macOS, it turns on auto merge, unless you add `--no-auto-merge`. It also asks nothing more when its input is not a terminal. On Linux, there is no sandbox, so parts 2 and 3 do not apply.
+`loop init --yes` asks nothing and writes no example. On macOS, it turns on auto merge, unless you add `--no-auto-merge` or `loop init` [had to guess](../README.md#the-auto-merge-question). It also asks nothing more when its input is not a terminal. On Linux, there is no sandbox, so parts 2 and 3 do not apply.
 
 ## 1. The check command
 

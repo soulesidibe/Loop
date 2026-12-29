@@ -32,3 +32,37 @@ internal fun ProjectFolder.hasLaterType(
         val check = checkOf(later)
         check != null && (!tested || check.hasCheck)
     }
+
+/** Each type of [PROJECT_TYPES] as a sentence of `loop init` names it, before the word project. */
+internal val PROJECT_TYPE_NAMES: Map<ProjectType, String> =
+    mapOf(
+        AndroidProject to "Android",
+        GradleProject to "Gradle",
+        MavenProject to "Maven",
+        NodeProject to "Node",
+        DenoProject to "Deno",
+        GoProject to "Go",
+        RustProject to "Rust",
+        PythonProject to "Python",
+        PhpProject to "PHP",
+        DotNetProject to ".NET",
+        SwiftProject to "Swift",
+        XcodeProject to "Xcode",
+        RubyProject to "Ruby",
+        DartProject to "Dart",
+        CMakeProject to "CMake",
+    )
+
+/**
+ * The names of the types with tests in this folder other than the first one, whose check alone `loop init` writes: no
+ * check runs these tests. A type before the first one gave way to it, see [ProjectType.hasTests]. Not Gradle after
+ * Android, which is one build. Not Xcode: a type that can hold an Xcode project protects its files and says what the
+ * check does not build, see [XcodeProject.protectMixed].
+ */
+internal fun ProjectFolder.typesWithNoCheck(): List<String> {
+    val first = PROJECT_TYPES.firstOrNull { checkOf(it) != null } ?: return emptyList()
+    return PROJECT_TYPES
+        .filterNot { it == first || it == XcodeProject || (first == AndroidProject && it == GradleProject) }
+        .filter { it.hasTests(this) }
+        .map { PROJECT_TYPE_NAMES[it] ?: "second" }
+}

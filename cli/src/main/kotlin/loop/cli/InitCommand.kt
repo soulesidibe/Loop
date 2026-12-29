@@ -27,6 +27,7 @@ import loop.cli.starter.isMachO
 import loop.cli.starter.joinedWith
 import loop.cli.starter.tokenPermissions
 import loop.cli.starter.toolFolders
+import loop.cli.starter.typesWithNoCheck
 import loop.cli.starter.underHome
 import loop.cli.starter.yamlComment
 import loop.cli.starter.yamlEscaped
@@ -77,7 +78,11 @@ class InitCommand(
     /** What the setup of a GitHub App reaches; tests give a fake GitHub and browser. */
     private val gitHubApp: GitHubAppTools = GitHubAppTools(),
 ) : GuardedCommand("init", host) {
-    private val yes by option("--yes", "-y", help = "Take every default, ask nothing. On macOS, this turns on auto merge").flag()
+    private val yes by option(
+        "--yes",
+        "-y",
+        help = "Take every default, ask nothing. On macOS, this turns on auto merge, unless loop init had to guess",
+    ).flag()
 
     private val force by option("--force", help = "Replace an existing WORKFLOW.md").flag()
 
@@ -264,7 +269,10 @@ class InitCommand(
         return choose(question, listOf(StarterDelivery.HUMAN, StarterDelivery.PULL_REQUEST), StarterDelivery.HUMAN) { it.word }
     }
 
-    /** Who merges: Loop after a yes to [AutoMergeQuestion], else the user, on GitHub when the repository is there. */
+    /**
+     * Who merges: Loop after a yes to [AutoMergeQuestion], else the user, on GitHub when the repository is there. After a
+     * guess of init, see [AutoMergeQuestion.guesses], only a typed yes turns auto merge on: `--yes` and Return do not.
+     */
     private fun askAutoMerge(
         found: StarterFound,
         tracker: StarterTracker,
@@ -288,20 +296,34 @@ class InitCommand(
                     "Auto merge is off: Loop cannot tell your main branch. Check out a branch, then run loop init --force."
                 else -> null
             }
+        // The user chose what a typed command tests.
+        val types = if (check.fromUser) emptyList() else found.untestedTypes
+        val guesses = AutoMergeQuestion.guesses(types, base.takeIf { found.baseGuessed }, found.remote, yes)
         val on =
-            if (reason != null || repo == null || base == null) {
-                reason?.let(page::warn)
-                false
-            } else {
-                agrees(AutoMergeQuestion(repo, base, tracker, runner, check, found.tests, found.workflows))
+            when {
+                reason != null || repo == null || base == null -> {
+                    reason?.let(page::warn)
+                    false
+                }
+                yes && guesses.isNotEmpty() -> {
+                    guesses.forEach(page::warn)
+                    false
+                }
+                else -> agrees(AutoMergeQuestion(repo, base, tracker, runner, check, found.tests, found.workflows), guesses)
             }
         if (on && found.tests.languages.isEmpty()) AutoMergeQuestion.HELD.forEach(page::warn)
         page.gap()
         return if (on) StarterDelivery.AUTO_MERGE else off
     }
 
-    /** Whether the user lets Loop merge by itself, asked once the whole text is printed. `--yes` is a yes. */
-    private fun agrees(autoMerge: AutoMergeQuestion): Boolean {
+    /**
+     * Whether the user lets Loop merge by itself, asked once the whole text is printed. `--yes` is a yes. With [guesses],
+     * their lines come before the question, and its default answer is no.
+     */
+    private fun agrees(
+        autoMerge: AutoMergeQuestion,
+        guesses: List<String>,
+    ): Boolean {
         page.text(autoMerge.text(), titled = true, risk = AutoMergeQuestion.RISK)
         if (yes) {
             page.say("Auto merge is on, because --yes agrees to it. To keep it off, run loop init --force --yes --no-auto-merge.")
@@ -310,9 +332,11 @@ class InitCommand(
         val typed = typed()
         // A Return that was typed ahead answers nothing the person read.
         if (typed) dropTypedAhead()
+        guesses.forEach(page::warn)
+        val sure = guesses.isEmpty()
         while (true) {
-            page.ask(autoMerge.question, "yes")
-            when (val answer = AutoMergeQuestion.answer(readAnswer(), typed)) {
+            page.ask(autoMerge.question, if (sure) "yes" else "no")
+            when (val answer = AutoMergeQuestion.answer(readAnswer(), typed && sure)) {
                 AutoMergeAnswer.Yes -> return true
                 is AutoMergeAnswer.No -> {
                     answer.reason?.let(page::warn)
@@ -704,6 +728,13 @@ internal class StarterFound(
     val workflows: ActionsWorkflows = ActionsWorkflows(emptyList(), emptyList()),
     /** The `user.name` and `user.email` that git has here, read only for a check whose sandbox needs them, else null. */
     val gitIdentity: GitIdentity? = null,
+    /** The other types of project at the top of the folder with tests, which [check] does not run, see [typesWithNoCheck]. */
+    val untestedTypes: List<String> = emptyList(),
+    /**
+     * Whether [baseBranch] is a guess: the fetched `main` or `master` of [remote], which has no recorded default branch,
+     * when it is not the current branch. On a detached HEAD, it is a guess too.
+     */
+    val baseGuessed: Boolean = false,
 ) {
     companion object {
         fun read(
@@ -718,7 +749,8 @@ internal class StarterFound(
             val isTop = top != null && top == runCatching { folder.toRealPath() }.getOrNull()
             val hasCommit = isTop && git.run("rev-parse", "--verify", "--quiet", "HEAD") != null
             val remote = if (isTop) remoteOf(git) else null
-            val fetchedBranch = if (isTop) fetchedBranchOf(git, remote) else null
+            val recordedBranch = if (isTop) recordedBranchOf(git, remote) else null
+            val fetchedBranch = recordedBranch ?: if (isTop) fetchedMainOf(git, remote) else null
             val currentBranch = if (isTop) git.run("symbolic-ref", "--quiet", "--short", "HEAD") else null
             val tests =
                 if (isTop && InitCommand.isMac(host)) {
@@ -727,7 +759,8 @@ internal class StarterFound(
                     ProjectTests.NONE
                 }
             val baseBranch = fetchedBranch ?: currentBranch
-            val check = checkOf(ProjectFolder(folder, host, iosRuntimes, tool))
+            val project = ProjectFolder(folder, host, iosRuntimes, tool)
+            val check = checkOf(project)
             return StarterFound(
                 gitHubRepo = remote?.let { git.run("remote", "get-url", "--", it) }?.let(::gitHubRepoOf),
                 gitRepository = hasCommit,
@@ -746,6 +779,8 @@ internal class StarterFound(
                         else -> ActionsWorkflows.UNKNOWN
                     },
                 gitIdentity = if (check.sandbox.gitIdentity) gitIdentityOf(git) else null,
+                untestedTypes = project.typesWithNoCheck(),
+                baseGuessed = recordedBranch == null && fetchedBranch != null && fetchedBranch != currentBranch,
             )
         }
 
@@ -772,11 +807,8 @@ internal class StarterFound(
                 else -> MAIN_BRANCHES.firstOrNull { git.exists("refs/heads/$it") }
             }
 
-        /**
-         * The default branch of [remote] as the last clone or `git remote set-head` recorded it, else its fetched `main`
-         * or `master`, or null.
-         */
-        private fun fetchedBranchOf(
+        /** The default branch of [remote] as the last clone or `git remote set-head` recorded it, or null. */
+        private fun recordedBranchOf(
             git: GitReader,
             remote: String?,
         ): String? =
@@ -785,8 +817,13 @@ internal class StarterFound(
                     .run("symbolic-ref", "--quiet", "${refs}HEAD")
                     ?.takeIf { it.startsWith(refs) }
                     ?.removePrefix(refs)
-                    ?: MAIN_BRANCHES.firstOrNull { git.exists("$refs$it") }
             }
+
+        /** The fetched `main` or `master` of [remote], tried when git recorded no default branch, or null. */
+        private fun fetchedMainOf(
+            git: GitReader,
+            remote: String?,
+        ): String? = remote?.let { name -> MAIN_BRANCHES.firstOrNull { git.exists("refs/remotes/$name/$it") } }
 
         private fun GitReader.exists(ref: String): Boolean = run("rev-parse", "--verify", "--quiet", ref) != null
 

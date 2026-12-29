@@ -12,7 +12,7 @@ Each issue gets its own workspace, on its own branch. `loop init` writes the fir
 
 - **By default:** one check command. On Linux, also your approval before Loop delivers.
 - **By default on macOS:** also the sandbox, acceptance commands, protected paths, and the test guards when Loop finds tests that it can read.
-- **If you agree in `loop init` on macOS:** auto merge of low risk changes, with the merge risk assessment. `--yes` also agrees. If you do not agree, Loop opens a pull request after your approval.
+- **If you agree in `loop init` on macOS:** auto merge of low risk changes, with the merge risk assessment. `--yes` also agrees, unless `loop init` had to guess. If you do not agree, Loop opens a pull request after your approval.
 - **You add:** holdout checks. On Linux, you also add acceptance commands, protected paths and test guards. Keep auto merge off on Linux, because the agent is not in a sandbox there.
 
 See [verification](#verification) and [delivery](#delivery) for each part.
@@ -304,7 +304,7 @@ loop init
 
 `loop init` asks up to four questions, and one more with the `github` tracker. It skips a question when the folder leaves one choice only. For an Xcode project on macOS, it can also ask for the scheme and the UI test mode. The first three have a default that `loop init` reads from the folder.
 
-`--yes` takes every default. On macOS, `--yes` also turns on auto merge. To keep auto merge off, use `loop init --yes --no-auto-merge`.
+`--yes` takes every default. On macOS, `--yes` also turns on auto merge, unless `loop init` [had to guess](#the-auto-merge-question). To keep auto merge off, use `loop init --yes --no-auto-merge`.
 
 - **The tracker:** `github`, the issues of the repository, when the git remote is on GitHub. Otherwise `files`, one Markdown file per issue under `.loop/issues/`.
 - **The runner:** from the agent CLIs on your `PATH`, `claude` (`claude-code`), then `codex` (`codex-app-server`), then `agy` (`acp` with `preset: agy`).
@@ -332,7 +332,7 @@ loop init
   The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
 - **Who merges:** on macOS, `loop init` asks if Loop can merge low risk changes by itself, see [the auto merge question](#the-auto-merge-question). On Linux, it asks for the delivery: human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. On Linux, `loop init` never turns on auto merge.
 
-  The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch. When the GitHub remote is not named `origin`, `loop init` also writes its name in `delivery.pull_request.remote`.
+  The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch. A fetched `main` or `master` that is not the current branch is a guess. After a guess, `loop init` does not turn on auto merge by default. When the GitHub remote is not named `origin`, `loop init` also writes its name in `delivery.pull_request.remote`.
 
 - **GitHub notifications:** with the `github` tracker and at a terminal, `loop init` asks last if GitHub should notify you when Loop needs you. On yes, `loop init` makes a [GitHub App of your own](docs/github-app.md) and writes its settings. `loop init` first explains what you do on GitHub, and opens the page when you press Enter. There, you click **Create GitHub App** and **Install**. On no, Loop posts with your token, and GitHub does not notify you. With `--yes`, `loop init` does not ask. It uses the token, or keeps the GitHub App of the file that `--force` replaces.
 
@@ -358,7 +358,7 @@ On macOS, `loop init` first explains the sandbox. Before the auto merge question
 | `no` | `delivery.policy: human`, with a pull request after `loop approve`. You merge it on GitHub |
 | An empty line from a script, or no answer | The same as `no` |
 
-`--yes` prints the same text and agrees. `--no-auto-merge` keeps auto merge off, with no question.
+`--yes` prints the same text and agrees, unless `loop init` had to guess. After a guess, `--yes` prints one line for each guess in place of this text, and auto merge stays off, see below. `--no-auto-merge` keeps auto merge off, with no question.
 
 `loop init` does not ask, and auto merge stays off, in these cases:
 
@@ -375,6 +375,13 @@ In another project that also has an Xcode project, such as `ios/App.xcodeproj`, 
 A change to an `.xcodeproj`, an `.xcworkspace` or one of these files then waits for you. `loop init` looks for Xcode projects in the first five levels of folders. It does not look in the folders of dependencies and build outputs. For a deeper project, add its folder to `extra_protected_paths`. If you set an `xcodebuild` command in `WORKFLOW.md` later, turn off auto merge.
 
 When you agree but Loop finds no test that it can read, auto merge is held. Each result waits for you until you turn on `guards.deny` in `WORKFLOW.md`. A comment in the file says how.
+
+`loop init` makes a guess in two cases:
+
+- The top of the folder has a second project type, for example a `go.mod` and a `pyproject.toml` with Python tests. `loop init` writes the check of one type only, thus no check tests the other type. A Node, Deno, Python or .NET project with nothing to test does not count, for example a `package.json` with no `test` script. If you type a check command that is not the proposed one, you decide what the check tests. Then the second type is not a guess.
+- git has no record of the default branch of the remote. `loop init` then takes the fetched `main` or `master`. This is a guess only when that branch is not the current branch, or on a detached `HEAD`.
+
+After a guess, `--yes` does not turn on auto merge, and one line names the project type or the branch. Without `--yes`, `loop init` still asks, but the default answer is `no`. Only a typed `yes` turns on auto merge. For a second project type, run `loop init --force` and type a check command that tests both types. For the branch, run `git remote set-head origin --auto`, then run `loop init --force`.
 
 `loop init` reads the workflow files only when the base branch is checked out. When none of them runs for a pull request, `loop init` adds `ci_no_run: pass`. Loop then waits 5 minutes for a run, and merges if none starts. Other checks can still run on GitHub, and a failed check stops the merge. When you add a workflow for pull requests, remove `ci_no_run`.
 
@@ -724,7 +731,7 @@ For more:
 | `loop keychain set <service> [WORKFLOW.md]` | Read a token from standard input and store it in Loop's keychain file, for `keychain:<service>` references in `WORKFLOW.md`. At a terminal, it first says which fine grained GitHub token to make. Then it names the keys of the workflow (`./WORKFLOW.md` by default) that already reference the service, or prints an example line. |
 | `loop keychain list` | Print the service of each item in Loop's keychain file, one per line, sorted, never a value. |
 | `loop keychain remove <service>` | Delete every item of a service from Loop's keychain file. |
-| `loop init [--yes] [--no-auto-merge] [--force]` | Write a commented starter `WORKFLOW.md` in the current folder, then run `loop doctor` on it. It asks for the tracker, the runner and the check command, with defaults read from the folder. Then it asks about auto merge on macOS, or for the delivery on Linux. For a tool that it does not know, it also asks for the package hosts and the cache. `--yes` takes all the defaults, and on macOS this turns on auto merge. `--no-auto-merge` keeps it off. Refuses to replace an existing `WORKFLOW.md` without `--force`. |
+| `loop init [--yes] [--no-auto-merge] [--force]` | Write a commented starter `WORKFLOW.md` in the current folder, then run `loop doctor` on it. It asks for the tracker, the runner and the check command, with defaults read from the folder. Then it asks about auto merge on macOS, or for the delivery on Linux. For a tool that it does not know, it also asks for the package hosts and the cache. `--yes` takes all the defaults. On macOS, this turns on auto merge, unless `loop init` had to guess. `--no-auto-merge` keeps it off. Refuses to replace an existing `WORKFLOW.md` without `--force`. |
 | `loop doctor [WORKFLOW.md]` | Check Loop and its Java, `git` and `gh`, the `keychain:` and `$NAME` secrets, the workflow, the free disk and `caffeinate`. For the workflow, it runs the startup checks of `loop run` and one read only request per tracker. For a `github` tracker, it also checks that each label of its `required_labels` exists on the repository. With `guards.deny`, it shows how many tests the test guards find for each language. It warns when the project has tests in a language that the guards do not read. It also warns when `guards.base` is not a commit of the repository. It prints `ok`, `warn` or `fail` per check, with the fix. Then it prints [the parts of Loop that are on and off](docs/self-hosting.md#the-parts-that-are-on-and-off). Changes nothing; exits 1 when a check fails. |
 | `loop install --repo=<dir> <dest>` | Install this build outside the source repository (hidden from `loop --help`, driven by `./gradlew installLoop`). |
 
