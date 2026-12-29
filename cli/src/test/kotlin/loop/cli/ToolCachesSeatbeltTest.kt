@@ -241,7 +241,8 @@ class ToolCachesSeatbeltTest {
         environment: Map<String, String> = env,
     ): String {
         val folders = mapOf("T" to userTemp.toString(), "C" to userCache.toString())
-        val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), cwd, environment + folders), profile, recordDenials = false)
+        val command = SandboxCommand(listOf("/bin/sh", "-c", script), cwd, environment + folders)
+        val wrapped = sandbox.wrap(command, profile, recordDenials = false)
         try {
             val builder =
                 ProcessBuilder(wrapped.argv)
