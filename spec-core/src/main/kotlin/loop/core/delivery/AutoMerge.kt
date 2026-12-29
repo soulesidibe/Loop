@@ -347,7 +347,7 @@ object AutoMerge {
         return reasons.joinToString(", and ").ifEmpty { null }
     }
 
-    private fun withNoCommand(count: Int): String =
+    internal fun withNoCommand(count: Int): String =
         if (count == 1) "1 acceptance criterion has no command" else "$count acceptance criteria have no command"
 
     /**
@@ -638,7 +638,7 @@ object AutoMerge {
     private fun criterion(text: String): String = RequestComments.inert(cutLine(text))
 
     /** [text] as one printable line, cut to [ITEM_MAX] characters. */
-    private fun cutLine(text: String): String {
+    internal fun cutLine(text: String): String {
         val line = PrintableText.oneLine(text)
         val cut = PrintableText.cut(line, ITEM_MAX)
         return if (cut.length < line.length) "$cut..." else line
@@ -646,7 +646,7 @@ object AutoMerge {
 
     private fun short(sha: String): String = sha.take(SHORT_SHA)
 
-    private const val SHOWN = 10
+    internal const val SHOWN = 10
     private const val ITEM_MAX = 200
 
     /** What the build of a .NET project leaves beside its project file. */

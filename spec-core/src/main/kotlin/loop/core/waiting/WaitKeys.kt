@@ -28,6 +28,12 @@ object WaitKeys {
     const val JUDGMENT_CALLS: String = "judgment_calls"
 
     /**
+     * The data key of the text of the first judgment calls of an approval wait, redacted, one per line, which a person is
+     * shown to judge. Absent when there is none and on a wait that an older Loop stored.
+     */
+    const val UNPROVED_CRITERIA: String = "unproved_criteria"
+
+    /**
      * The data key of the scale of the verified result of an approval wait (op-17), [DiffScale.wire], shown in its
      * anchor. Absent when git could not count it, for a plain kind and on a wait stored before op-17.
      */

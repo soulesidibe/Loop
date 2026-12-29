@@ -149,6 +149,7 @@ class ApproveCommand(
             val since = approved.since.toString().take(SECONDS_PREFIX) + "Z"
             echo("Approved ${ids.name(approved.issueId, approved.identifier)}, waiting since $since. ${outcome(to, mergeTo)}.")
             location(workflow, approved, found)?.let { echo(it) }
+            approved.unproved.terminal().forEach { echo(redact(it)) }
         }
     }
 
