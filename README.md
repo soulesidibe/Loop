@@ -358,7 +358,7 @@ A change to an `.xcodeproj`, an `.xcworkspace` or one of these files then waits 
 
 When you agree but Loop finds no test that it can read, auto merge is held. Each result waits for you until you turn on `guards.deny` in `WORKFLOW.md`. A comment in the file says how.
 
-`loop init` reads the workflow files only when the base branch is checked out. When none of them runs for a pull request, `loop init` adds `ci_no_run: pass`. Loop then waits 5 minutes for a run, and merges if none starts. Other checks can still run on GitHub, and a failed check stops the merge. When you add a workflow for pull requests, remove `ci_no_run`.
+`loop init` reads the workflow files only when the base branch is checked out. When none of them runs for a pull request, `loop init` adds `ci_no_run: pass`. Loop then waits 5 minutes for a run, and merges if none starts. But if the workspace has an unknown file that git ignores, such as `.env` or `dist/`, the result waits for you. Other checks can still run on GitHub, and a failed check stops the merge. When you add a workflow for pull requests, remove `ci_no_run`.
 
 If your base branch needs a review on GitHub, GitHub reports the pull request as `blocked`. Loop then never merges it by itself, and the result waits for you.
 

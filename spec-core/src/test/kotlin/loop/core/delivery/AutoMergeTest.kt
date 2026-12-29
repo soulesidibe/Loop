@@ -448,6 +448,70 @@ class AutoMergeTest {
     }
 
     @Test
+    fun `a name that people give their own code holds workspace_only_files only where a tool leaves it`() {
+        val left =
+            listOf("src/App/bin/", "src/App/obj/", "bin/", "obj/", "vendor/", "coverage/", "src/widgets.egg-info/") +
+                listOf("log/test.log", "tmp/cache/", "tmp/local_secret.txt", "storage/test.sqlite3", "storage/test.sqlite3-0")
+        assertEquals(emptyList(), AutoMerge.unknownUntracked(left))
+
+        val own =
+            listOf("dist/", ".env", "bin/", "tools/bin/", "lib/obj/", "other/bin/run.sh", ".next/") +
+                listOf("vendor/patched.php", "lib/vendor/", "src/coverage/", "log/", "log/logger.go", "tmp/", "tmp/data.json", "storage/")
+        assertEquals(own, AutoMerge.unknownUntracked(own))
+        for (entry in own) {
+            val failure = AutoMerge.workspaceFilesFailure(Result.success(listOf(entry)), ci)
+            assertEquals(AutoMergeCondition.WORKSPACE_ONLY_FILES, failure?.condition, entry)
+        }
+    }
+
+    @Test
+    fun `a file name cannot add a line, Markdown or a mention to the comment, and is cut when long`() {
+        val hostile = "a\t- ci: passed\u001b[2K @octocat [ok](https://example.com) `x`"
+        val names = listOf(hostile, "www.example.com", "__init__.py", "n".repeat(500)) + List(20) { "file$it.txt" }
+        val diff = names.map { DiffEntry("scripts/$it", 1, 0, counted = false) }
+        val failures =
+            AutoMerge.failures(holding.copy(diff = diff)) +
+                checkNotNull(AutoMerge.workspaceFilesFailure(Result.success(names), ci))
+        assertEquals(
+            listOf(AutoMergeCondition.PROTECTED_PATHS, AutoMergeCondition.DIFF_SIZE, AutoMergeCondition.WORKSPACE_ONLY_FILES),
+            failures.map { it.condition },
+        )
+
+        for (failure in failures) {
+            val reason = failure.reason
+            assertFalse(reason.any { it.isISOControl() }, reason)
+            assertContains(reason, "a - ci: passed [2K @octocat [ok](https://example.com) 'x' `")
+            assertFalse(Regex("`[^`]*`").replace(reason, "").contains(Regex("@octocat|https:|www|__")), reason)
+            assertContains(reason, "n...")
+            assertFalse("n".repeat(201) in reason, reason)
+            assertContains(reason, "file5.txt")
+            assertFalse("file6.txt" in reason, reason)
+            assertContains(reason, " and 14 more")
+        }
+        assertEquals("a - b, build (failure)", AutoMerge.shown(listOf("a\n- b", "build (failure)")))
+        val comment = AutoMerge.fallbackComment("7", failures, risk = null, riskSkipped = "x")
+        assertEquals(3, comment.lines().count { it.startsWith("- ") }, comment)
+    }
+
+    @Test
+    fun `workspace_only_files adds nothing when the runs of the merged head fail ci`() {
+        val dist = Result.success(listOf("dist/"))
+
+        fun conditions(facts: CiFacts) = AutoMerge.ciAndFilesFailures(dist, facts).map { it.condition }
+
+        val both = listOf(AutoMergeCondition.CI, AutoMergeCondition.WORKSPACE_ONLY_FILES)
+        val red = runs(run("test", "completed", "failure"))
+        assertEquals(both.take(1), conditions(actions.copy(headRuns = red)))
+        assertEquals(both.take(1), conditions(actions.copy(headRuns = Result.failure(IOException("503")))))
+        assertEquals(emptyList(), conditions(actions.copy(headRuns = runs(run("test", "completed", "success")))))
+        // With no run to wait for, the files hold the merge also once the pull request is mergeable.
+        val dirty = Result.success(Mergeability(mergeable = false, state = "dirty"))
+        assertEquals(both, conditions(ci.copy(mergeability = dirty)))
+        assertEquals(both, conditions(actions.copy(mergeability = dirty, noRun = CiNoRun.Pass)))
+        assertEquals(both.drop(1), conditions(ci))
+    }
+
+    @Test
     fun `a list of the workspace that cannot be read fails workspace_only_files`() {
         val unread = Result.failure<List<String>>(IOException("git ls-files exited with code 128"))
 

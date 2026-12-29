@@ -1500,9 +1500,8 @@ class AutoMergeOrchestratorTest {
                 )
 
             assertTrue(run.fellBack(), "nothing merged")
-            assertEquals("ci,workspace_only_files", run.sink.all(AutoMergeFallback.name).single()["conditions"])
+            assertEquals("ci", run.sink.all(AutoMergeFallback.name).single()["conditions"])
             assertContains(run.comment, "- ci: cannot read the Actions runs of the merged head ")
-            assertContains(run.comment, "- workspace_only_files: the workspace holds files that git ignores or does not track")
         }
 
     @Test

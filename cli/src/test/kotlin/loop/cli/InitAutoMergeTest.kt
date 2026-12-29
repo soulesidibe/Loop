@@ -308,6 +308,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         )
         assertFalse("the GitHub Actions runs of the change pass" in result.stdout, result.output)
         assertContains(deliveryBlock(), "          ci: actions\n          ci_no_run: pass\n")
+        assertContains(deliveryBlock(), "# It waits for you when git ignores a file there that Loop does not know")
         assertOn()
         assertEquals(
             CiNoRun.Pass,
