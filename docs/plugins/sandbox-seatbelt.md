@@ -37,7 +37,9 @@ A profile with `pseudoTerminal` can make a pseudo terminal through `/dev/ptmx`. 
 
 - **Check, holdout check and hook:** the profile opens `/dev/tty`. These processes run in a session of their own, so `/dev/tty` never names your terminal.
 - **Profile with `pseudoTerminal`:** the process can read `/dev/tty`, for the same reason.
-- **Every other profile:** `/dev/tty` is closed. The denial is [silent](#silent-denials).
+- **Every other profile:** `/dev/tty` is closed. The denial is [silent](#silent-denials). If you put `/dev/tty` in `sandbox.writable`, the process can also read it.
+
+Two other devices stay readable, and neither is a terminal window: `/dev/console`, and `/dev/ptmx`, which makes a new pseudo terminal.
 
 A process can use a terminal that it gets from the process that starts it. `loop sign-in` gives your terminal to the login program in this way. The program reads its standard input, but cannot open the terminal again by its name.
 
