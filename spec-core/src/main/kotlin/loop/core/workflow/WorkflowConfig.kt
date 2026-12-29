@@ -365,7 +365,7 @@ data class AutoMergeConfig(
                 "**/.claude/",
                 "**/CLAUDE.md",
                 "**/AGENTS.md",
-                ".mcp.json",
+                "**/.mcp.json",
                 "**/.gitattributes",
                 "**/CLAUDE.local.md",
                 "**/.gitmodules",
