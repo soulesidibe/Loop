@@ -28,8 +28,8 @@ internal class StarterWorkspaceFilesTest {
                 listOf("src/Widgets/bin/", "src/Widgets/obj/", "tests/Widgets.Tests/bin/", "tests/Widgets.Tests/obj/") +
                 listOf("tests/Widgets.Tests/TestResults/"),
             SwiftProject to listOf(".build/", ".swiftpm/", "Package.resolved"),
-            // Auto merge is off for a check with xcodebuild.
-            XcodeProject to emptyList(),
+            // The confined iOS tests build in .build. A project that XcodeGen makes also has its .xcodeproj, and always waits.
+            XcodeProject to listOf(".build/", "App.xcodeproj/xcuserdata/", "App.xcodeproj/project.xcworkspace/xcuserdata/"),
             RubyProject to
                 listOf("Gemfile.lock", "coverage/", "log/test.log", "tmp/cache/", "tmp/storage/", "tmp/local_secret.txt") +
                 listOf("db/test.sqlite3", "storage/test.sqlite3"),

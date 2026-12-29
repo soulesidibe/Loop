@@ -248,6 +248,8 @@ object AutoMerge {
             ".dart_tool",
             ".flutter-plugins",
             ".flutter-plugins-dependencies",
+            // The state that Xcode keeps for one user in a project.
+            "xcuserdata",
             // The lock files that an install writes, in a library that ignores its own.
             "Cargo.lock",
             "Gemfile.lock",
