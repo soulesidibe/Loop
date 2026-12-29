@@ -9,7 +9,6 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -19,6 +18,8 @@ import kotlin.test.assertTrue
 class SeatbeltRenderTest {
     private val tag = "loop-0123456789abcdef0123456789abcdef"
     private val with = "(with message \"$tag\")"
+
+    private val denyTerminals = "(deny file-read-data file-write* (regex #\"^/dev/[pt]ty[p-w][0-9a-f]+$\") $with)"
 
     private fun render(profile: SandboxProfile): List<String> = SeatbeltRender.render(profile, tag).lines()
 
@@ -256,14 +257,40 @@ class SeatbeltRenderTest {
     }
 
     @Test
-    fun `pseudo terminals are writable only for the sandbox's own ptys when the profile says so`() {
-        val pty =
-            "(allow file-write* (literal \"/dev/ptmx\") " +
-                "(require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))"
+    fun `no profile reads or writes a terminal device, whatever it makes writable`() {
+        val profile = SandboxProfile(writable = listOf(SandboxPath("/dev")), exceptions = listOf(SandboxPath("/dev")))
+        for (each in listOf(SandboxProfile(), profile, profile.copy(pseudoTerminal = true))) {
+            val lines = render(each)
 
-        assertTrue(render(SandboxProfile(pseudoTerminal = true)).contains(pty))
-        assertFalse(render(SandboxProfile()).contains(pty))
-        assertTrue(render(SandboxProfile(pseudoTerminal = true)).none { it == "(allow pseudo-tty)" })
+            val deny = lines.indexOfRule(denyTerminals)
+            val allows = lines.indices.filter { lines[it].startsWith("(allow file-") && "com.apple.sandbox.pty" !in lines[it] }
+            assertTrue(allows.filter { "/dev/ptmx" !in lines[it] }.all { it < deny }, "an allow after the terminals' deny: $lines")
+        }
+    }
+
+    @Test
+    fun `only the sandbox's own pseudo terminals are open again when the profile says so, by the operations of the deny`() {
+        val own =
+            "(allow file-read-data file-write* " +
+                "(require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))"
+        val maker = "(allow file-write* (literal \"/dev/ptmx\"))"
+
+        val lines = render(SandboxProfile(pseudoTerminal = true))
+        lines.indexOfRule(maker)
+        assertTrue(lines.indexOfRule(denyTerminals) < lines.indexOfRule(own), "the last rule that matches wins")
+        assertTrue(lines.none { it == "(allow pseudo-tty)" })
+        assertTrue(render(SandboxProfile()).none { it == own || it == maker })
+    }
+
+    @Test
+    fun `the controlling terminal is unreadable but for a profile that writes it or makes pseudo terminals`() {
+        val terminal = listOf(SandboxPath("/dev/tty", Match.Literal))
+        val deny = "(deny file-read-data (literal \"/dev/tty\")"
+
+        assertTrue("$deny $with)" in render(SandboxProfile()))
+        assertTrue("$deny (with no-report))" in render(SandboxProfile(silentWrite = terminal)), "silent as its write")
+        assertTrue(render(SandboxProfile(writable = terminal, silentWrite = terminal)).none { it.startsWith(deny) })
+        assertTrue(render(SandboxProfile(pseudoTerminal = true, silentWrite = terminal)).none { it.startsWith(deny) })
     }
 
     @Test
@@ -402,7 +429,7 @@ class SeatbeltRenderTest {
             )
 
         val denies = text.lines().filter { it.startsWith("(deny ") }
-        assertEquals(12, denies.size, text)
+        assertEquals(14, denies.size, text)
         assertTrue(denies.all { it.endsWith(" $with)") }, text)
     }
 }

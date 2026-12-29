@@ -179,10 +179,12 @@ public data class SandboxNetwork(
  * - The [deniedExecutables] never run, the [deniedOperations] are always refused, and of the mach services only
  *   [machServices] can be looked up. Signals reach only processes of the same sandbox, and only theirs can be inspected.
  * - Of the Unix sockets only those of [unixSockets] can be connected to, by their literal path. [network] says the rest.
- * - [pseudoTerminal] makes `/dev/ptmx` writable and lets the sandbox write only to the `/dev/ttys*` pseudo terminals
- *   created inside it (under Seatbelt, those carrying the kernel's `com.apple.sandbox.pty` extension, #405), never to
- *   the owner's terminal windows or another sandbox's pseudo terminals; the process still starts in a new session with
- *   no controlling terminal.
+ * - The terminal devices, `/dev/ttys*`, are neither readable nor writable whatever allows them (#408), so no process
+ *   reads what is typed in the owner's terminal windows. [pseudoTerminal] makes `/dev/ptmx` writable and lets the sandbox
+ *   read and write only the `/dev/ttys*` pseudo terminals created inside it (under Seatbelt, those carrying the kernel's
+ *   `com.apple.sandbox.pty` extension, #405), never the owner's terminal windows or another sandbox's pseudo terminals;
+ *   the process still starts in a new session with no controlling terminal. A terminal the process inherits, as the
+ *   owner's sign in does, keeps working.
  * - [otherProcesses] lets the process inspect and signal every process outside its sandbox too (m5-26): `xcodebuild
  *   test` watches the test host a simulator started, and stops it. Only a check that holds a resource whose provider
  *   asks for it gets it, an iOS simulator, whose checks already run host commands outside the profile (open question 11).

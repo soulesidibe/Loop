@@ -23,7 +23,6 @@ Loop runs coding agents unattended on your machine. The security boundaries depe
     - An `ios_ui_test` check with `sandbox_mode: unconfined`: the app and the tests run on a normal simulator. They can read your home folder and reach the network. The agent can start such a run in its turn with the `run_ui_tests` tool.
     - An `ios_ui_test` check with `sandbox_mode: sandboxed`, the default: only `xcodebuild test-without-building`, the test driver of Apple, runs on the host. The app and the test runner run in a confined simulator.
   - An agent that calls the allowed model API hosts of its own runner with its agent login.
-  - Terminal input. A sandboxed process can read from your open terminal windows, so it can get text that you type there.
   - The network proxy checks only the host name of a `CONNECT` request. It does not check a name that the client sends inside the connection.
 
 A way for an agent, an issue or anyone outside the project to get past Loop's guards or Seatbelt sandbox boundaries is in scope:
