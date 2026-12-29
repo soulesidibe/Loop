@@ -248,6 +248,38 @@ internal class InitAutoMergeTest : InitCommandFixture() {
     }
 
     @Test
+    fun `--yes turns it on when git has no record of the default branch, and the fetched main is the current branch`() {
+        goProject()
+        // As after git init and git push.
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.stdout, ", auto merge on for low risk changes into main.\n")
+        assertFalse("Auto merge is off" in result.stdout, result.output)
+        assertFalse("has no record" in result.stdout, result.output)
+        assertOn()
+    }
+
+    @Test
+    fun `--yes keeps it off when git has no record of the default branch, and HEAD is detached`() {
+        goProject()
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        repo.git("checkout", "--quiet", "--detach")
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(
+            result.stdout,
+            "Auto merge is off: git has no record of the default branch of origin, so Loop took main by its name. ",
+        )
+        assertNotAsked(result)
+        assertOff()
+    }
+
+    @Test
     fun `--yes keeps it off when git has no record of the default branch, and names the branch that Loop took`() {
         goProject()
         repo.git("update-ref", "refs/remotes/origin/master", "HEAD")
@@ -276,6 +308,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
     fun `--yes names each guess on its own line`() {
         goProject(*PYTHON, "CMakeLists.txt" to "project(widgets)\n")
         repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        repo.git("checkout", "--quiet", "-b", "develop")
 
         val result = init("--yes")
 
@@ -290,6 +323,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
     fun `after a guess, no is the default answer, and a typed yes turns it on`() {
         goProject()
         repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        repo.git("checkout", "--quiet", "-b", "develop")
         val unsure = question.replace("[yes]", "[no]")
 
         for (result in listOf(answer("", terminal = true), answer(""))) {

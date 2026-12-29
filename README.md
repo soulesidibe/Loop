@@ -314,7 +314,7 @@ loop init
   The placeholder fails with "set the check command" until you edit it. So a first run never passes by accident.
 - **Who merges:** on macOS, `loop init` asks if Loop can merge low risk changes by itself, see [the auto merge question](#the-auto-merge-question). On Linux, it asks for the delivery: human approval (`delivery.policy: human`) by default, or a pull request after your approval when the remote is on GitHub. On Linux, `loop init` never turns on auto merge.
 
-  The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch. A fetched `main` or `master` is a guess, and `loop init` does not turn on auto merge by default after a guess. When the GitHub remote is not named `origin`, `loop init` also writes its name in `delivery.pull_request.remote`.
+  The pull request targets the default branch of the remote, which `loop init` writes in `delivery.pull_request.base`. If git does not know this branch, `loop init` takes the fetched `main` or `master`, then the current branch. A fetched `main` or `master` that is not the current branch is a guess. After a guess, `loop init` does not turn on auto merge by default. When the GitHub remote is not named `origin`, `loop init` also writes its name in `delivery.pull_request.remote`.
 
 - **GitHub notifications:** with the `github` tracker and at a terminal, `loop init` asks last if GitHub should notify you when Loop needs you. On yes, `loop init` makes a [GitHub App of your own](docs/github-app.md) and writes its settings. `loop init` first explains what you do on GitHub, and opens the page when you press Enter. There, you click **Create GitHub App** and **Install**. On no, Loop posts with your token, and GitHub does not notify you. With `--yes`, `loop init` does not ask. It uses the token, or keeps the GitHub App of the file that `--force` replaces.
 
@@ -361,7 +361,7 @@ When you agree but Loop finds no test that it can read, auto merge is held. Each
 `loop init` makes a guess in two cases:
 
 - The top of the folder has a second project type, for example a `go.mod` and a `pyproject.toml`. `loop init` writes the check of the first type only, thus no check tests the second type. A check command that you type for another tool is not a guess.
-- git has no record of the default branch of the remote. `loop init` then takes the fetched `main` or `master`.
+- git has no record of the default branch of the remote. `loop init` then takes the fetched `main` or `master`. This is a guess only when that branch is not the current branch, or on a detached `HEAD`.
 
 After a guess, `--yes` does not turn on auto merge, and one line names the project type or the branch. Without `--yes`, `loop init` still asks, but the default answer is `no`. Only a typed `yes` turns on auto merge. For a second project type, run `loop init --force` and type a check command that tests both types. For the branch, run `git remote set-head origin --auto`, then run `loop init --force`.
 

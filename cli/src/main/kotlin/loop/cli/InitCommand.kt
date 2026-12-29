@@ -726,7 +726,10 @@ internal class StarterFound(
     val gitIdentity: GitIdentity? = null,
     /** The other types of project at the top of the folder, which [check] does not test, see [typesWithNoCheck]. */
     val untestedTypes: List<String> = emptyList(),
-    /** Whether [baseBranch] is a guess: the fetched `main` or `master` of [remote], which has no recorded default branch. */
+    /**
+     * Whether [baseBranch] is a guess: the fetched `main` or `master` of [remote], which has no recorded default branch,
+     * when it is not the current branch. On a detached HEAD, it is a guess too.
+     */
     val baseGuessed: Boolean = false,
 ) {
     companion object {
@@ -773,7 +776,7 @@ internal class StarterFound(
                     },
                 gitIdentity = if (check.sandbox.gitIdentity) gitIdentityOf(git) else null,
                 untestedTypes = project.typesWithNoCheck(),
-                baseGuessed = recordedBranch == null && fetchedBranch != null,
+                baseGuessed = recordedBranch == null && fetchedBranch != null && fetchedBranch != currentBranch,
             )
         }
 
@@ -812,7 +815,7 @@ internal class StarterFound(
                     ?.removePrefix(refs)
             }
 
-        /** The fetched `main` or `master` of [remote], a guess at its default branch when git recorded none, or null. */
+        /** The fetched `main` or `master` of [remote], tried when git recorded no default branch, or null. */
         private fun fetchedMainOf(
             git: GitReader,
             remote: String?,
