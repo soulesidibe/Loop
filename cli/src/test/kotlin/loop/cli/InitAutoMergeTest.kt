@@ -345,18 +345,32 @@ internal class InitAutoMergeTest : InitCommandFixture() {
     }
 
     @Test
-    fun `beside a second type of project, a typed command of another tool keeps the usual question`() {
+    fun `beside a second type of project, a check command that the user typed keeps the usual question`() {
         goProject(*PYTHON)
+        val proposed = "go build -o /dev/null ./... && go test ./..."
         val check = { command: String -> init("--force", stdin = "\n\n$command\nyes\n") }
 
-        val same = check("go test ./...")
-        assertContains(same.stdout, "The default answer is no: this folder also has a Python project, and the check does not test it. ")
-        assertContains(same.stdout, question.replace("[yes]", "[no]"))
+        for (same in listOf(check(""), check(proposed))) {
+            assertContains(same.stdout, "The default answer is no: this folder also has a Python project, and the check does not test it. ")
+            assertContains(same.stdout, question.replace("[yes]", "[no]"))
+            assertEquals(proposed, checkCommand())
+        }
 
-        val other = check("make test")
-        assertFalse("also has a Python project" in other.stdout, other.output)
-        assertContains(other.stdout, question)
-        assertOn()
+        val both = "go test ./... && python3 -m unittest"
+        // At a terminal, two questions on the sandbox follow a command of another tool.
+        val asked = init("--force", stdin = "\n\nmake test\n\n\nyes\n", terminal = true).joined()
+        for (other in listOf(check(both), check("make test"), asked)) {
+            assertFalse("also has a Python project" in other.stdout, other.output)
+            assertContains(other.stdout, question)
+            assertOn()
+        }
+    }
+
+    @Test
+    fun `the help of --yes says that a guess keeps auto merge off`() {
+        val help = init("--help").stdout.replace(Regex("\\s+"), " ")
+
+        assertContains(help, "On macOS, this turns on auto merge, unless loop init had to guess")
     }
 
     @Test
@@ -371,6 +385,56 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         assertEquals(emptyList(), untested(*gradle, "App.xcodeproj/project.pbxproj" to ""))
         // A package.json with no test gives way, so its check is not the one that init writes.
         assertEquals(emptyList(), untested("package.json" to "{}\n", *PYTHON))
+    }
+
+    @Test
+    fun `a second type with nothing to test is no second type`() {
+        val gradle = "build.gradle.kts" to ""
+        val tools = "package.json" to """{"scripts": {"lint": "eslint ."}, "devDependencies": {"husky": "9.0.0"}}"""
+
+        assertEquals(emptyList(), untested(gradle, tools))
+        assertEquals(emptyList(), untested("pom.xml" to "<project/>\n", tools))
+        assertEquals(listOf("Node"), untested(gradle, "package.json" to NODE_TEST))
+        // With no lock file, the check of a tested project is a placeholder.
+        val pnpm = "package.json" to """{"packageManager": "pnpm@10.0.0", "scripts": {"test": "vitest run"}}"""
+        assertEquals(listOf("Node"), untested(gradle, pnpm))
+        assertEquals(listOf("Node"), untested(gradle, "package.json" to """{"packageManager": "bun@1.2.0"}""", "add.test.ts" to ""))
+
+        val go = "go.mod" to "module example.com/widgets\n"
+        val scripts = arrayOf("requirements.txt" to "requests\n", "release.py" to "print(1)\n")
+        assertEquals(emptyList(), untested(go, *scripts))
+        assertEquals(listOf("Python"), untested(go, *scripts, "test_release.py" to "def test_release():\n    pass\n"))
+
+        val app = "App.csproj" to "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n"
+        val appTests = "tests/Tests.csproj" to "<Project><PackageReference Include=\"Microsoft.NET.Test.Sdk\" /></Project>\n"
+        assertEquals(emptyList(), untested(go, app))
+        assertEquals(listOf(".NET"), untested(go, app, appTests))
+    }
+
+    @Test
+    fun `a type with tests that gives way to a later one is named`() {
+        val swift = "Package.swift" to "// swift-tools-version:6.0\n"
+        val python = "pyproject.toml" to "[project]\nname = \"widgets\"\n"
+
+        assertEquals(listOf("Python"), untested(swift, python, "test_add.py" to "def test_add():\n    pass\n"))
+        assertEquals(emptyList(), untested(swift, python))
+        // Bun has tests, but no lock file to install from.
+        val bun = "package.json" to """{"packageManager": "bun@1.2.0"}"""
+        assertEquals(listOf("Node"), untested(swift, bun, "add.test.ts" to ""))
+        assertEquals(emptyList(), untested(swift, bun))
+    }
+
+    @Test
+    fun `Node and Deno with one test script are one project`() {
+        val node = "package.json" to NODE_TEST
+        val lock = "package-lock.json" to "{}"
+
+        assertEquals(emptyList(), untested(node, lock, "deno.json" to "{}", "add.test.ts" to ""))
+        // With no lock file of npm, Deno runs the script.
+        assertEquals(emptyList(), untested(node, "deno.json" to "{}"))
+        assertEquals(listOf("Deno"), untested("build.gradle.kts" to "", node, "deno.json" to "{}"))
+        // A test task of its own is another one.
+        assertEquals(listOf("Deno"), untested(node, lock, "deno.json" to """{"tasks": {"test": "deno test"}}"""))
     }
 
     /** The other types that init finds in a new project that holds [written] alone. */
@@ -1138,6 +1202,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
                 "tests/test_add.py" to
                     "import unittest\n\n\nclass AddTest(unittest.TestCase):\n    def test_add(self):\n        self.assertTrue(True)\n",
             )
+        const val NODE_TEST = """{"scripts": {"test": "vitest run"}}"""
         const val GO_TEST = "package widgets\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Error(\"no\")\n}\n"
     }
 }

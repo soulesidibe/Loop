@@ -54,16 +54,15 @@ internal val PROJECT_TYPE_NAMES: Map<ProjectType, String> =
     )
 
 /**
- * The names of the types that know this folder after the first one, whose check alone `loop init` writes: no check builds
- * or tests them. Not Gradle after Android, which is one build. Not Xcode: a type that can hold an Xcode project protects
- * its files and says what the check does not build, see [XcodeProject.protectMixed].
+ * The names of the types with tests in this folder other than the first one, whose check alone `loop init` writes: no
+ * check runs these tests. A type before the first one gave way to it, see [ProjectType.hasTests]. Not Gradle after
+ * Android, which is one build. Not Xcode: a type that can hold an Xcode project protects its files and says what the
+ * check does not build, see [XcodeProject.protectMixed].
  */
 internal fun ProjectFolder.typesWithNoCheck(): List<String> {
     val first = PROJECT_TYPES.firstOrNull { checkOf(it) != null } ?: return emptyList()
     return PROJECT_TYPES
-        .dropWhile { it != first }
-        .drop(1)
-        .filterNot { it == XcodeProject || (first == AndroidProject && it == GradleProject) }
-        .filter { checkOf(it) != null }
+        .filterNot { it == first || it == XcodeProject || (first == AndroidProject && it == GradleProject) }
+        .filter { it.hasTests(this) }
         .map { PROJECT_TYPE_NAMES[it] ?: "second" }
 }

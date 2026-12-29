@@ -358,7 +358,7 @@ On macOS, `loop init` first explains the sandbox. Before the auto merge question
 | `no` | `delivery.policy: human`, with a pull request after `loop approve`. You merge it on GitHub |
 | An empty line from a script, or no answer | The same as `no` |
 
-`--yes` prints the same text and agrees. After a guess of `loop init`, `--yes` does not agree, see below. `--no-auto-merge` keeps auto merge off, with no question.
+`--yes` prints the same text and agrees, unless `loop init` had to guess. After a guess, `--yes` prints one line for each guess in place of this text, and auto merge stays off, see below. `--no-auto-merge` keeps auto merge off, with no question.
 
 `loop init` does not ask, and auto merge stays off, in these cases:
 
@@ -378,7 +378,7 @@ When you agree but Loop finds no test that it can read, auto merge is held. Each
 
 `loop init` makes a guess in two cases:
 
-- The top of the folder has a second project type, for example a `go.mod` and a `pyproject.toml`. `loop init` writes the check of the first type only, thus no check tests the second type. A check command that you type for another tool is not a guess.
+- The top of the folder has a second project type, for example a `go.mod` and a `pyproject.toml` with Python tests. `loop init` writes the check of one type only, thus no check tests the other type. A Node, Deno, Python or .NET project with nothing to test does not count, for example a `package.json` with no `test` script. If you type a check command that is not the proposed one, you decide what the check tests. Then the second type is not a guess.
 - git has no record of the default branch of the remote. `loop init` then takes the fetched `main` or `master`. This is a guess only when that branch is not the current branch, or on a detached `HEAD`.
 
 After a guess, `--yes` does not turn on auto merge, and one line names the project type or the branch. Without `--yes`, `loop init` still asks, but the default answer is `no`. Only a typed `yes` turns on auto merge. For a second project type, run `loop init --force` and type a check command that tests both types. For the branch, run `git remote set-head origin --auto`, then run `loop init --force`.

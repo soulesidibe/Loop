@@ -144,6 +144,11 @@ internal class PythonFiles(
         start?.let { "-m unittest discover" + if (it.isEmpty()) "" else " -s ${shellWord(it)}" }
     }
 
+    /** Whether the project names pytest or has a file with the name of a test, also when no test tool is clear. */
+    val hasTests: Boolean by lazy {
+        namesPytest || folder.holdsFile { TEST.matches(it) || UNITTEST_FILE.matches(it) }
+    }
+
     /** Why there is no test tool. */
     val noTestTool: String by lazy {
         if (unittestStarts.size > 1) {

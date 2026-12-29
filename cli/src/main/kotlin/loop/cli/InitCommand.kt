@@ -78,7 +78,11 @@ class InitCommand(
     /** What the setup of a GitHub App reaches; tests give a fake GitHub and browser. */
     private val gitHubApp: GitHubAppTools = GitHubAppTools(),
 ) : GuardedCommand("init", host) {
-    private val yes by option("--yes", "-y", help = "Take every default, ask nothing. On macOS, this turns on auto merge").flag()
+    private val yes by option(
+        "--yes",
+        "-y",
+        help = "Take every default, ask nothing. On macOS, this turns on auto merge, unless loop init had to guess",
+    ).flag()
 
     private val force by option("--force", help = "Replace an existing WORKFLOW.md").flag()
 
@@ -292,8 +296,8 @@ class InitCommand(
                     "Auto merge is off: Loop cannot tell your main branch. Check out a branch, then run loop init --force."
                 else -> null
             }
-        // Nobody knows what a typed command of another tool tests.
-        val types = if (check.custom) emptyList() else found.untestedTypes
+        // The user chose what a typed command tests.
+        val types = if (check.fromUser) emptyList() else found.untestedTypes
         val guesses = AutoMergeQuestion.guesses(types, base.takeIf { found.baseGuessed }, found.remote, yes)
         val on =
             when {
@@ -724,7 +728,7 @@ internal class StarterFound(
     val workflows: ActionsWorkflows = ActionsWorkflows(emptyList(), emptyList()),
     /** The `user.name` and `user.email` that git has here, read only for a check whose sandbox needs them, else null. */
     val gitIdentity: GitIdentity? = null,
-    /** The other types of project at the top of the folder, which [check] does not test, see [typesWithNoCheck]. */
+    /** The other types of project at the top of the folder with tests, which [check] does not run, see [typesWithNoCheck]. */
     val untestedTypes: List<String> = emptyList(),
     /**
      * Whether [baseBranch] is a guess: the fetched `main` or `master` of [remote], which has no recorded default branch,
