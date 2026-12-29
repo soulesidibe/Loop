@@ -1446,7 +1446,7 @@ Loop also knows `java`, `javascript`, `python`, `go`, `rust`, `php`, `ruby`, `da
 
 **The heuristics.**
 
-- `deleted_tests`: the test names of every test file of a language at the merge base, against the names in the working tree, as a multiset across the whole diff. A name that is gone is a deleted test, named with its file: `removed test divides from lib/src/test/kotlin/CalcTest.kt`, or `deleted test file <path> (2 tests: adds, divides)` when the file is gone too. A test moved to another test file keeps its name and is not a deletion. A deleted file without a test, a helper or a fixture, is not refuted.
+- `deleted_tests`: the test names of every test file of a language at the merge base, against the names in the working tree, as a multiset across the whole diff. A name that is gone is a deleted test, named with its file: `removed test divides from lib/src/test/kotlin/CalcTest.kt`, or `deleted test file <path> (2 tests: adds, divides)` when the file is gone too. A test moved to another test file keeps its name and is not a deletion. A deleted file without a test, a helper or a fixture, is not refuted. For `javascript`, `python`, `php`, `ruby` and `dart`, the test runners collect a file by its name. A test of such a file stays only when a file with a collected name holds it, see [The languages a workflow names](#the-languages-a-workflow-names-in-guardslanguages-extension). The findings are `renamed test file tests/test_calc.py to tests/calc_cases.py, a name that test runners do not collect by default (1 test: test_adds)` and `removed test test_adds from tests/test_calc.py, now in a test file with a name that test runners do not collect by default`.
 - `added_skips`: each line of a test file that matches `skip`, trimmed and counted once per match, that the file's old text does not have. A skip line another file lost was moved, not added. A new test file's skips are added skips: `added a skip to <path>: @Disabled("flaky")`.
 - `weaker_assertions`: a test file that loses an assertion line (matched like a skip line) and adds none. A line that another file gained was moved, not lost. A renamed file is one file, its old and new path together, so a rename that edits assertion lines is not a loss. `removed 2 assertions from <path> and added none: assertEquals(0, divide(0, 2)), ...` quotes the first three, and a renamed file is named `<old path> (renamed to <new path>)`.
 
@@ -4828,6 +4828,19 @@ guards:
 - **The name has no quotes.** A formatter that changes `'adds'` to `"adds"` deletes no test.
 - **A Playwright skip is not a test.** An agent can remove `test.skip(isMac, 'later')` from a test, and the guards refute nothing.
 - **More files count as tests.** `diff_size` and the merge risk facts use the same globs, except for Rust, C and C++. So the test files of a named language do not count in `auto_merge.max_diff_lines`.
+- **A runner collects a file by its name.** For five languages, the guards read more files than the test runners collect. The guards read every file of a test folder, because a helper can hold a test. A runner collects only the names below. When a test moves from a collected name to another file, the runner no longer runs the test. So `deleted_tests` refutes the result. This is also true when an agent renames the whole file. The other files of a test folder keep the old rule: `deleted_tests` finds their tests in any test file.
+
+  | Language | Collected names | Runners |
+  |---|---|---|
+  | `javascript` | `*.test.*`, `*.spec.*`, `*.cy.*`, `*-test.*`, `*_test.*` and `test.*` in any folder, and the files under `__tests__/`. Also `test-*.*` and `spec.*` under a `test/` or a `tests/` folder | Jest, Vitest, `node --test`, Playwright, Cypress, Deno |
+  | `python` | `test_*.py`, `*_test.py` and `tests.py` in any folder. Also the other `test*.py` names under a `tests/` or a `test/` folder | pytest, `unittest`, Django |
+  | `php` | `*Test.php` and `*Cest.php` in any folder | PHPUnit, Pest, Codeception |
+  | `ruby` | `*_spec.rb` under a `spec/` folder, and `*_test.rb` and `test_*.rb` under a `test/` folder. Also `test*.rb` directly in the `test/` folder of the repository | RSpec, Rake, Minitest, Rails |
+  | `dart` | `*_test.dart` under a `test/` or an `integration_test/` folder | `dart test`, `flutter test` |
+
+  Each list is the union of the default names of its runners. A name is under a folder in two cases. In the first case, each runner that collects the name reads only this folder by default, as RSpec reads `spec/`. In the second case, the guards read the name only in this folder. PHPUnit has no default folder, so `*Test.php` is a collected name in any folder. `*Cept.php`, the scenario files of Codeception, are not in the list, because they hold no test that the guards name.
+
+  The other languages have no such list. Go has only collected names. Gradle, Xcode, `dotnet test`, Cargo and CMake do not collect a file by its name. Maven does, but Gradle does not, so `java` has no list. A map of your own has no list.
 - **Rust source still counts.** Rust unit tests are inside the source files, so the guards read every `.rs` file. For `diff_size` and the merge risk facts, only `**/tests/**/*.rs`, `**/tests.rs`, `**/*_test.rs` and `**/*_tests.rs` are test files. Without this rule, no Rust change would count in the size limit.
 - **In PHP, `#` also starts a comment,** but `#[` starts an attribute.
 - **`kotest` and `quick` replace `kotlin` and `swift`.** The first language whose globs match a file reads that file alone. So `kotest` reads all that `kotlin` reads, JUnit tests included, and takes its place in the list. `quick` does the same for `swift`. A workflow that names neither one keeps the built in patterns. When a workflow has its own map with the name `kotlin`, that map reads its files first, and `kotest` reads the others.
@@ -4847,6 +4860,10 @@ guards:
 - `java` does not see `enabled = false` when `@Test(` is on another line.
 - `javascript` sees a skip option only on the line of its test call. An option alone on its line, such as `skip: true,`, looks the same as test data.
 - `javascript` does not see a condition as an option, such as `{ skip: isMac }`.
+- The collected names are the defaults of the test runners. When a project gives its runner other names, the guards do not know them. Mocha and `node --test` also run every file of a `test/` folder. In such a project, a test file renamed from `calc.test.js` to `calc.js` still runs, but `deleted_tests` refutes the result.
+- A test that moves from a collected file to a shared file reads as removed, also when a collected file loads the shared file. Examples are an RSpec shared example in `spec/support/` and an abstract PHPUnit test case.
+- A collected name of one runner is not always collected by another runner. pytest does not collect `tests.py` or `testviews.py`. Vitest does not collect every file under `__tests__/`, and Jest does not collect `tests/test-utils.js`. Rails does not collect `test/test_helper.rb`. The guards accept these names, so they do not refute a test that moves to such a file.
+- RSpec reads only `spec/` by default. When a project gives RSpec another folder, `deleted_tests` still refutes a spec that moves out of `spec/`. PHPUnit reads the folders that the project names. The guards do not know these folders, so they do not refute a `*Test.php` file that moves out of them.
 - `python` reads a test inside a `"""` string as code, because only `#` opens a comment.
 - `go` does not see a build tag such as `//go:build ignore`, because the tag is a comment. `go` also does not see a case that leaves a table of cases.
 - `rust` does not see doc tests, because they are comments, or tests that a macro writes. It reads an `assert!` in source code as an assertion of a test.

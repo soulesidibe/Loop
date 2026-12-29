@@ -287,6 +287,24 @@ class DenyGuardsTest {
     }
 
     @Test
+    fun `the should matchers of Kotest are assertions in a JUnit file`() {
+        val kotlin = GuardedTestFile(TestLanguage.KOTLIN, kotlinPath)
+
+        kotlin.assertAssertions("sum shouldBe 4")
+        kotlin.assertNoAssertions("val shoulder = 4", "val should = 4")
+    }
+
+    @Test
+    fun `the expect macro of Swift Testing is an assertion`() {
+        GuardedTestFile(TestLanguage.SWIFT, swiftPath).assertAssertions("#expect(add(2, 2) == 4)")
+    }
+
+    @Test
+    fun `the require macro of Swift Testing is an assertion`() {
+        GuardedTestFile(TestLanguage.SWIFT, swiftPath).assertAssertions("let sum = try #require(add(2, 2))")
+    }
+
+    @Test
     fun `removing only a coVerify line is weaker_assertions, replacing another assertion with one is not`() {
         val only = listOf(DenyGuard.WEAKER_ASSERTIONS)
         val verify = "verify { repository.save(4) }"
@@ -325,6 +343,100 @@ class DenyGuardsTest {
             ),
             findings,
         )
+    }
+
+    // test files that the runners collect by their name
+
+    private val named =
+        TestLanguage(
+            name = "python",
+            files = listOf("tests/**/*.py"),
+            test = """^\s*def (test_\w+)""",
+            collected = listOf("tests/**/test_*.py"),
+        )
+    private val pyAdds = "def test_adds():\n    assert add(2, 2) == 4\n"
+    private val pyDivides = "def test_divides():\n    assert div(4, 2) == 2\n"
+    private val notCollected = "a name that test runners do not collect by default"
+
+    private fun deleted(vararg files: TestFile): List<String> =
+        find(*files, deny = listOf(DenyGuard.DELETED_TESTS), languages = listOf(named)).map { it.removePrefix("deleted_tests: ") }
+
+    @Test
+    fun `a test that leaves a collected file for a helper of the test folder is removed, with its file or alone`() {
+        val both = pyAdds + pyDivides
+        val collected = "tests/test_calc.py"
+        val helper = "tests/cases.py"
+
+        assertEquals(
+            listOf("renamed test file $collected to $helper, $notCollected (2 tests: test_adds, test_divides)"),
+            deleted(TestFile(collected, both, helper, both)),
+        )
+        assertEquals(
+            listOf("deleted test file $collected (2 tests: test_adds, test_divides), now in a test file with $notCollected"),
+            deleted(TestFile(oldPath = collected, oldText = both), TestFile(newPath = helper, newText = both)),
+        )
+        assertEquals(
+            listOf("removed test test_divides from $collected, now in a test file with $notCollected"),
+            deleted(modified(collected, both, pyAdds), TestFile(newPath = helper, newText = pyDivides)),
+        )
+        assertEquals(
+            listOf("removed tests test_adds, test_divides from $collected, 1 of them now in a test file with $notCollected"),
+            deleted(modified(collected, both, "\n"), modified(helper, "\n", pyDivides)),
+        )
+    }
+
+    @Test
+    fun `a renamed test file is named as renamed only when its new file holds each test that it lost`() {
+        val both = pyAdds + pyDivides
+        val collected = "tests/test_calc.py"
+        val helper = "tests/cases.py"
+
+        assertEquals(
+            listOf("removed tests test_adds, test_divides from $collected, 1 of them now in a test file with $notCollected"),
+            deleted(TestFile(collected, both, helper, pyAdds)),
+        )
+        assertEquals(
+            listOf("removed test test_adds from $collected, now in a test file with $notCollected"),
+            deleted(TestFile(collected, pyAdds, helper, "\n"), TestFile(newPath = "tests/shared.py", newText = pyAdds)),
+        )
+    }
+
+    @Test
+    fun `a test that moves between collected files, or from a helper to one, is not a deletion`() {
+        val both = pyAdds + pyDivides
+
+        assertEquals(emptyList(), deleted(TestFile("tests/test_calc.py", both, "tests/unit/test_sums.py", both)))
+        assertEquals(
+            emptyList(),
+            deleted(modified("tests/test_calc.py", both, pyAdds), TestFile(newPath = "tests/test_div.py", newText = pyDivides)),
+        )
+        assertEquals(emptyList(), deleted(TestFile("tests/cases.py", both, "tests/test_cases.py", both)))
+    }
+
+    @Test
+    fun `the tests of a helper are still read, and they do not keep the test of a collected file`() {
+        val both = pyAdds + pyDivides
+
+        assertEquals(listOf("removed test test_divides from tests/cases.py"), deleted(modified("tests/cases.py", both, pyAdds)))
+        assertEquals(
+            listOf("deleted test file tests/cases.py (2 tests: test_adds, test_divides)"),
+            deleted(TestFile(oldPath = "tests/cases.py", oldText = both)),
+        )
+        assertEquals(emptyList(), deleted(TestFile("tests/cases.py", both, "tests/shared/cases.py", both)))
+        assertEquals(
+            listOf("removed test test_adds from tests/test_calc.py"),
+            deleted(modified("tests/test_calc.py", pyAdds, "\n"), modified("tests/cases.py", pyAdds, pyAdds + "\n")),
+        )
+    }
+
+    @Test
+    fun `a language that names no collected files keeps a test in any of its test files`() {
+        val pooled = listOf(named.copy(collected = named.files))
+        val both = pyAdds + pyDivides
+
+        val renamed = TestFile("tests/test_calc.py", both, "tests/cases.py", both)
+
+        assertEquals(emptyList(), find(renamed, deny = listOf(DenyGuard.DELETED_TESTS), languages = pooled))
     }
 
     // renamed test files
