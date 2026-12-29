@@ -367,12 +367,12 @@ On macOS, `loop init` first explains the sandbox. Before the auto merge question
 - You type a check command that uses `xcodebuild`, or that runs a script with `xcodebuild` in it. A `command` check that uses a simulator does not run fully in the sandbox.
 - `loop init` cannot tell your base branch, for example on a detached `HEAD`.
 
-In another project that also has an Xcode project, such as `ios/App.xcodeproj`, the check does not build the Xcode project. For a Swift package, a Gradle or Kotlin Multiplatform, an Android, a Node, or a Dart or Flutter project, `loop init` protects the iOS code:
+In another project that also has an Xcode project, such as `ios/App.xcodeproj`, the check does not build the Xcode project. `loop init` then protects the iOS code. It does this for each project type, and also when it does not know the type:
 
 - **An Xcode project in a subfolder:** `loop init` protects the whole folder that contains it, such as `ios/`.
 - **An Xcode project at the top:** `loop init` protects the Swift, Objective-C, interface and settings files, such as `**/*.swift` and `**/*.plist`. For a Swift package, it does not, because the check builds the Swift files.
 
-A change to an `.xcodeproj`, an `.xcworkspace` or one of these files then waits for you. `loop init` looks for Xcode projects in the first five levels of folders. It does not look in the folders of dependencies and build outputs. For a deeper project, add its folder to `extra_protected_paths`. If you set an `xcodebuild` command in `WORKFLOW.md` later, turn off auto merge.
+A change to an `.xcodeproj`, an `.xcworkspace` or one of these files then waits for you. `loop init` looks for Xcode projects in the first five levels of folders. It does not look in the folders of dependencies and build outputs. For a deeper project, add its folder to `extra_protected_paths`. When XcodeGen makes the Xcode project, `loop init` finds it only after you generate it. If you set an `xcodebuild` command in `WORKFLOW.md` later, turn off auto merge.
 
 When you agree but Loop finds no test that it can read, auto merge is held. Each result waits for you until you turn on `guards.deny` in `WORKFLOW.md`. A comment in the file says how.
 

@@ -24,7 +24,7 @@ internal object NodeProject : ProjectType {
                 else -> npm(folder, tested)
             }
         val runs = tested || (tool == "bun" && check.command != null)
-        return check.takeIf { runs || !folder.hasLaterType(this) }?.let { XcodeProject.protectMixed(it, folder) }
+        return check.takeIf { runs || !folder.hasLaterType(this) }
     }
 
     /** A `package.json` with no `test` script is there for its tools, unless Bun has tests for its own test runner. */

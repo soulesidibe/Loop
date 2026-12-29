@@ -38,6 +38,12 @@ internal fun interface ProjectType {
      * when its files say that there is no test, or when it gives way to a later type with its tests.
      */
     fun hasTests(folder: ProjectFolder): Boolean = folder.checkOf(this) != null
+
+    /**
+     * Whether the check builds the Swift files at the top, so that a change to them does not wait for the user because of an
+     * Xcode project there, see [XcodeProject.protectMixed].
+     */
+    val buildsSwift: Boolean get() = false
 }
 
 /** The check `loop init` offers, with all that the type of the project changes in the workflow and in the last lines. */

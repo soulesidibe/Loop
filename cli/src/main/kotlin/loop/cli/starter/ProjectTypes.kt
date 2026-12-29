@@ -33,6 +33,19 @@ internal fun ProjectFolder.hasLaterType(
         check != null && (!tested || check.hasCheck)
     }
 
+/** The first type of [PROJECT_TYPES] with a check for this folder, or null for none. */
+private fun ProjectFolder.firstType(): ProjectType? = PROJECT_TYPES.firstOrNull { checkOf(it) != null }
+
+/**
+ * The check that `loop init` offers for this folder: that of its [firstType], else a placeholder. Beside any type other
+ * than Xcode, also with no type, the iOS code that the check does not build is protected, see [XcodeProject.protectMixed].
+ */
+internal fun ProjectFolder.starterCheck(): StarterCheck {
+    val type = firstType()
+    val check = type?.let(::checkOf) ?: StarterCheck.UNKNOWN
+    return if (type == XcodeProject) check else XcodeProject.protectMixed(check, this, topFiles = type?.buildsSwift != true)
+}
+
 /** Each type of [PROJECT_TYPES] as a sentence of `loop init` names it, before the word project. */
 internal val PROJECT_TYPE_NAMES: Map<ProjectType, String> =
     mapOf(
@@ -56,11 +69,11 @@ internal val PROJECT_TYPE_NAMES: Map<ProjectType, String> =
 /**
  * The names of the types with tests in this folder other than the first one, whose check alone `loop init` writes: no
  * check runs these tests. A type before the first one gave way to it, see [ProjectType.hasTests]. Not Gradle after
- * Android, which is one build. Not Xcode: a type that can hold an Xcode project protects its files and says what the
- * check does not build, see [XcodeProject.protectMixed].
+ * Android, which is one build. Not Xcode: beside another type, init protects its files and says what the check does
+ * not build, see [starterCheck].
  */
 internal fun ProjectFolder.typesWithNoCheck(): List<String> {
-    val first = PROJECT_TYPES.firstOrNull { checkOf(it) != null } ?: return emptyList()
+    val first = firstType() ?: return emptyList()
     return PROJECT_TYPES
         .filterNot { it == first || it == XcodeProject || (first == AndroidProject && it == GradleProject) }
         .filter { it.hasTests(this) }
