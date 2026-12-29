@@ -2,6 +2,7 @@ package loop.core.resources
 
 import loop.api.ResourceDeclaration
 import loop.core.workflow.WorkflowError
+import loop.core.workflow.unreadKeyWarning
 
 /**
  * Reads `resources:` of a `WORKFLOW.md` (m4-24, PLAN 6.9) from its front matter value as written (strings, lists, maps
@@ -31,7 +32,7 @@ internal class ResourcesParser(
                 val id = map.required(name, "id")
                 owners[id]?.let { throw WorkflowError.InvalidConfig("$name.id \"$id\" is already the id of $it") }
                 owners[id] = name
-                warnings += map.keys.filter { it !in ENTRY_KEYS }.map { "$name.$it is not a key of a resource, Loop ignores it" }
+                warnings += map.keys.filter { it !in ENTRY_KEYS }.map { unreadKeyWarning(name, it, "a resource", ENTRY_KEYS) }
                 ResourceDeclaration(
                     kind = kind,
                     id = id,

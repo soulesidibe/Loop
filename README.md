@@ -159,7 +159,9 @@ Loop delivers a verified result with the delivery policy of its kind.
 - **`loop report`** prints what the project delivered and spent over a window.
 - **`loop operator mcp`** serves a read only view of the project to Claude Code, Codex, Cursor or any MCP host. The view has the status, the waits, an issue's timeline and the spend today. See [`docs/operator-mcp.md`](docs/operator-mcp.md).
 - **Notifications.** When Loop needs you, it prints a line on the `loop run` terminal and runs `hooks.on_human_needed`. Loop can post as a [GitHub App of your own](docs/github-app.md), made by `loop init` or `loop github-app create`. Then Loop's comments mention you, so GitHub notifies you on the web, by mail and in GitHub Mobile.
-- **Budgets** are limits in tokens or dollars, per attempt, per issue, or for the project over 24 hours (`budgets:`). No budget is on until you write one, and `loop init` writes none. At 80 percent, Loop warns. Past the limit, Loop parks the issue.
+- **Budgets** are limits in tokens or dollars, per attempt, per issue, or for the project over 24 hours (`budgets:`). No budget is on until you write one. `loop init` writes the main keys as a comment. At 80 percent, Loop warns. Past the limit, Loop parks the issue.
+
+  Check your edit with `loop doctor`. It names each key that Loop does not read, such as a misspelled one.
 
   The keys are `budgets.per_attempt_tokens`, `per_attempt_usd`, `per_issue_tokens`, `per_issue_usd`, `per_day_tokens` and `per_day_usd`. A dollar budget needs a runner that reports its cost. Only `claude-code` reports it. With Codex or Gemini, set a token budget.
 

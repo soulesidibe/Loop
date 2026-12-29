@@ -17,6 +17,7 @@ import loop.api.ExporterConfigException
 import loop.api.RecordedEvent
 import loop.api.RedactingEventSink
 import loop.api.Redactor
+import loop.core.workflow.unreadKeyWarning
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -87,13 +88,12 @@ class ExporterPlugins private constructor(
         sections.entries.flatMap { (key, written) ->
             val provider = provider(key) ?: return@flatMap emptyList()
             val config = sectionOf(written) ?: return@flatMap emptyList()
+            val section = "$SECTION.$key"
+            val known = provider.profile.keys.map { it.name }
             provider.profile
-                .check(
-                    "$SECTION.$key",
-                    config,
-                    env,
-                ).unknownKeys
-                .map { "$it is not a key of the $key exporter, Loop ignores it" }
+                .check(section, config, env)
+                .unknownKeys
+                .map { unreadKeyWarning(section, it.removePrefix("$section."), "the $key exporter", known) }
         }
 
     /** The env names whose values the enabled exporters send, such as a header's `$NAME`: the run's redactor learns them. */

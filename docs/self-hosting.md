@@ -147,7 +147,7 @@ Workspaces live in `workspaces/` at the repository root, which is gitignored. Th
 | `git`, `gh` | Each on the `PATH` and its version. `gh` only when the workflow has a GitHub tracker | `fail` without `git`, `warn` without `gh` |
 | `keychain:<service>` | Loop's keychain file exists, unlocks with the empty password and holds the item | `fail`, with `loop keychain init` or `loop keychain set <service>` as the fix. Off macOS a `keychain:` reference fails |
 | `$NAME` | Each variable the workflow references for a secret is set and not blank | `fail` |
-| `workflow`, `tracker <id>` | The startup checks `loop run` makes before it dispatches, through the same code, then one read only request to each tracker, its issues in its active states | `fail` with the message of the check, `warn` with the warnings of the startup checks and the unknown keys `loop run` warns about. A tracker line warns when `loop run` would skip some of those issues as `untrusted_author`, naming how many, the associations and the fixes ([an App and a private membership](github-app.md#when-something-goes-wrong)) |
+| `workflow`, `tracker <id>` | The startup checks `loop run` makes before it dispatches, through the same code, then one read only request to each tracker, its issues in its active states | `fail` with the message of the check, `warn` with the warnings of the startup checks and [the keys that Loop does not read](#keys-that-loop-does-not-read). A tracker line warns when `loop run` would skip some of those issues as `untrusted_author`, naming how many, the associations and the fixes ([an App and a private membership](github-app.md#when-something-goes-wrong)) |
 | `runner <kind> cli` | The command the runner of `runner.kind` starts, found the way the runner finds it, on the `PATH` Loop gives agents: the `PATH` of the shell that starts Loop, with the folder of the `loop` launcher first. `agent.env` cannot set `PATH`. A relative path with a `/`, which the runner resolves in each issue workspace, is not checked | `fail` when missing, with the install step as the fix. The version and sign in lines are then left out. `warn` for a relative path |
 | `runner <kind> version` | The CLI's version against the runner's pinned major, the check the runner makes at startup | `fail` on another major or a version that cannot be read. `warn` when `runners.codex.command` starts codex through a wrapper such as `npx`, whose version and sign in are not codex's |
 | `runner <kind> sign in` | Whether the CLI is signed in, by a probe that makes no model request (below). Under `sandbox.kind: seatbelt` the login of the runtime's agent home, made by `loop sign-in <runtime>`; under `none` the user's own | `fail` when not signed in, with `loop sign-in <runtime>` or the CLI's own sign in as the fix. `warn` "sign in not checked" when the CLI has no such probe or it gave no answer |
@@ -168,6 +168,18 @@ The runner lines (r1-10) come from the runner plugin, through its `RunnerProvide
 | `command` | none | none: one `ok` line, a shell command has no CLI or sign in of Loop's to check | none |
 
 A runner plugin built before r1-10 has no checks: `loop doctor` then prints one `warn` line, `runner <kind>: the runner plugin has no checks`.
+
+#### Keys that Loop does not read
+
+Loop ignores a key of `WORKFLOW.md` that it does not know. A misspelled key then has no effect: with `budgets.per_dy_usd`, there is no limit on the spend. `loop doctor` and the start of `loop run` name each such key, with its full path:
+
+```text
+budgets.per_dy_usd is not a key of budgets, Loop ignores it (did you mean per_day_usd?)
+```
+
+The keys of `budgets` come first. It is a warning, so the exit code of `loop doctor` does not change and `loop run` starts. The last line of the doctor then gives the number of warnings, and not "Every check passed". A key that you add during a run gives the same warning in the log. Some sections, such as `channel` and `sandbox`, refuse a key that they do not know.
+
+Loop gives no warning where you choose the names, such as the kinds and the variables of `agent.env`. It also gives none for the settings of a runner that `runner.kind` does not select.
 
 #### The output at a terminal and in a pipe
 

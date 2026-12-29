@@ -31,6 +31,8 @@ class RunnerPlugins private constructor(
 
     override fun profile(kind: String): RunnerProfile? = provider(kind)?.let { RunnerProfile(it.section, it.profile) }
 
+    override fun sections(): List<String> = found.map { it.provider.section }
+
     override fun problem(settings: RunnerSettings): String? {
         val provider = provider(settings.kind) ?: return unsupported(settings.kind)
         return try {

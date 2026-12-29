@@ -672,6 +672,35 @@ class DoctorCommandTest {
     }
 
     @Test
+    fun `a key that Loop does not read warns, the budgets first, so the doctor does not say that every check passed`() {
+        fixture.writeWorkflow(
+            extra =
+                """
+                |exporters:
+                |  otel:
+                |    endpoint: http://127.0.0.1:9
+                |    endpont: http://127.0.0.1:9
+                |retries:
+                |  max_attempt: 2
+                |budgets:
+                |  per_dy_usd: 20
+                """.trimMargin(),
+        )
+
+        val result = doctor()
+
+        assertEquals(0, result.statusCode, result.output)
+        assertFalse("Every check passed." in result.output, result.output)
+        assertTrue(result.line("workflow").startsWith("warn  workflow: "), result.output)
+        assertContains(
+            result.line("workflow"),
+            "with warnings: budgets.per_dy_usd is not a key of budgets, Loop ignores it (did you mean per_day_usd?); " +
+                "retries.max_attempt is not a key of retries, Loop ignores it (did you mean max_attempts?); " +
+                "exporters.otel.endpont is not a key of the otel exporter, Loop ignores it (did you mean endpoint?). Fix: edit ",
+        )
+    }
+
+    @Test
     fun `each NAME of an exporter section gets a line, ok when set`() {
         fixture.writeWorkflow(
             extra =

@@ -821,7 +821,8 @@ class DoctorCommand(
                 return DoctorLine(Status.FAIL, "workflow", e.sentence, fix) to null
             }
         val workflow = project.workflow
-        val warnings = workflow.configWarnings + startup.warnings
+        val exporters = host.exporterPlugins.getOrNull()?.warnings(workflow.exporters, host.rawEnv)
+        val warnings = workflow.configWarnings + startup.warnings + exporters.orEmpty()
         val passes = "${workflow.path} passes the startup checks of loop run"
         val line =
             if (warnings.isEmpty()) {

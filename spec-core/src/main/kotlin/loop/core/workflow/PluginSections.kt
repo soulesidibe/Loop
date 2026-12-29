@@ -48,7 +48,8 @@ internal fun checkPluginProfile(
 ): List<String> {
     val report = profile.check(key, section, checkEnv)
     report.problem?.let { throw failure(it) }
-    return report.unknownKeys.map { "$it is not a key of $plugin, Loop ignores it" }
+    val known = profile.keys.map { it.name }
+    return report.unknownKeys.map { unreadKeyWarning(key, it.removePrefix("$key."), plugin, known) }
 }
 
 /**
