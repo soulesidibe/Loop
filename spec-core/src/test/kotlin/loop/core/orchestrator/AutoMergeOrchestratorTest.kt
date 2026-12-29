@@ -71,6 +71,7 @@ import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.DenyGuard
 import loop.core.workflow.GuardsConfig
 import loop.core.workflow.HooksConfig
+import loop.core.workflow.IosSandboxMode
 import loop.core.workflow.JudgmentCallsMode
 import loop.core.workflow.KindConfig
 import loop.core.workflow.KindsConfig
@@ -924,6 +925,34 @@ class AutoMergeOrchestratorTest {
             val run = autoMerge(workflow(holdout = listOf(CheckConfig.Command("./hidden.sh"))))
 
             assertFellBack(run, "verified", "0 of the 1 hidden checks of the kind passed")
+        }
+
+    /** One auto merge of an attempt whose only verdict holds [data], given the fingerprint the wait delivers. */
+    private suspend fun TestScope.autoMergeWithVerdict(data: (String) -> Map<String, String>): Run =
+        autoMerge(events = { sha -> { Result.success(listOf(recorded("verdict", data(clean(sha))))) } })
+
+    @Test
+    fun `condition verified, an attempt whose only verdict is unverified falls back`() =
+        runTest {
+            val run = autoMergeWithVerdict { mapOf("verdict" to "unverified", "fingerprint" to it) }
+
+            assertFellBack(run, "verified", "the attempt has no verified verdict at the delivered fingerprint")
+        }
+
+    @Test
+    fun `condition verified, a verified verdict at another fingerprint than the delivered one falls back`() =
+        runTest {
+            val run = autoMergeWithVerdict { mapOf("verdict" to "verified", "fingerprint" to clean("b".repeat(40))) }
+
+            assertFellBack(run, "verified", "the attempt has no verified verdict at the delivered fingerprint")
+        }
+
+    @Test
+    fun `condition verified, a verified verdict that only the merge check gave falls back`() =
+        runTest {
+            val run = autoMergeWithVerdict { mapOf("verdict" to "verified", "fingerprint" to it, "merge_check" to "true") }
+
+            assertFellBack(run, "verified", "the attempt has no verified verdict at the delivered fingerprint")
         }
 
     @Test
@@ -2262,6 +2291,15 @@ class AutoMergeOrchestratorTest {
 
             assertFellBack(run, "unconfined_simulator", "a check holds an unconfined ios-simulator resource")
             assertFalse("xcodebuild" in run.comment, "the comment does not name the holdout check")
+        }
+
+    @Test
+    fun `condition unconfined_simulator, an ios_ui_test check with sandbox_mode unconfined falls back`() =
+        runTest {
+            val uiTest = CheckConfig.IosUiTest(project = "App.xcodeproj", scheme = "App", sandboxMode = IosSandboxMode.Unconfined)
+            val run = autoMerge(workflow(checks = listOf(uiTest, everyGuard)))
+
+            assertFellBack(run, "unconfined_simulator", "a check holds an unconfined ios-simulator resource")
         }
 
     /** One auto merge whose workflow [reloaded] replaces while the reviewer runs. */
