@@ -368,7 +368,9 @@ class AutoMergeTest {
         for (path in paths) {
             val failure = AutoMerge.failures(holding.copy(diff = holding.diff + DiffEntry(path, 1, 0))).single()
             assertEquals(AutoMergeCondition.PROTECTED_PATHS, failure.condition, path)
-            assertContains(failure.reason, "the diff touches $path (protected by $glob)")
+            // GitHub can read an underscore at the start of a name as emphasis, so the reason has such a name in a code span.
+            val shown = if (Regex("(^|/)_").containsMatchIn(path)) "` $path `" else path
+            assertContains(failure.reason, "the diff touches $shown (protected by $glob)")
         }
     }
 
