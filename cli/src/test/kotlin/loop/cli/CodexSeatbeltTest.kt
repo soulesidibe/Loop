@@ -310,7 +310,13 @@ class CodexSeatbeltTest {
         val review = box.reviewFolder().also { issueFolders.add(it.root) }
         box.prepare(review, reviewed = workspace)
         val probes = commonProbes(other.root, dns = false)
-        val reviewerProbes = commonProbes(other.root, dns = true)
+        val reviewerProbes =
+            commonProbes(other.root, dns = true) +
+                Probe(
+                    "find no git repository",
+                    "cd '$workspace' && git status 2>&1 | grep -q \"not a git repository: '/dev/null'\"",
+                    ok = true,
+                )
 
         val agent = inProfile(box.agent(ctx, folder), box.environment(ctx, env, folder), script(probes))
         val reviewer = inProfile(box.reviewer(workspace, review), box.environment(null, env, review), script(reviewerProbes))

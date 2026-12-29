@@ -229,7 +229,8 @@ class CodexSandbox(
     /**
      * The environment of a Codex process from [base]: the [folder]'s Codex home as `CODEX_HOME` and `CODEX_SQLITE_HOME`,
      * whatever the host set, and its temporary folder as `TMPDIR`, then, for an agent of [ctx], what the host's sandbox
-     * adds ([RunnerSandbox.environment]). [ctx] is null for the reviewer.
+     * adds ([RunnerSandbox.environment]). [ctx] is null for the reviewer, whose git variables are Loop's alone
+     * ([NO_REPOSITORY]), whatever [base] holds.
      */
     fun environment(
         ctx: AttemptContext?,
@@ -238,7 +239,8 @@ class CodexSandbox(
     ): Map<String, String> {
         val home = folder.home.toString()
         val env = base + mapOf(CODEX_HOME to home, SQLITE_HOME to home, TMPDIR to folder.temp.toString())
-        return ctx?.let { runnerSandbox.environment(it, env, folder.temp) } ?: env
+        return ctx?.let { runnerSandbox.environment(it, env, folder.temp) }
+            ?: (env.filterKeys { !it.startsWith(GIT_PREFIX) } + NO_REPOSITORY)
     }
 
     /**
@@ -305,6 +307,7 @@ class CodexSandbox(
         const val CODEX_HOME = "CODEX_HOME"
         const val SQLITE_HOME = "CODEX_SQLITE_HOME"
         private const val TMPDIR = "TMPDIR"
+        private const val GIT_PREFIX = "GIT_"
         private const val AUTH = "auth.json"
         private const val CONFIG_FILE = "config.toml"
         private const val CODEX = "codex"
@@ -325,6 +328,21 @@ class CodexSandbox(
         /** Under the `loop` prefix that every profile denies, but the attempt's own temporary folder. */
         const val ISSUE_PREFIX = "loop-codex-issue-"
         const val REVIEW_PREFIX = "loop-codex-review-"
+
+        /**
+         * The git variables of the reviewer, whose git finds no repository: the agent writes the workspace, the settings of
+         * its repository and of any repository in it included, and Codex runs git there by itself when a turn starts. The
+         * reviewer has the diff in its prompt and reads the files. No `GIT_CONFIG_GLOBAL`: the owner's own stays closed. No
+         * lazy fetch, lock or prompt either, for a command that names a repository itself, which no variable prevents.
+         */
+        val NO_REPOSITORY: Map<String, String> =
+            mapOf(
+                "GIT_DIR" to "/dev/null",
+                "GIT_CONFIG_NOSYSTEM" to "1",
+                "GIT_NO_LAZY_FETCH" to "1",
+                "GIT_OPTIONAL_LOCKS" to "0",
+                "GIT_TERMINAL_PROMPT" to "0",
+            )
 
         /**
          * Loop's `config.toml` of an issue's Codex home and of the agent home: the login kept in its file, `auth.json`,

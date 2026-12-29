@@ -42,8 +42,10 @@ import kotlin.time.Duration.Companion.milliseconds
  * login in `LOOP_HOME` ([CodexAgentHome]), read through a link, never copied; the owner's own `~/.codex` is out of the
  * profile. Codex's own `read-only` sandbox fails nested, so the thread runs on
  * `danger-full-access`, ephemeral, every approval still declined: the commands Codex holds as known safe run, and Loop's
- * profile keeps them from writing. The sandbox's denials are read through the seam, where the host records them as
- * `sandbox_denied` events of the kind `reviewer`, since a [RiskReviewer] has no event stream.
+ * profile keeps them from writing. Git finds no repository there ([CodexSandbox.NO_REPOSITORY]), so no git setting of the
+ * workspace reaches the reviewer: it reads the change in its prompt and the files with `cat` and `rg`. The sandbox's
+ * denials are read through the seam, where the host records them as `sandbox_denied` events of the kind `reviewer`, since
+ * a [RiskReviewer] has no event stream.
  */
 class CodexRiskReviewer(
     private val settings: CodexAppServerSettings,

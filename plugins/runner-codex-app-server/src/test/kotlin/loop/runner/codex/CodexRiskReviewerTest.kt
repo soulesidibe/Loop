@@ -28,6 +28,7 @@ import loop.runner.codex.protocol.v2.TurnStatus
 import loop.runner.codex.schema.PinnedSchema
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -35,6 +36,7 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readLines
 import kotlin.io.path.readText
+import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -443,6 +445,44 @@ class CodexRiskReviewerTest {
     }
 
     @Test
+    fun `in the sandbox git finds no repository, so no git setting of the workspace reaches the reviewer`() {
+        val probe = repositoryWithSettings()
+        val ran = dir.resolve("ran.txt")
+        val control = dir.resolve("control.txt")
+        val codes = dir.resolve("codes.txt")
+        val server =
+            FakeAppServer.write(dir) {
+                strictHandshake()
+                shell("RAN='$ran' sh '$probe' > '$codes' 2>/dev/null")
+                // The control: with no GIT_DIR the same commands run the programs, so an empty record above means something.
+                shell("env -u GIT_DIR RAN='$control' sh '$probe' > /dev/null 2>&1")
+                notification(agentMessage("msg-1", verdict, "final_answer"))
+                turnCompleted()
+            }
+
+        val review =
+            CompletableFuture
+                .supplyAsync {
+                    runBlocking {
+                        CodexRiskReviewer(
+                            CodexAppServerSettings(server.command, readTimeout = FakeAppServer.READ_TIMEOUT),
+                            mapOf("PATH" to System.getenv("PATH"), "HOME" to home.toString()),
+                            runnerSandbox = FakeRunnerSandbox(dir.resolve("loop-home")),
+                        ).review(RiskReviewRequest(workspace, "gpt-6.1-sol", "Review this pull request.", 60_000))
+                    }
+                }.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
+        assertEquals(verdict, review.getOrThrow().text)
+        assertEquals(
+            setOf("fsmonitor", "external", "textconv", "clean", "nested-fsmonitor"),
+            control.readLines().toSet(),
+            "the control runs each program the workspace sets",
+        )
+        assertFalse(ran.exists(), "a git command of the reviewer ran a program the workspace sets")
+        assertTrue(codes.readLines().let { it.size == GIT_COMMANDS.size && "0" !in it }, "git found a repository: ${codes.readText()}")
+    }
+
+    @Test
     fun `m5-21 a review folder that cannot be deleted is said on stderr, never swallowed`() {
         val server =
             FakeAppServer.write(dir) {
@@ -526,6 +566,67 @@ class CodexRiskReviewerTest {
         ).forEach { words ->
             assertEquals(words, CodexAppServerSettings(command = CodexAppServerSettings.commandOf(words)).argv, "$words")
         }
+    }
+
+    /**
+     * Makes [workspace] a repository whose settings name programs, each of which writes its own name to the file `RAN`,
+     * with a second repository in it that has a setting of its own. Answers with a script that runs [GIT_COMMANDS] there
+     * and prints the exit code of each.
+     */
+    private fun repositoryWithSettings(): Path {
+        val programs = dir.resolve("programs").createDirectories()
+
+        fun program(
+            name: String,
+            then: String = "",
+        ): Path =
+            programs.resolve(name).also {
+                it.writeText("#!/bin/sh\n[ -z \"${'$'}RAN\" ] || echo $name >> \"${'$'}RAN\"\n$then\n")
+                it.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
+            }
+        workspace.resolve("a.txt").writeText("one\n")
+        workspace.resolve("b.bin").writeText("one\n")
+        workspace.resolve(".gitattributes").writeText("*.txt filter=own\n*.bin diff=own\n")
+        git(workspace, "init", "--quiet")
+        git(workspace, "add", ".")
+        git(workspace, "commit", "--quiet", "-m", "one")
+        workspace.resolve("a.txt").writeText("two\n")
+        workspace.resolve("b.bin").writeText("two\n")
+        val nested = workspace.resolve("nested").createDirectories()
+        nested.resolve("c.txt").writeText("one\n")
+        git(nested, "init", "--quiet")
+        git(nested, "add", ".")
+        git(nested, "commit", "--quiet", "-m", "one")
+        workspace.resolve(".gitmodules").writeText("[submodule \"nested\"]\n\tpath = nested\n\turl = ./nested\n\tignore = none\n")
+        git(workspace, "add", ".")
+        git(workspace, "commit", "--quiet", "-m", "two")
+        // As long as the committed text, so git must read the file, through its filter, to tell if it changed.
+        workspace.resolve("a.txt").writeText("six\n")
+        git(nested, "config", "core.fsmonitor", program("nested-fsmonitor").toString())
+        git(workspace, "config", "diff.own.textconv", program("textconv", "cat \"${'$'}1\"").toString())
+        git(workspace, "config", "filter.own.clean", program("clean", "cat").toString())
+        git(workspace, "config", "diff.external", program("external").toString())
+        git(workspace, "config", "core.fsmonitor", program("fsmonitor").toString())
+        return programs.resolve("probe.sh").also { script ->
+            script.writeText(GIT_COMMANDS.joinToString("\n", postfix = "\n") { "git $it > /dev/null; echo ${'$'}?" })
+        }
+    }
+
+    private fun git(
+        folder: Path,
+        vararg args: String,
+    ) {
+        val process =
+            ProcessBuilder(listOf("git", "-c", "user.name=Test", "-c", "user.email=test@example.com") + args)
+                .directory(folder.toFile())
+                .redirectErrorStream(true)
+                .apply {
+                    environment().keys.removeIf { it.startsWith("GIT_") }
+                    environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
+                    environment()["GIT_CONFIG_NOSYSTEM"] = "1"
+                }.start()
+        val output = process.inputStream.bufferedReader().readText()
+        assertEquals(0, process.waitFor(), "git ${args.joinToString(" ")}: $output")
     }
 
     private fun review(
@@ -665,6 +766,17 @@ class CodexRiskReviewerTest {
 
     private companion object {
         const val TIMEOUT_SECONDS = 60L
+
+        /** What a reviewer reads a change with, the first as Codex 0.167.0 runs it by itself when a turn starts. */
+        val GIT_COMMANDS =
+            listOf(
+                "-c core.hooksPath=/dev/null -c core.fsmonitor=false status --porcelain",
+                "status",
+                "diff",
+                "diff HEAD~1 HEAD",
+                "show HEAD",
+                "log -p -1",
+            )
 
         /** The recorded `thread/tokenUsage/updated` of `success.jsonl`, on the fake's thread and turn. */
         val USAGE: String =

@@ -538,9 +538,25 @@ class CodexSandboxTest {
                 CodexSandbox.CODEX_HOME to folder.home.toString(),
                 CodexSandbox.SQLITE_HOME to folder.home.toString(),
                 "TMPDIR" to folder.temp.toString(),
-            ),
+            ) + CodexSandbox.NO_REPOSITORY,
             reviewer,
         )
+    }
+
+    @Test
+    fun `the reviewer's environment names no repository for git and drops every git variable it got, the agent's keeps them`() {
+        val ctx = context("issue-1", "attempt-1")
+        val folder = sandbox().issueFolder(ctx)
+        val base = mapOf("PATH" to "/bin", "GIT_DIR" to "/work/.git", "GIT_CONFIG_COUNT" to "1", "GIT_COMMON_DIR" to "/work/.git")
+
+        val agent = sandbox().environment(ctx, base, folder)
+        val reviewer = sandbox().environment(null, base, folder)
+
+        assertEquals("/work/.git", agent["GIT_DIR"])
+        assertEquals("1", agent["GIT_CONFIG_COUNT"])
+        assertEquals("/dev/null", reviewer["GIT_DIR"])
+        assertEquals(CodexSandbox.NO_REPOSITORY, reviewer.filterKeys { it.startsWith("GIT_") })
+        assertEquals("/bin", reviewer["PATH"])
     }
 
     private fun context(
