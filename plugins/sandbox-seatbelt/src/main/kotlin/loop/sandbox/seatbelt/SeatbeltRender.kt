@@ -18,9 +18,16 @@ import loop.api.SandboxProfile
  * 3. The [SandboxProfile.denied] folders unreadable and unwritable, then the [SandboxProfile.exceptions] readable again,
  *    and writable again when also writable.
  * 4. The ancestors of the allowed paths give their metadata, so `getcwd` and `realpath` work.
- * 5. `/dev/ptmx` and the `/dev/ttys*` devices carrying the kernel's `com.apple.sandbox.pty` extension writable for a
- *    profile that needs a pseudo terminal (#405), so it writes only to pseudo terminals created inside its own sandbox
- *    and never to the owner's terminal windows or another sandbox's pseudo terminals.
+ * 5. The terminal devices ([TERMINALS]) neither read nor written, whatever a rule above allows, so no process reads what
+ *    is typed in a terminal window of the owner (#408); their metadata stays readable, which `ttyname` needs. Then, for a
+ *    profile that needs a pseudo terminal (#405), `/dev/ptmx` writable, and the `/dev/ttys*` devices carrying the
+ *    kernel's `com.apple.sandbox.pty` extension readable and writable: only those created inside its own sandbox. The
+ *    extension alone does not win over the deny by name, and an allow of `file-read*` does not lift a deny of
+ *    `file-read-data`, so both rules name the same operations. A closed pseudo terminal takes its extension with it: a
+ *    terminal that gets its number later stays closed (checked with `sandbox-exec` on macOS 27, 2026-12-29).
+ *    `/dev/tty`, the process's own controlling terminal, is unreadable too, silently where its write is silent, but for a
+ *    profile that writes it or makes pseudo terminals: those processes run in a session of their own, where it is never
+ *    the owner's.
  * 6. The [SandboxProfile.readOnly] and [SandboxProfile.unwritable] paths unwritable (only the read only ones are
  *    readable again in step 2), then the [SandboxProfile.secrets] unreadable and unwritable,
  *    whatever any rule above says, then the [SandboxProfile.pinned] entries neither deleted, renamed nor made
@@ -48,8 +55,13 @@ import loop.api.SandboxProfile
 internal object SeatbeltRender {
     private val OPERATION = Regex("[a-z][a-z0-9*-]*")
     private val TAG = Regex("[A-Za-z0-9:_-]+")
-    private const val PTY =
-        "(literal \"/dev/ptmx\") (require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\"))"
+    private const val OWN_PTY = "(require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\"))"
+
+    /** The names of both ends of every terminal: `/dev/ttys004` of a window, `/dev/ttyp0` and `/dev/ptyp0` of the old BSD pairs. */
+    private const val TERMINALS = "(regex #\"^/dev/[pt]ty[p-w][0-9a-f]+$\")"
+
+    /** The controlling terminal of the process that opens it. */
+    private const val OWN_TERMINAL = "/dev/tty"
     private const val LOOPBACK = "\"localhost:*\""
 
     /** What a lock entry's rule refuses (Loop-300): all of a write but `mkdir`, `rmdir`, a rename and `utimes`. */
@@ -119,7 +131,15 @@ internal object SeatbeltRender {
         }
 
         allow("file-read-metadata", profile.metadata.joinToString(" ") { "(literal ${string(it)})" })
-        if (profile.pseudoTerminal) allow("file-write*", PTY)
+        deny("file-read-data file-write*", TERMINALS)
+        if (profile.pseudoTerminal) {
+            allow("file-write*", "(literal \"/dev/ptmx\")")
+            allow("file-read-data file-write*", OWN_PTY)
+        } else if (profile.writable.none { it.path == OWN_TERMINAL }) {
+            val terminal = "(literal ${string(OWN_TERMINAL)})"
+            val quiet = profile.silentWrite.any { it.path == OWN_TERMINAL }
+            if (quiet) silent("file-read-data", terminal) else deny("file-read-data", terminal)
+        }
 
         deny("file-write*", filters(profile.readOnly + profile.unwritable))
         deny("file-read* file-write*", filters(profile.secrets))
