@@ -463,6 +463,10 @@ class OperatorView(
             put("reason", row.reason)
             put("since", row.since.toString())
             put("queue", row.queue)
+            if (row.unproved.count > 0) {
+                put("unproved_criteria", row.unproved.count)
+                put(UNTRUSTED, buildJsonObject { put("unproved_criteria", JsonArray(row.unproved.texts.map { JsonPrimitive(shown(it)) })) })
+            }
         }
 
     private fun parkedOf(row: ParkedRow): JsonObject =

@@ -249,6 +249,35 @@ class OperatorViewTest {
         }
 
     @Test
+    fun `status gives the unproved criteria of a result that waits for approval as untrusted text, and nothing for another wait`() =
+        runTest {
+            val judged =
+                Wait
+                    .approval(
+                        project,
+                        "t-2",
+                        "t-2",
+                        AttemptId("a-2"),
+                        live,
+                        now - 80.minutes,
+                        "review",
+                        "f".repeat(40),
+                        judgmentCalls = 2,
+                        unproved = listOf("The copy\u001bis clear.", "A human reads it."),
+                    )
+            val waits = waits.map { if (it.issueId == "t-2") judged.toRecord() else it }
+
+            val status = view(source = storeOf(events, waits = waits)).status().getOrThrow()
+            val (approval, ask) = status.getValue("waiting").jsonArray.map { it.jsonObject }
+
+            assertEquals(2, approval.getValue("unproved_criteria").jsonPrimitive.int)
+            val untrusted = approval.getValue("untrusted").jsonObject
+            val texts = untrusted.getValue("unproved_criteria").jsonArray
+            assertEquals(listOf("The copy is clear.", "A human reads it."), texts.map { it.jsonPrimitive.content })
+            assertEquals(setOf("issue", "attempt_id", "reason", "since", "queue"), ask.keys)
+        }
+
+    @Test
     fun `Loop-535 status lists an issue whose agent asked a question in an older run under asked, not waiting for you`() =
         runTest {
             val older = RunId("older-run")

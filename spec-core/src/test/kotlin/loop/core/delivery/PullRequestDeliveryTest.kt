@@ -45,7 +45,7 @@ class PullRequestDeliveryTest {
         fingerprint: String = clean,
         nativeRef: Map<String, String> = emptyMap(),
         commented: String? = null,
-        judgmentCalls: Int = 2,
+        unproved: UnprovedCriteria = UnprovedCriteria.NONE,
     ) = DeliveryFacts(
         issue = issue("t-1", state = "in_progress").copy(nativeRef = nativeRef),
         identifier = "t-1",
@@ -56,7 +56,7 @@ class PullRequestDeliveryTest {
                 "- check 0, ./gradlew build: passed with exit code 0 in 42.1s, evidence $attempt.evidence-1.log",
                 "- hidden check 1: passed",
             ),
-        judgmentCalls = judgmentCalls,
+        unproved = unproved,
         workspaceKey = "t-1",
         commented = commented,
     )
@@ -191,11 +191,28 @@ class PullRequestDeliveryTest {
                 |Checks:
                 |- check 0, ./gradlew build: passed with exit code 0 in 42.1s, evidence $attempt.evidence-1.log
                 |- hidden check 1: passed
-                |Judgment calls left to a human: 2
+                |Judgment calls left to a human: 0
                 |
                 |Refs t-1
                 """.trimMargin(),
                 executor.bodies.single(),
+            )
+        }
+
+    @Test
+    fun `the body names each criterion that no check proves`() =
+        runTest {
+            delivery().deliver(facts(unproved = UnprovedCriteria.of(listOf("The copy is clear.", "Fixes #9.")) { it }))
+
+            val lines = executor.bodies.single().lines()
+            assertEquals(
+                "Loop verified the result of attempt 0f3c9a2e for t-1: every check passed, but 2 acceptance criteria have no command, " +
+                    "so no check proves them.",
+                lines.first(),
+            )
+            assertEquals(
+                listOf("Judgment calls left to a human: 2", "- ` The copy is clear. `", "- ` Fixes #9. `", "", "Refs t-1"),
+                lines.takeLast(5),
             )
         }
 

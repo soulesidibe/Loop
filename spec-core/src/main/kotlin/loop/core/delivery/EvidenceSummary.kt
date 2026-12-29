@@ -36,6 +36,7 @@ object EvidenceSummary {
      * the delivery shown before the approval line (m4-22), and [policy] names the delivery policy that waits, `auto`
      * when an attach delivery fell back to the approval. [location], built by the other [location], says where the result is
      * (Loop-513). [approveAs], from the other [approveAs], is the issue in the command that approves it, null to name none.
+     * [unproved] are the acceptance criteria that no check proves, named for the operator to judge.
      */
     fun text(
         identifier: String,
@@ -47,14 +48,20 @@ object EvidenceSummary {
         policy: String = HUMAN,
         location: String? = null,
         approveAs: String? = null,
+        unproved: UnprovedCriteria = UnprovedCriteria.NONE,
     ): String =
         buildString {
-            appendLine("Loop verified the result of attempt ${attemptId.take(SHORT_ID)}: every check passed.")
+            appendLine("Loop verified the result of attempt ${attemptId.take(SHORT_ID)}: ${unproved.checksPassed}.")
             appendLine()
             appendLine("Fingerprint: $fingerprint")
             appendLine("Checks:")
             lines(checks).forEach { appendLine(it) }
             appendLine()
+            unproved.comment().takeIf { it.isNotEmpty() }?.let { criteria ->
+                appendLine("For you to judge:")
+                criteria.forEach { appendLine(it) }
+                appendLine()
+            }
             notes.forEach { appendLine(it) }
             location?.let { appendLine(it) }
             appendLine("The delivery policy is $policy: $identifier moves to $to once an operator approves it.")
@@ -109,7 +116,7 @@ object EvidenceSummary {
 
     /**
      * The body of the pull request that delivers the verified result of [attemptId] on [identifier] (m2-25): the
-     * verdict, the [fingerprint], each check line as [lines] wrote it, the number of [judgmentCalls] left to a human,
+     * verdict, the [fingerprint], each check line as [lines] wrote it, the judgment calls left to a human, [unproved],
      * and the issue [link]. Built from the verification's facts, never from the agent's result file or words. The
      * caller redacts it.
      */
@@ -118,21 +125,25 @@ object EvidenceSummary {
         attemptId: String?,
         fingerprint: String,
         checks: List<String>,
-        judgmentCalls: Int,
+        unproved: UnprovedCriteria,
         link: String,
     ): String =
         buildString {
             val attempt = attemptId?.let { " of attempt ${it.take(SHORT_ID)}" }.orEmpty()
-            appendLine("Loop verified the result$attempt for $identifier: every check passed.")
+            appendLine("Loop verified the result$attempt for $identifier: ${unproved.checksPassed}.")
             appendLine()
             appendLine("Verdict: verified")
             appendLine("Fingerprint: $fingerprint")
             appendLine("Checks:")
             checks.forEach { appendLine(it) }
-            appendLine("Judgment calls left to a human: $judgmentCalls")
+            judgmentCalls(unproved).forEach { appendLine(it) }
             appendLine()
             append(link)
         }
+
+    /** The number of the judgment calls left to a human, then each of [unproved]. */
+    internal fun judgmentCalls(unproved: UnprovedCriteria): List<String> =
+        listOf("Judgment calls left to a human: ${unproved.count}") + unproved.comment()
 
     private fun line(check: Check): String {
         if (check.holdout) return "- hidden check ${check.index}: passed"

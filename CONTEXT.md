@@ -155,7 +155,7 @@ What Loop does by itself when a pull request that it opened changes while the is
 _Avoid_: Trigger, hook (for this meaning), auto fix
 
 **Evidence summary**:
-The comment that Loop posts, as `loop`, on an issue whose verified result waits for approval. The comment names the attempt and the workspace fingerprint. It lists each check that passed, with its exit code, duration and evidence file. For a holdout check, it says only that the check passed. Loop builds the comment from the facts of the verification, never from the words of the agent.
+The comment that Loop posts, as `loop`, on an issue whose verified result waits for approval. The comment names the attempt and the workspace fingerprint. It lists each check that passed, with its exit code, duration and evidence file. For a holdout check, it says only that the check passed. It also names the judgment calls, because no check proves them. Loop builds the comment from the facts of the verification, never from the words of the agent.
 _Avoid_: Report, verification comment
 
 **Handoff state**:

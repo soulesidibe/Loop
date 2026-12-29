@@ -950,6 +950,7 @@ class CommentApprovalsTest {
                     fingerprint = "git:0123456789abcdef0123456789abcdef01234567:clean",
                     checks = "- ./gradlew test passed\n- ./gradlew ktlintCheck passed",
                     judgmentCalls = 2,
+                    unproved = listOf("The copy is clear.", "Ask @acme/admins."),
                     state = "in_progress",
                 )
             stored(wait)
@@ -958,7 +959,7 @@ class CommentApprovalsTest {
 
             val text = posted.single()
             assertTrue("- ./gradlew test passed\n- ./gradlew ktlintCheck passed" in text, text)
-            assertTrue("Judgment calls left to a human: 2" in text, text)
+            assertTrue("Judgment calls left to a human: 2\n- ` The copy is clear. `\n- ` Ask @acme/admins. `\n" in text, text)
             assertTrue("Fingerprint: git:0123456789abcdef0123456789abcdef01234567:clean" in text, text)
             assertTrue(text.withoutMarker().endsWith(CommentApprovals.HOW_TO_ANSWER), text)
             assertEquals(current().anchorKey, LoopMarker.anchorOf(text))

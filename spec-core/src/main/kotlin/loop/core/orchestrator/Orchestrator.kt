@@ -218,7 +218,6 @@ import loop.core.verify.VerifyFindings
 import loop.core.verify.WorkspaceFingerprint
 import loop.core.verify.WorkspaceGit
 import loop.core.verify.commands
-import loop.core.verify.judgmentCalls
 import loop.core.waiting.Answers
 import loop.core.waiting.Asks
 import loop.core.waiting.MergePhase
@@ -6237,7 +6236,7 @@ class Orchestrator(
                 attemptId = wait.attemptId?.value,
                 fingerprint = wait.fingerprint.orEmpty(),
                 checks = wait.checks,
-                judgmentCalls = wait.judgmentCalls,
+                unproved = wait.unproved,
                 workspaceKey = NamespacedId.workspaceKey(wait.issueId, wait.identifier, effective.trackerId).value,
                 commented = wait.pullRequest,
             )

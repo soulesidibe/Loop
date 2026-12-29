@@ -7,6 +7,7 @@ import loop.api.RunId
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.core.delivery.MergeCheck
+import loop.core.delivery.UnprovedCriteria
 import kotlin.time.Instant
 
 /**
@@ -152,6 +153,9 @@ sealed class Wait(
 
         /** The number of judgment calls for the pull request body, 0 when the record holds none (m2-25). */
         val judgmentCalls: Int get() = data[WaitKeys.JUDGMENT_CALLS]?.toIntOrNull() ?: 0
+
+        /** The judgment calls with their text, which an older Loop did not store. */
+        val unproved: UnprovedCriteria get() = UnprovedCriteria.stored(judgmentCalls, textLines(data, WaitKeys.UNPROVED_CRITERIA))
 
         /** The URL of the pull request an earlier delivery already commented on the issue (m2-25). */
         val pullRequest: String? get() = data[WaitKeys.PULL_REQUEST]
@@ -546,7 +550,8 @@ sealed class Wait(
 
         /**
          * The `Waiting(approval)` of a result verified on [fingerprint] (m2-24), delivered to [to]. With pull request
-         * delivery (m2-25) [checks] is the rendered check lines and [judgmentCalls] their number; [approvedBy] and
+         * delivery (m2-25) [checks] is the rendered check lines and [judgmentCalls] their number, with
+         * [unproved] the text of the first ones; [approvedBy] and
          * [approvedAt] approve it at once, for the auto policy; [pullRequest] is the URL already commented. [kind] is
          * the kind the issue was dispatched under (m4-18), null in Symphony mode. [state] is the state the issue is in
          * as the wait starts (bl-252), null only for a record shaped like an older build's. [base] is the issue's base
@@ -571,12 +576,14 @@ sealed class Wait(
             state: String? = null,
             base: String? = null,
             diff: DiffScale? = null,
+            unproved: List<String> = emptyList(),
         ): Approval {
             val data =
                 mapOf(WaitKeys.TO to to, WaitKeys.FINGERPRINT to fingerprint) +
                     listOfNotNull(
                         checks?.let { WaitKeys.CHECKS to it },
                         judgmentCalls?.let { WaitKeys.JUDGMENT_CALLS to it.toString() },
+                        unproved.takeIf { it.isNotEmpty() }?.let { WaitKeys.UNPROVED_CRITERIA to it.joinToString("\n") },
                         approvedBy?.let { WaitingIssue.APPROVED_BY to it },
                         approvedAt?.let { WaitingIssue.APPROVED_AT to it.toString() },
                         pullRequest?.let { WaitKeys.PULL_REQUEST to it },
@@ -638,8 +645,14 @@ sealed class Wait(
         /** The round of the anchor after one more fall back (op-12). */
         private fun nextRound(data: Map<String, String>): Pair<String, String> = WaitKeys.ANCHOR_ROUND to (roundOf(data) + 1).toString()
 
-        private fun checkLines(data: Map<String, String>): List<String> =
-            data[WaitKeys.CHECKS]
+        private fun checkLines(data: Map<String, String>): List<String> = textLines(data, WaitKeys.CHECKS)
+
+        /** The lines of the value of [key], blank ones left out. */
+        private fun textLines(
+            data: Map<String, String>,
+            key: String,
+        ): List<String> =
+            data[key]
                 ?.lines()
                 ?.filter { it.isNotBlank() }
                 .orEmpty()

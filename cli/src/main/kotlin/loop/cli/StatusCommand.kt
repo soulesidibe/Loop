@@ -611,6 +611,7 @@ class StatusCommand(
                     ids.name(row.issueId, row.identifier),
                     attempt(row.attempt),
                     details("reason" to row.reason, "since" to seconds(row.since), "queue" to row.queue?.toString()),
+                    notes = row.unproved.terminal().map(::redact),
                 )
             } +
             snapshot.parked.map { row ->

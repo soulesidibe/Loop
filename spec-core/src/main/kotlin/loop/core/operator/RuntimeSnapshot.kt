@@ -6,6 +6,7 @@ import loop.api.ParkedIssue
 import loop.api.RecordedEvent
 import loop.api.RunId
 import loop.core.delivery.IssueBase
+import loop.core.delivery.UnprovedCriteria
 import loop.core.events.AttemptFinished
 import loop.core.events.AttemptStarted
 import loop.core.events.CandidateSkipEnded
@@ -157,6 +158,8 @@ data class WaitingRow(
     val queue: Int? = null,
     /** The core id of the issue, which `loop status` shows the identifier by (m4-47); null in a row built without it. */
     val issueId: String? = null,
+    /** The acceptance criteria that no check proves, of a result that waits for a person to approve it. */
+    val unproved: UnprovedCriteria = UnprovedCriteria.NONE,
 )
 
 /**
@@ -268,7 +271,9 @@ fun runtimeSnapshot(
             .map { record ->
                 val latest = events.lastOrNull { it.kind == AttemptStarted.name && it.issueId == record.issueId }
                 val attempt = (record.attemptId ?: latest?.attemptId)?.let(numbers::get)
-                WaitingRow(record.identifier, attempt, record.reason.wire, record.since, places[record.issueId], record.issueId)
+                val approval = (record as? Wait.Approval)?.takeIf { !it.approved && !it.sentBack }
+                val unproved = approval?.unproved ?: UnprovedCriteria.NONE
+                WaitingRow(record.identifier, attempt, record.reason.wire, record.since, places[record.issueId], record.issueId, unproved)
             }
     val parkedRows =
         parked

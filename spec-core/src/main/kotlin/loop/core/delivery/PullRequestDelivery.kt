@@ -30,7 +30,7 @@ import kotlin.time.Clock
 /**
  * What a pull request delivery needs (m2-25), all of it facts Loop holds, never the agent's result file or words:
  * the [issue] as the tracker shows it now, which the comment and the move are made with (m4-14), the verification's
- * [attemptId], [fingerprint], rendered [checks] and number of [judgmentCalls], the [workspaceKey] that names the
+ * [attemptId], [fingerprint], rendered [checks] and [unproved] acceptance criteria, the [workspaceKey] that names the
  * branch, and the URL of the pull request already [commented] on the issue by an earlier try, null when none was.
  */
 data class DeliveryFacts(
@@ -39,7 +39,7 @@ data class DeliveryFacts(
     val attemptId: String?,
     val fingerprint: String,
     val checks: List<String>,
-    val judgmentCalls: Int,
+    val unproved: UnprovedCriteria,
     val workspaceKey: String,
     val commented: String?,
 ) {
@@ -178,7 +178,7 @@ class PullRequestDelivery(
                 facts.attemptId,
                 facts.fingerprint,
                 facts.checks,
-                facts.judgmentCalls,
+                facts.unproved,
                 link(facts),
             ),
         )
