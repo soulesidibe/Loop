@@ -376,7 +376,7 @@ internal class WorkflowParts(
         }
         val refused =
             if (missingDeny().isEmpty()) {
-                "a lost, skipped or weakened test is refused"
+                "a lost, skipped or weakened test is refused when Loop can read the change"
             } else {
                 "only ${deny.listed { it.key }} ${if (deny.size == 1) "is" else "are"} refused"
             }

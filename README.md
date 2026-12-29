@@ -13,7 +13,7 @@ Each issue gets its own workspace, on its own branch. `loop init` writes the fir
 - **By default:** one check command. On Linux, also your approval before Loop delivers.
 - **By default on macOS:** also the sandbox, acceptance commands, protected paths, and the test guards when Loop finds tests that it can read.
 - **If you agree in `loop init` on macOS:** auto merge of low risk changes, with the merge risk assessment. `--yes` also agrees. If you do not agree, Loop opens a pull request after your approval.
-- **You add:** holdout checks. On Linux, you also add acceptance commands, protected paths, test guards, the merge risk assessment and auto merge.
+- **You add:** holdout checks. On Linux, you also add acceptance commands, protected paths and test guards. Keep auto merge off on Linux, because the agent is not in a sandbox there.
 
 See [verification](#verification) and [delivery](#delivery) for each part.
 
@@ -109,15 +109,19 @@ Your own rules in `~/.claude` do not reach the agent either. Put each rule for t
 
 On Linux, or with the `command` runner, `sandbox.kind: none` runs agents with your user's access. Loop still keeps tracker tokens out of the agent's environment and blocks some commands. This is a guardrail, not isolation. See [`docs/sandbox-and-auth.md`](docs/sandbox-and-auth.md) and [`SECURITY.md`](SECURITY.md).
 
+Without the sandbox, an agent can also run `loop approve`. Your approval is then a step for you, not a barrier against the agent. Loop does not refuse auto merge in this mode, so keep auto merge off.
+
 ### Verification
 
 When the agent hands off, Loop runs the checks of the issue's kind itself. You set them under `kinds:` in `WORKFLOW.md`, and without this key Loop runs no checks. The agent never chooses the checks or runs them for Loop. A command check can run tests that the agent edited. The diff policy below can catch some of these edits.
 
 - **Command checks,** such as your build and tests, run in the workspace and pass on exit 0.
-- **Acceptance commands** come from the acceptance criteria of the issue. Loop reads them and freezes them at the first dispatch of the issue. A criterion with no command is a judgment call. Loop lists it for you and never counts it as passed. By default, a judgment call does not stop an auto merge. With `delivery.auto_merge.judgment_calls: wait`, the result waits for your approval.
+- **Acceptance commands** come from the acceptance criteria of the issue. Loop reads them and freezes them at the first dispatch of the issue.
+
+  A criterion with no command is a judgment call. Loop never counts it as passed. `loop log` and `loop trace` give the number of judgment calls. `loop trace` also names the evidence file that has their text. Without the key `delivery.auto_merge.judgment_calls`, a judgment call does not stop an auto merge. With auto merge, `loop init` writes `judgment_calls: wait`, so the result waits for your approval.
 - **The diff policy** refutes a change to a protected path.
 - **The test guards** of the diff policy refute deleted tests, added skips and weaker assertions. They read Kotlin and Swift tests by default. For other tests, name the language in `guards.languages`. Loop knows `java`, `javascript` (TypeScript included), `python`, `go`, `rust`, `php`, `ruby`, `dart`, `csharp`, `c` and `cpp`. The names `kotest` and `quick` add the specs of Kotest and Quick to the Kotlin and Swift tests. For any other language, you write the patterns, see [Set up a language that Loop does not know](docs/custom-language.md). `loop doctor` then shows how many tests your patterns find. `loop doctor` and `loop run` warn when the project has tests that the guards do not read. The guards read text, so they can miss some changes.
-- **Holdout checks** are outside every workspace, in `~/.loop/holdout/`. The agent never sees them. A failure tells the agent only that a hidden check failed.
+- **Holdout checks** are outside every workspace, in `~/.loop/holdout/`. Loop never shows them to the agent. A failure tells the agent only that a hidden check failed. A holdout check runs the code of the project, and that code can read the check. So a holdout check is a second opinion, not a secret.
 
 Every attempt ends with a verdict:
 
@@ -155,7 +159,16 @@ Loop delivers a verified result with the delivery policy of its kind.
 - **`loop report`** prints what the project delivered and spent over a window.
 - **`loop operator mcp`** serves a read only view of the project to Claude Code, Codex, Cursor or any MCP host. The view has the status, the waits, an issue's timeline and the spend today. See [`docs/operator-mcp.md`](docs/operator-mcp.md).
 - **Notifications.** When Loop needs you, it prints a line on the `loop run` terminal and runs `hooks.on_human_needed`. Loop can post as a [GitHub App of your own](docs/github-app.md), made by `loop init` or `loop github-app create`. Then Loop's comments mention you, so GitHub notifies you on the web, by mail and in GitHub Mobile.
-- **Budgets** are opt in limits in tokens or dollars, per attempt, per issue, or for the project over 24 hours (`budgets:`). At 80 percent, Loop warns. Past the limit, Loop parks the issue.
+- **Budgets** are limits in tokens or dollars, per attempt, per issue, or for the project over 24 hours (`budgets:`). No budget is on until you write one, and `loop init` writes none. At 80 percent, Loop warns. Past the limit, Loop parks the issue.
+
+  The keys are `budgets.per_attempt_tokens`, `per_attempt_usd`, `per_issue_tokens`, `per_issue_usd`, `per_day_tokens` and `per_day_usd`. A dollar budget needs a runner that reports its cost. Only `claude-code` reports it. With Codex or Gemini, set a token budget.
+
+  ```yaml
+  budgets:
+    per_issue_tokens: 20000000
+    per_day_tokens: 100000000
+    per_day_usd: 20   # claude-code only
+  ```
 
 ## Status
 
@@ -185,6 +198,8 @@ There are four ways to install Loop. The first one is the default:
 4. [From source](#from-source).
 
 Then write the workflow of a project with `loop init` (see [the quick start](#2-write-workflowmd-with-loop-init)). Run `loop doctor` when something is missing.
+
+This README describes the `main` branch. The installer gives you the latest release, and that release can be older than `main`. `loop --version` prints your version. To read the README of your release, open `https://github.com/soulesidibe/Loop/blob/<version>/README.md`.
 
 ### One line installer
 
@@ -287,7 +302,9 @@ In a git repository with at least one commit, run:
 loop init
 ```
 
-`loop init` asks four questions, and a fifth one with the `github` tracker. The first three have a default that `loop init` reads from the folder. `--yes` takes every default. On macOS, `--yes` also turns on auto merge. To keep auto merge off, use `loop init --yes --no-auto-merge`.
+`loop init` asks up to four questions, and one more with the `github` tracker. It skips a question when the folder leaves one choice only. For an Xcode project on macOS, it can also ask for the scheme and the UI test mode. The first three have a default that `loop init` reads from the folder.
+
+`--yes` takes every default. On macOS, `--yes` also turns on auto merge. To keep auto merge off, use `loop init --yes --no-auto-merge`.
 
 - **The tracker:** `github`, the issues of the repository, when the git remote is on GitHub. Otherwise `files`, one Markdown file per issue under `.loop/issues/`.
 - **The runner:** from the agent CLIs on your `PATH`, `claude` (`claude-code`), then `codex` (`codex-app-server`), then `agy` (`acp` with `preset: agy`).
@@ -307,7 +324,8 @@ loop init
   - **Ruby:** `bundle install`, then the tests, see [Ruby projects](#ruby-projects).
   - **Dart and Flutter:** `dart test` or `flutter test`, see [Dart and Flutter projects](#dart-and-flutter-projects).
   - **CMake:** the configuration, the build, then `ctest`, see [CMake projects](#cmake-projects).
-  - **Other projects:** a placeholder. Xcode projects get it, and a project whose tests `loop init` cannot find. You also get it when `loop init` finds no build file.
+  - **Xcode projects:** for an iOS project on macOS, an `ios_ui_test` check that builds the app and runs its tests on a confined simulator. When the scheme runs no test, the check only builds the app. On Linux, `loop init` writes a placeholder. It also writes a placeholder when it cannot use the project. Two examples are a scheme that `--yes` cannot tell, and a Mac with no iOS runtime that the project supports. See [`docs/ios.md`](docs/ios.md).
+  - **Other projects:** a placeholder. You get it when `loop init` finds no build file, or cannot find the tests.
 
   You can type the command of any other tool. When `loop init` does not know this tool, it asks two more questions on macOS: the hosts of its packages, and the variable that names its cache. An empty answer skips a question. See [Set up a language that Loop does not know](docs/custom-language.md).
 
@@ -345,8 +363,8 @@ On macOS, `loop init` first explains the sandbox. Before the auto merge question
 `loop init` does not ask, and auto merge stays off, in these cases:
 
 - `loop init` finds no GitHub remote. It looks only at `origin`, or at the first remote when there is no `origin`. The file then has no pull request either.
-- The project is an Xcode project: `loop init` finds an `.xcodeproj` or an `.xcworkspace` at the top of the folder, and no other type that it knows.
-- You type a check command that uses `xcodebuild`, or that runs a script with `xcodebuild` in it. A check that uses a simulator does not run fully in the sandbox.
+- The check of an Xcode project is a placeholder, only builds the app, or runs its tests in `unconfined` mode. With tests and the default `sandboxed` mode, `loop init` asks the question.
+- You type a check command that uses `xcodebuild`, or that runs a script with `xcodebuild` in it. A `command` check that uses a simulator does not run fully in the sandbox.
 - `loop init` cannot tell your base branch, for example on a detached `HEAD`.
 
 In another project that also has an Xcode project, such as `ios/App.xcodeproj`, the check does not build the Xcode project. For a Swift package, a Gradle or Kotlin Multiplatform, an Android, a Node, or a Dart or Flutter project, `loop init` protects the iOS code:

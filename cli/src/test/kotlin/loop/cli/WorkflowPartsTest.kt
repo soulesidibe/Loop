@@ -128,7 +128,7 @@ class WorkflowPartsTest {
                 "on       Sandbox: the agents and the checks run in the macOS sandbox",
                 "on       Checks: ./gradlew check",
                 "on       Issue criteria: Loop runs the command of each criterion that has one, and lists the others for you",
-                "on       Test guards: a lost, skipped or weakened test is refused, 12 kotlin tests found",
+                "on       Test guards: a lost, skipped or weakened test is refused when Loop can read the change, 12 kotlin tests found",
                 "on       Pull request: Loop opens it on acme/widgets, into main",
                 "on       Merge risk: claude-sonnet-5-5 rates each change before an auto merge",
                 "on       CI wait: a merge waits for the GitHub Actions runs, build.yml here",
@@ -556,8 +556,8 @@ class WorkflowPartsTest {
         val python = NamedTestLanguages.ALL.first { it.name == "python" }
 
         assertEquals(
-            "on       Test guards: a lost, skipped or weakened test is refused, 1 kotlin test and 2 python tests found. " +
-                "Other tests are not read, see the guards line",
+            "on       Test guards: a lost, skipped or weakened test is refused when Loop can read the change, " +
+                "1 kotlin test and 2 python tests found. Other tests are not read, see the guards line",
             parts(counts = listOf(count(TestLanguage.KOTLIN, 1), count(python, 2)), unread = true)["Test guards"],
         )
     }
@@ -736,7 +736,8 @@ class WorkflowPartsTest {
     fun `a language with no test pattern counts by its files, and a file that cannot be read is no missing test`() {
         val whole = TestLanguage("notebooks", listOf("**/*.ipynb"), test = null, skip = "skip", assertion = null)
         assertEquals(
-            "on       Test guards: a lost, skipped or weakened test is refused, 3 notebooks files with no test pattern found",
+            "on       Test guards: a lost, skipped or weakened test is refused when Loop can read the change, " +
+                "3 notebooks files with no test pattern found",
             parts(counts = listOf(count(TestLanguage.KOTLIN, 0), count(whole, 0)))["Test guards"],
         )
 
