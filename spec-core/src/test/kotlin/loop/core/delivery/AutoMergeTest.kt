@@ -319,6 +319,58 @@ class AutoMergeTest {
     }
 
     @Test
+    fun `the Gemini instruction file is protected by default at any depth`() {
+        assertHeldByDefault("**/GEMINI.md", "GEMINI.md", "app/GEMINI.md", "app/Gemini.md")
+    }
+
+    @Test
+    fun `the Codex override instruction file is protected by default at any depth`() {
+        assertHeldByDefault("**/AGENTS.override.md", "AGENTS.override.md", "app/AGENTS.override.md", "agents.override.md")
+    }
+
+    @Test
+    fun `the Codex project folder is protected by default at any depth`() {
+        assertHeldByDefault("**/.codex/", ".codex/config.toml", "app/.codex/rules/x.rules", ".Codex/skills/x/SKILL.md")
+    }
+
+    @Test
+    fun `the Gemini project folder is protected by default at any depth`() {
+        assertHeldByDefault("**/.gemini/", ".gemini/settings.json", "app/.gemini/settings.json", ".Gemini/commands/x.toml")
+    }
+
+    @Test
+    fun `the agents customization folder is protected by default at any depth`() {
+        assertHeldByDefault("**/.agents/", ".agents/hooks.json", "app/.agents/skills/x/SKILL.md", ".Agents/skills.json")
+    }
+
+    @Test
+    fun `the agent customization folder without the last letter is protected by default at any depth`() {
+        assertHeldByDefault("**/.agent/", ".agent/hooks.json", "app/.agent/skills/x/SKILL.md", ".Agent/skills.json")
+    }
+
+    @Test
+    fun `the agents customization folder with an underscore is protected by default at any depth`() {
+        assertHeldByDefault("**/_agents/", "_agents/hooks.json", "app/_agents/skills/x/SKILL.md", "_Agents/skills.json")
+    }
+
+    @Test
+    fun `the agent customization folder with an underscore is protected by default at any depth`() {
+        assertHeldByDefault("**/_agent/", "_agent/hooks.json", "app/_agent/skills/x/SKILL.md", "_Agent/skills.json")
+    }
+
+    /** A diff that touches one of [paths] fails `protected_paths` under the default list, and the reason names [glob]. */
+    private fun assertHeldByDefault(
+        glob: String,
+        vararg paths: String,
+    ) {
+        for (path in paths) {
+            val failure = AutoMerge.failures(holding.copy(diff = holding.diff + DiffEntry(path, 1, 0))).single()
+            assertEquals(AutoMergeCondition.PROTECTED_PATHS, failure.condition, path)
+            assertContains(failure.reason, "the diff touches $path (protected by $glob)")
+        }
+    }
+
+    @Test
     fun `round 2 of PR #75, protected_paths matches case variants of a root file, a nested file and a folder glob`() {
         for ((path, glob) in listOf(
             "workflow.md" to "WORKFLOW.md",
