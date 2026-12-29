@@ -534,6 +534,23 @@ class CoreChecksTest {
     }
 
     @Test
+    fun `diff_policy reads a path with a line break like every other path`() {
+        repo()
+        write("scripts/two\nlines.sh", "committed\n")
+        commitAll("work")
+        write("lib/src/test/two\nlines/A.kt", "untracked\n")
+        write("other/two\nlines.sh", "not protected\n")
+
+        val result = diffPolicy()
+
+        assertFalse(result.passed, result.output)
+        assertContains(result.output, "touches 2 protected paths")
+        assertContains(result.output, "added scripts/two\nlines.sh (protected by scripts/)")
+        assertContains(result.output, "added lib/src/test/two\nlines/A.kt (protected by **/src/test/**)")
+        assertFalse("other/" in result.output, result.output)
+    }
+
+    @Test
     fun `a nested repository covers every path under it`() {
         repo()
         write("scripts/vendor/tool.sh", "echo nested\n")
@@ -994,5 +1011,29 @@ class CoreChecksTest {
         assertFalse(matches("docs/adr/*.md", "docs/adr/old/0001.md"))
         assertTrue(matches("a?c.txt", "abc.txt"))
         assertFalse(matches("a.c", "abc"))
+    }
+
+    @Test
+    fun `a path with a line break is matched like every other path`() {
+        for (ignoreCase in listOf(false, true)) {
+            fun matches(
+                glob: String,
+                path: String,
+            ) = ProtectedPaths(listOf(glob), ignoreCase).match(path) != null
+
+            for (end in listOf("\n", "\r", "\r\n", "\u0085", "\u2028", "\u2029")) {
+                val case = end.map { it.code.toString(16) }.toString() + " ignoreCase=$ignoreCase"
+                assertTrue(matches("scripts/", "scripts/a${end}b.sh"), "inside a name $case")
+                assertTrue(matches("scripts/", "scripts/a$end"), "at the end of a name $case")
+                assertTrue(matches("scripts/", "scripts/${end}a/b.sh"), "in a folder $case")
+                assertTrue(matches("**/src/test/**", "cli/a${end}b/src/test/A.kt"), "before the folder $case")
+                assertTrue(matches("**/src/test/**", "cli/src/test/a${end}b.kt"), "after the folder $case")
+                assertTrue(matches("docs/adr/*.md", "docs/adr/a${end}b.md"), "in one segment $case")
+                assertFalse(matches("docs/adr/*.md", "docs/adr/a$end/b.md"), "a star stays in its segment $case")
+                assertFalse(matches("docs/adr/*.md", "docs/adr/a.md$end"), "the whole name counts $case")
+                assertFalse(matches("scripts/", "scripts$end"), "another name than the folder $case")
+                assertFalse(matches("scripts/", "lib$end/scripts/a.sh"), "anchored at the root $case")
+            }
+        }
     }
 }

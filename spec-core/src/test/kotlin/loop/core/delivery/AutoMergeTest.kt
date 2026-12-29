@@ -286,6 +286,20 @@ class AutoMergeTest {
     }
 
     @Test
+    fun `protected_paths reads a path with a line break like every other path`() {
+        for ((path, glob) in listOf(
+            "scripts/two\nlines.sh" to "scripts/",
+            "Scripts/lines\n" to "scripts/",
+            "app/.claude/two\nlines.md" to "**/.claude/",
+            "two\nlines/CLAUDE.md" to "**/CLAUDE.md",
+        )) {
+            val failure = AutoMerge.failures(holding.copy(diff = holding.diff + DiffEntry(path, 1, 0))).single()
+            assertEquals(AutoMergeCondition.PROTECTED_PATHS, failure.condition, path)
+            assertContains(failure.reason, "(protected by $glob)")
+        }
+    }
+
+    @Test
     fun `send back 3, the reviewer's own config and memory files and git attributes are protected by default`() {
         for (path in listOf(
             ".claude/settings.json",
