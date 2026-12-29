@@ -437,6 +437,45 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         assertEquals(listOf("Deno"), untested(node, lock, "deno.json" to """{"tasks": {"test": "deno test"}}"""))
     }
 
+    @Test
+    fun `--yes protects the iOS folder of a Rust project, and says that the check does not build it`() {
+        files(
+            "Cargo.toml" to "[package]\nname = \"widgets\"\n",
+            "src/lib.rs" to "#[test]\nfn adds() {\n    assert_eq!(2, 1 + 1);\n}\n",
+            "ios/App.xcodeproj/project.pbxproj" to "// !\n",
+        )
+        gitRepository(REMOTE)
+        keychainFileExists()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.stdout, "The check does not build ios/, so a change there waits for you.\n")
+        assertOn()
+        val paths = code().delivery.autoMerge.protectedPaths
+        assertTrue(paths.containsAll(listOf("**/Cargo.toml", "**/*.xcodeproj/", "**/*.xcworkspace/", "ios/")), "$paths")
+        assertContains(deliveryBlock(), "          - \"ios/\"\n")
+    }
+
+    @Test
+    fun `--yes protects the iOS folder of a project with no type of its own`() {
+        files("ios/App.xcodeproj/project.pbxproj" to "// !\n", "ios/AppTests/AppTests.swift" to "func testA() {}\n")
+        gitRepository(REMOTE)
+        keychainFileExists()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertNull(checkCommand())
+        assertContains(result.stdout, "Your check may not build ios/, so a change there waits for you.\n")
+        assertOn()
+        assertContains(code().delivery.autoMerge.protectedPaths, "ios/")
+
+        val typed = init("--force", stdin = "\n\n./check.sh\nyes\n")
+        assertContains(typed.stdout, "Your check may not build ios/, so a change there waits for you.\n")
+        assertContains(code().delivery.autoMerge.protectedPaths, "ios/")
+    }
+
     /** The other types that init finds in a new project that holds [written] alone. */
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     private fun untested(vararg written: Pair<String, String>): List<String> {

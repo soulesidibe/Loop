@@ -14,7 +14,6 @@ import loop.cli.starter.AutoMergeQuestion
 import loop.cli.starter.CustomTool
 import loop.cli.starter.DeliveryBlock
 import loop.cli.starter.IosUiTestMode
-import loop.cli.starter.PROJECT_TYPES
 import loop.cli.starter.ProjectFolder
 import loop.cli.starter.ProjectTests
 import loop.cli.starter.Read
@@ -25,6 +24,7 @@ import loop.cli.starter.XcodeFiles
 import loop.cli.starter.XcodeProject
 import loop.cli.starter.isMachO
 import loop.cli.starter.joinedWith
+import loop.cli.starter.starterCheck
 import loop.cli.starter.tokenPermissions
 import loop.cli.starter.toolFolders
 import loop.cli.starter.typesWithNoCheck
@@ -760,7 +760,7 @@ internal class StarterFound(
                 }
             val baseBranch = fetchedBranch ?: currentBranch
             val project = ProjectFolder(folder, host, iosRuntimes, tool)
-            val check = checkOf(project)
+            val check = project.starterCheck()
             return StarterFound(
                 gitHubRepo = remote?.let { git.run("remote", "get-url", "--", it) }?.let(::gitHubRepoOf),
                 gitRepository = hasCommit,
@@ -853,10 +853,6 @@ internal class StarterFound(
             Regex("""(?:https://(?:[^@/]+@)?github\.com/|ssh://git@github\.com(?::\d+)?/|git@github\.com:)([^/]+)/([^/]+?)/?""")
 
         private val OWNER_NAME = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-
-        /** The check of the first project type found in [folder], else a placeholder. */
-        private fun checkOf(folder: ProjectFolder): StarterCheck =
-            PROJECT_TYPES.firstNotNullOfOrNull(folder::checkOf) ?: StarterCheck.UNKNOWN
     }
 }
 

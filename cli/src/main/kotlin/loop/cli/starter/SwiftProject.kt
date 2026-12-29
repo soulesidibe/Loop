@@ -9,26 +9,23 @@ import loop.cli.InitCommand
  * (decided 2026-12-20), is named to the user.
  */
 internal object SwiftProject : ProjectType {
+    override val buildsSwift = true
+
     override fun check(folder: ProjectFolder): StarterCheck? {
         if ("Package.swift" !in folder.names) return null
         val manifest = withoutComments(folder.text("Package.swift").orEmpty())
         val remote = REMOTE_PACKAGE.containsMatchIn(manifest)
         val gitHub = remote && GITHUB_HOST.containsMatchIn(manifest)
-        return XcodeProject.protectMixed(
-            StarterCheck(
-                when {
-                    !folder.sandboxed -> "swift test"
-                    remote -> "GIT_CONFIG_GLOBAL=/dev/null swift test --disable-sandbox"
-                    else -> "swift test --disable-sandbox"
-                },
-                sandbox = SandboxSetup.NONE + SandboxSetup(closedHosts = if (gitHub) GITHUB_CLOSED else emptyList()),
-                nextSteps = if (gitHub && folder.sandboxed) listOf(OPEN_GITHUB) else emptyList(),
-                runsTool = { "swift" in it.split(' ') },
-                protectedPaths = PROTECTED,
-            ),
-            folder,
-            // The check builds the Swift files of the package.
-            topFiles = emptyList(),
+        return StarterCheck(
+            when {
+                !folder.sandboxed -> "swift test"
+                remote -> "GIT_CONFIG_GLOBAL=/dev/null swift test --disable-sandbox"
+                else -> "swift test --disable-sandbox"
+            },
+            sandbox = SandboxSetup.NONE + SandboxSetup(closedHosts = if (gitHub) GITHUB_CLOSED else emptyList()),
+            nextSteps = if (gitHub && folder.sandboxed) listOf(OPEN_GITHUB) else emptyList(),
+            runsTool = { "swift" in it.split(' ') },
+            protectedPaths = PROTECTED,
         )
     }
 

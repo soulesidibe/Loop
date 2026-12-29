@@ -50,10 +50,7 @@ internal object GradleProject : ProjectType {
 
     override fun check(folder: ProjectFolder): StarterCheck? =
         if (isIn(folder)) {
-            XcodeProject.protectMixed(
-                StarterCheck("./gradlew build", sandbox = SANDBOX, runsTool = RUNS_WRAPPER, protectedPaths = PROTECTED),
-                folder,
-            )
+            StarterCheck("./gradlew build", sandbox = SANDBOX, runsTool = RUNS_WRAPPER, protectedPaths = PROTECTED)
         } else {
             null
         }
