@@ -198,7 +198,11 @@ object Profiles {
     /** The prefix of every host side entry of Loop in a temporary folder: `loop/`, `loop-push-*`, `loop_workspaces`. */
     const val LOOP_ENTRY_PREFIX = "loop"
 
-    /** The name of the tool lookup cache of `xcrun` in the user temporary folder, see [toolCaches]. */
+    /**
+     * The name of the tool lookup cache of `xcrun` in the user temporary folder, see [toolCaches], and of the variable that
+     * names another file for it, see [environment]. Apple does not document the variable: `man xcrun` does not list it. If
+     * it stops working, Loop loses only speed: each `xcrun` in the sandbox looks its tool up again.
+     */
     private const val LOOKUP_CACHE = "xcrun_db"
 
     /** The folders of the user cache folder that clang and Xcode's tools keep their caches in, see [toolCaches]. */
@@ -297,6 +301,9 @@ object Profiles {
     private const val GRADLE_OPTS = "GRADLE_OPTS"
     private const val REGISTRY_BASE = "org.gradle.daemon.registry.base"
     private const val CLANG_MODULE_CACHE = "CLANG_MODULE_CACHE_PATH"
+
+    /** The module cache SwiftPM passes to the compiler of a package manifest, `ManifestLoader.swift` of SwiftPM. */
+    private const val SWIFTPM_MODULE_CACHE = "SWIFTPM_MODULECACHE_OVERRIDE"
     private const val GRADLE_BIND_ADDRESS = "GRADLE_DAEMON_BIND_ADDRESS"
     private const val IPV6_LOOPBACK = "::1"
     private const val ZSH_TEMP_PREFIX = "TMPPREFIX"
@@ -1145,9 +1152,8 @@ object Profiles {
      * writes before a rename included, then the `clang` and `com.apple.DeveloperTools` folders of the user cache folder.
      * The tools of the owner outside the sandbox read the same files, so only a process outside the sandbox writes them.
      * The two folders stay writable for every other entry, which builds need. A sandboxed process still reads these
-     * caches: `xcrun` looks a tool up again when the cache does not hold it, and clang writes its modules where
-     * [environment] points `CLANG_MODULE_CACHE_PATH`. Each rule is the real path of its folder, then the entry's own name
-     * as written, never followed, like a runner's config ([nodeSubpath]).
+     * caches, but [environment] points `xcrun`, clang and SwiftPM at places of the attempt's own. Each rule is the real
+     * path of its folder, then the entry's own name as written, never followed, like a runner's config ([nodeSubpath]).
      */
     private fun toolCaches(host: HostPaths): List<SandboxPath> =
         listOf(prefix(host.userTemp.resolve(LOOKUP_CACHE))) + TOOL_CACHE_FOLDERS.map { nodeSubpath(host.userCache.resolve(it)) }
@@ -1280,6 +1286,10 @@ object Profiles {
      * command with a heredoc wrote an empty file. One of [env] is replaced, since it names a folder the profiles close too.
      * Unchanged without a sandbox or under `kind: none`. The agent's environment gets it in the first runner slice in the
      * sandbox (m5-19), every check's in m5-23, every sandboxed hook's in m5-24.
+     * Two more variables name a place of the attempt for a cache that is read only in every profile ([toolCaches]), each
+     * unless the workflow names one: [SWIFTPM_MODULE_CACHE] is Loop's module cache of clang, since the manifest compile of
+     * `xcodebuild` does not read `CLANG_MODULE_CACHE_PATH`, and [LOOKUP_CACHE] is a file in [temp]. Only a sandboxed
+     * process gets them: host side tools never read a lookup cache that a sandboxed process writes.
      */
     fun environment(
         sandbox: SandboxConfig?,
@@ -1293,8 +1303,11 @@ object Profiles {
         val proxy = NetworkProxyEnv.port(given)?.let { NetworkProxyEnv.jvmOptions(it, NetworkProxyEnv.secret(given)) }.orEmpty()
         val loops = (proxy + "-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}").joinToString(" ", transform = ::gradleOption)
         val gradleOpts = given[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $loops" } ?: loops
+        val modules = scratch.resolve("clang-module-cache").toString()
         return given + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
-            (CLANG_MODULE_CACHE to (given[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString())) +
+            (CLANG_MODULE_CACHE to (given[CLANG_MODULE_CACHE] ?: modules)) +
+            (SWIFTPM_MODULE_CACHE to (given[SWIFTPM_MODULE_CACHE] ?: modules)) +
+            (LOOKUP_CACHE to (given[LOOKUP_CACHE] ?: temp.resolve(LOOKUP_CACHE).toString())) +
             (GRADLE_BIND_ADDRESS to (given[GRADLE_BIND_ADDRESS] ?: IPV6_LOOPBACK)) +
             (ZSH_TEMP_PREFIX to (sandbox.env[ZSH_TEMP_PREFIX] ?: temp.resolve("zsh").toString())) +
             MavenEnv.of(sandbox.env.keys, given, temp)

@@ -1213,6 +1213,34 @@ class ProfilesTest {
     }
 
     @Test
+    fun `SwiftPM compiles a package manifest with the module cache of clang, unless sandbox env names another`() {
+        val merged = Profiles.environment(sandbox, mapOf("PATH" to "/usr/bin"), workspace, attemptTemp)
+        assertEquals("$workspace/.scratch/clang-module-cache", merged["SWIFTPM_MODULECACHE_OVERRIDE"])
+        assertEquals(merged["CLANG_MODULE_CACHE_PATH"], merged["SWIFTPM_MODULECACHE_OVERRIDE"])
+
+        val inherited = mapOf("SWIFTPM_MODULECACHE_OVERRIDE" to "/opt/inherited/modules")
+        val named = sandbox.copy(env = mapOf("SWIFTPM_MODULECACHE_OVERRIDE" to "/opt/swiftpm/modules"))
+        assertEquals(
+            "/opt/swiftpm/modules",
+            Profiles.environment(named, inherited, workspace, attemptTemp)["SWIFTPM_MODULECACHE_OVERRIDE"],
+        )
+        assertEquals(inherited, Profiles.environment(SandboxConfig(SandboxConfig.NONE), inherited, workspace, attemptTemp))
+        assertEquals(inherited, Profiles.environment(null, inherited, workspace, attemptTemp))
+    }
+
+    @Test
+    fun `the tool lookup cache of a sandboxed process is a file in its temporary folder, unless sandbox env names another`() {
+        val merged = Profiles.environment(sandbox, mapOf("PATH" to "/usr/bin"), workspace, attemptTemp)
+        assertEquals("$attemptTemp/xcrun_db", merged["xcrun_db"])
+
+        val inherited = mapOf("xcrun_db" to "/opt/inherited/lookup")
+        val named = sandbox.copy(env = mapOf("xcrun_db" to "/opt/xcrun/lookup"))
+        assertEquals("/opt/xcrun/lookup", Profiles.environment(named, inherited, workspace, attemptTemp)["xcrun_db"])
+        assertEquals(inherited, Profiles.environment(SandboxConfig(SandboxConfig.NONE), inherited, workspace, attemptTemp))
+        assertEquals(inherited, Profiles.environment(null, inherited, workspace, attemptTemp))
+    }
+
+    @Test
     fun `zsh writes its heredocs in the attempt's temporary folder, unless sandbox env names another place`() {
         val inherited = mapOf("TMPPREFIX" to "/tmp/zsh-of-the-operator")
 
