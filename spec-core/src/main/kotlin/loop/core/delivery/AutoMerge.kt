@@ -60,6 +60,14 @@ enum class AutoMergeCondition(
     UNCONFINED_SIMULATOR("unconfined_simulator"),
 
     /**
+     * The workspace holds no file outside the commit that a check could have read: every entry that git ignores or does
+     * not track is a known one, see [AutoMerge.unknownUntracked]. The checks run in the workspace, so they can pass on such a file,
+     * and the merged commit does not hold it. Applies only when no CI run backs the merge, so it is decided with CI, after
+     * the merge risk review, see [AutoMerge.workspaceFilesFailure].
+     */
+    WORKSPACE_ONLY_FILES("workspace_only_files"),
+
+    /**
      * No change request of a trusted reviewer stands, on any head (bl-265): GitHub keeps one in force until its reviewer
      * reviews again, whatever the agent pushed since. Read with CI, after the merge risk review, see
      * [AutoMerge.changeRequestFailure].
@@ -163,13 +171,14 @@ object AutoMerge {
      */
     private val GREEN_STATES_CI_NONE = GREEN_STATES + "unstable"
 
-    /** The conditions read from the provider right before the merge, after the merge risk review. */
-    private val READ_LAST = setOf(AutoMergeCondition.CI, AutoMergeCondition.NO_CHANGE_REQUEST)
+    /** The conditions decided from what the provider says right before the merge, after the merge risk review. */
+    private val READ_LAST =
+        setOf(AutoMergeCondition.CI, AutoMergeCondition.WORKSPACE_ONLY_FILES, AutoMergeCondition.NO_CHANGE_REQUEST)
 
     /**
-     * Every condition but [AutoMergeCondition.CI] and [AutoMergeCondition.NO_CHANGE_REQUEST] that fails on [facts], in
-     * the order of [AutoMergeCondition], each with its reason; empty when all hold. Those two are read after the merge
-     * risk review, see [ciFailure] and [changeRequestFailure].
+     * Every condition but the [READ_LAST] ones that fails on [facts], in the order of [AutoMergeCondition], each with its
+     * reason; empty when all hold. Those are decided after the merge risk review, see [ciFailure],
+     * [workspaceFilesFailure] and [changeRequestFailure].
      */
     fun failures(facts: AutoMergeFacts): List<FailedCondition> =
         AutoMergeCondition.entries.filter { it !in READ_LAST }.mapNotNull { condition ->
@@ -190,6 +199,109 @@ object AutoMerge {
             (check is CheckConfig.Command && check.resource?.trim()?.equals(IOS_SIMULATOR_RESOURCE, ignoreCase = true) == true) ||
                 (check is CheckConfig.IosUiTest && check.sandboxMode == IosSandboxMode.Unconfined)
         }
+
+    /**
+     * The names of the folders and files outside the commit that an auto merge accepts in a workspace, at any depth: the
+     * dependencies and the build output that the tools of a build fill again, what an editor or the system leaves, and
+     * `.scratch`, where Loop keeps the Gradle daemon registry of a sandboxed check and an agent its notes. Each is a name
+     * that a tool of a starter type of `loop init` gives, not one that people give a folder of their own code: those are in
+     * [KNOWN_AT_TOP], [KNOWN_PATHS] and [isDotNetOutput]. `dist`, `out` and `.next` are left out, since a project loads
+     * code from them.
+     */
+    val KNOWN_UNTRACKED: Set<String> =
+        setOf(
+            "node_modules",
+            ".venv",
+            "venv",
+            "build",
+            ".gradle",
+            ".kotlin",
+            "target",
+            ".build",
+            ".swiftpm",
+            "DerivedData",
+            "__pycache__",
+            ".pytest_cache",
+            ".idea",
+            ".DS_Store",
+            ".scratch",
+            // The build folder that the CMake check of loop init makes when git does not ignore `build`.
+            "build-loop",
+            // Yarn 2 and later, and what the test script of a Node project runs.
+            ".yarn",
+            ".pnp.cjs",
+            ".pnp.loader.mjs",
+            ".nyc_output",
+            ".turbo",
+            // Python: PDM, and the test and lint tools.
+            ".pdm-python",
+            ".pdm-build",
+            ".coverage",
+            "htmlcov",
+            ".hypothesis",
+            ".mypy_cache",
+            ".ruff_cache",
+            // PHPUnit, dotnet test, and pub of Dart and Flutter.
+            ".phpunit.cache",
+            ".phpunit.result.cache",
+            "TestResults",
+            ".dart_tool",
+            ".flutter-plugins",
+            ".flutter-plugins-dependencies",
+            // The state that Xcode keeps for one user in a project.
+            "xcuserdata",
+            // The lock files that an install writes, in a library that ignores its own.
+            "Cargo.lock",
+            "Gemfile.lock",
+            "Package.resolved",
+            "composer.lock",
+            "deno.lock",
+            "pubspec.lock",
+        )
+
+    /**
+     * The folders that an auto merge accepts only at the top and with no tracked file in them, since people also keep their
+     * own code under these names: the packages of Composer or Deno, and the report of a coverage tool.
+     */
+    private val KNOWN_AT_TOP = setOf("vendor/", "coverage/")
+
+    /** The globs of what setuptools and the tests of Rails leave, whose folders `log`, `tmp`, `db` and `storage` are not known. */
+    private val KNOWN_PATHS =
+        ProtectedPaths(
+            listOf(
+                "**/*.egg-info/",
+                "log/test.log",
+                "tmp/cache/",
+                "tmp/storage/",
+                "tmp/local_secret.txt",
+                "db/test.sqlite3*",
+                "storage/test.sqlite3*",
+            ),
+        )
+
+    /** The result file of the attempt, which is what the agent tells Loop, not a file a check reads. */
+    private const val RESULT_FILE = ".loop/result.json"
+
+    /** The entries of [untracked] that no tool is known to leave, by [KNOWN_UNTRACKED] and the narrower rules, but for the result file. */
+    fun unknownUntracked(untracked: List<String>): List<String> {
+        val entries = untracked.toSet()
+        return untracked.filterNot { entry ->
+            entry == RESULT_FILE ||
+                entry in KNOWN_AT_TOP ||
+                entry.split('/').any { it in KNOWN_UNTRACKED } ||
+                KNOWN_PATHS.match(entry) != null ||
+                isDotNetOutput(entry, entries)
+        }
+    }
+
+    /** Whether [entry] is the `bin` or the `obj` of a .NET project: a build makes both, so one with no other beside it is not. */
+    private fun isDotNetOutput(
+        entry: String,
+        entries: Set<String>,
+    ): Boolean {
+        val parent = entry.removeSuffix("/").substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+        return entry.removePrefix(parent) in DOTNET_OUTPUT && DOTNET_OUTPUT.all { "$parent$it" in entries }
+    }
 
     /** The [AutoMergeCondition.UNCONFINED_SIMULATOR] failure when [checks] holds an unconfined simulator, else null. */
     fun unconfinedSimulatorFailure(checks: List<CheckConfig>): FailedCondition? =
@@ -247,6 +359,58 @@ object AutoMerge {
      * mergeable, `unstable` included. Anything that cannot be read fails, closed.
      */
     fun ciFailure(facts: CiFacts): FailedCondition? = ciReason(facts)?.let { FailedCondition(AutoMergeCondition.CI, it) }
+
+    /**
+     * The failures of [ciFailure] and [workspaceFilesFailure]. When the runs of the merged head fail the first, it stands
+     * alone: the files matter only with no green run, which a merge under `ci: actions` then needs anyway.
+     */
+    fun ciAndFilesFailures(
+        untracked: Result<List<String>>,
+        ci: CiFacts,
+    ): List<FailedCondition> {
+        val failed = ciFailure(ci)
+        val runs = ci.headRuns?.getOrNull()?.runs
+        // No run at all leaves the files to decide: with `ci_no_run: pass`, no green run is to come.
+        val runsDecide = ci.ci == CiMode.Actions && (runs == null || runs.isNotEmpty())
+        return listOfNotNull(failed, if (failed != null && runsDecide) null else workspaceFilesFailure(untracked, ci))
+    }
+
+    /**
+     * The [AutoMergeCondition.WORKSPACE_ONLY_FILES] condition, null when it holds or when a CI run backs the merge on [ci],
+     * see [ciRunPassed]. [untracked] is every entry of the workspace that git ignores or does not track, a folder with no
+     * tracked file as one entry that ends with `/`, or why it could not be listed, which fails the condition.
+     */
+    fun workspaceFilesFailure(
+        untracked: Result<List<String>>,
+        ci: CiFacts,
+    ): FailedCondition? {
+        if (ciRunPassed(ci)) return null
+        val reason =
+            untracked.fold(
+                { entries ->
+                    unknownUntracked(entries).takeIf { it.isNotEmpty() }?.let {
+                        "the workspace holds files that git ignores or does not track, so the checks could read them, " +
+                            "no successful CI run tested the commit, and the commit does not hold them: ${shown(it)}"
+                    }
+                },
+                {
+                    "no successful CI run tested the commit, and Loop cannot list the files of the workspace that git " +
+                        "ignores or does not track: ${firstLine(it)}"
+                },
+            )
+        return reason?.let { FailedCondition(AutoMergeCondition.WORKSPACE_ONLY_FILES, it) }
+    }
+
+    /**
+     * Whether a CI run tested the merged head of [facts] on a checkout of its own: its runs were read, their verdict is
+     * green, and at least one ended with `success`. No run at all is no proof, also when `ci_no_run` is `pass`, nor are
+     * runs that were all skipped or neutral, nor runs that were not read.
+     */
+    private fun ciRunPassed(facts: CiFacts): Boolean {
+        if (facts.ci != CiMode.Actions) return false
+        val verdict = facts.headRuns?.getOrNull()?.let { CiWait.verdict(it) }
+        return verdict is CiVerdict.Green && verdict.kept.any { it.conclusion.equals(SUCCESS, ignoreCase = true) }
+    }
 
     /**
      * The [AutoMergeCondition.NO_CHANGE_REQUEST] condition on the [reviews] of pull request [number] (bl-265), null when
@@ -330,8 +494,22 @@ object AutoMerge {
 
     private fun firstLine(error: Throwable): String = (error.message ?: error::class.simpleName).orEmpty().lines().first()
 
-    internal fun shown(items: List<String>): String =
-        items.take(SHOWN).joinToString(", ") + if (items.size > SHOWN) " and ${items.size - SHOWN} more" else ""
+    /** The first [items], each [printable], then how many more. */
+    internal fun shown(items: List<String>): String = counted(items) { printable(it) }
+
+    private fun <T> counted(
+        items: List<T>,
+        text: (T) -> String,
+    ): String = items.take(SHOWN).joinToString(", ", transform = text) + if (items.size > SHOWN) " and ${items.size - SHOWN} more" else ""
+
+    /**
+     * [name], of a file, a run or a reviewer, for a line of a reason: one printable line, cut when long. One that GitHub
+     * could render as more than text, such as Markdown, a link or a mention, goes in a code span.
+     */
+    private fun printable(name: String): String {
+        val line = cutLine(name)
+        return if (PLAIN.matches(line) && !RENDERED.containsMatchIn(line)) line else RequestComments.inert(line)
+    }
 
     private fun reason(
         condition: AutoMergeCondition,
@@ -357,7 +535,11 @@ object AutoMerge {
                             "not the checked ${short(facts.mergedHead)}"
                     else -> null
                 }
-            AutoMergeCondition.CI, AutoMergeCondition.NO_CHANGE_REQUEST, AutoMergeCondition.JUDGMENT_CALLS -> null
+            AutoMergeCondition.CI,
+            AutoMergeCondition.WORKSPACE_ONLY_FILES,
+            AutoMergeCondition.NO_CHANGE_REQUEST,
+            AutoMergeCondition.JUDGMENT_CALLS,
+            -> null
             AutoMergeCondition.NO_LOST_TESTS -> {
                 val missing = DenyGuard.entries.filter { it !in facts.denyGuards }
                 if (missing.isEmpty()) {
@@ -369,12 +551,11 @@ object AutoMerge {
             }
             AutoMergeCondition.PROTECTED_PATHS -> {
                 val globs = ProtectedPaths(facts.autoMerge.protectedPaths, ignoreCase = true)
-                val touched = facts.diff.mapNotNull { entry -> globs.match(entry.path)?.let { "${entry.path} (protected by $it)" } }
+                val touched = facts.diff.mapNotNull { entry -> globs.match(entry.path)?.let { entry.path to it } }
                 if (touched.isEmpty()) {
                     null
                 } else {
-                    "the diff touches " + touched.take(SHOWN).joinToString(", ") +
-                        if (touched.size > SHOWN) " and ${touched.size - SHOWN} more" else ""
+                    "the diff touches " + counted(touched) { (path, glob) -> "${printable(path)} (protected by $glob)" }
                 }
             }
             AutoMergeCondition.DIFF_SIZE -> {
@@ -454,19 +635,32 @@ object AutoMerge {
         }
 
     /** One criterion in a line of the comment, cut when long and in a code span, so no mention or link of it renders. */
-    private fun criterion(text: String): String {
+    private fun criterion(text: String): String = RequestComments.inert(cutLine(text))
+
+    /** [text] as one printable line, cut to [ITEM_MAX] characters. */
+    private fun cutLine(text: String): String {
         val line = PrintableText.oneLine(text)
-        val cut = PrintableText.cut(line, CRITERION_MAX)
-        return RequestComments.inert(if (cut.length < line.length) "$cut..." else line)
+        val cut = PrintableText.cut(line, ITEM_MAX)
+        return if (cut.length < line.length) "$cut..." else line
     }
 
     private fun short(sha: String): String = sha.take(SHORT_SHA)
 
     private const val SHOWN = 10
-    private const val CRITERION_MAX = 200
+    private const val ITEM_MAX = 200
+
+    /** What the build of a .NET project leaves beside its project file. */
+    private val DOTNET_OUTPUT = setOf("bin/", "obj/")
+
+    /** The characters of a name that Markdown leaves as they are, but for [RENDERED]. */
+    private val PLAIN = Regex("""[\p{L}\p{N} ()/._+=-]+""")
+
+    /** What GitHub still renders among them: a web address, a link to an issue, and an emphasis such as `__init__`. */
+    private val RENDERED = Regex("""(?i)www\.|\bGH-\d|(?<![\p{L}\p{N}_])_|_(?![\p{L}\p{N}_])""")
     private const val RUNNABLE_EXAMPLE =
         "Loop runs a criterion that starts with a command in backticks and the word passes, such as: `./gradlew build` passes."
     private const val CHANGES_REQUESTED = "CHANGES_REQUESTED"
+    private const val SUCCESS = "success"
     private const val SHORT_SHA = 12
     private const val IOS_SIMULATOR_RESOURCE = "ios-simulator"
     private const val UNCONFINED_SIMULATOR_REASON =

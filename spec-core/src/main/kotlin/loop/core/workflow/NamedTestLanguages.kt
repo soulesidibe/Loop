@@ -38,7 +38,8 @@ object NamedTestLanguages {
 
     private val JS_EXTENSIONS = listOf("js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts")
 
-    private val JS_FILES =
+    /** The names that Jest, Vitest, `node --test`, Playwright, Cypress and Deno collect, and the folder of Jest and Deno. */
+    private val JS_COLLECTED =
         listOf(
             "**/*.test",
             "**/*.spec",
@@ -47,9 +48,13 @@ object NamedTestLanguages {
             "**/*_test",
             "**/test",
             "**/__tests__/**/*",
-            "**/test/**/*",
-            "**/tests/**/*",
         )
+
+    /** A file of these folders with another name is a test to Mocha or `node --test`, and a helper to the other runners. */
+    private val JS_FILES = JS_COLLECTED + listOf("**/test/**/*", "**/tests/**/*")
+
+    /** `test-*` of `node --test` and `spec` of Jest. The guards read a file with such a name only in the folders of [JS_FILES]. */
+    private val JS_COLLECTED_IN_FOLDERS = listOf("**/test-*", "**/spec")
 
     /** What each kind of quotes holds, without them. */
     private const val JS_SINGLE = """(?:\\.|[^'\\\n])*+"""
@@ -115,6 +120,7 @@ object NamedTestLanguages {
                     """\s*+)\(|\.should\b""",
             lineComments = listOf(LineComment("//")),
             blockComment = "/*" to "*/",
+            collected = (JS_COLLECTED + JS_COLLECTED_IN_FOLDERS).flatMap { file -> JS_EXTENSIONS.map { "$file.$it" } },
         )
 
     /** Python with pytest and unittest, Django's test files included. A docstring is code to it: `#` alone opens a comment. */
@@ -130,6 +136,8 @@ object NamedTestLanguages {
             assertion =
                 """\bassert\b|\bassert\w++\s*+\(|\bself\.fail\w*+\s*+\(|\bpytest\.(?:raises|warns|fail|deprecated_call)\s*+\(""",
             lineComments = listOf(LineComment("#")),
+            // pytest takes `test_*.py` and `*_test.py`, unittest and Django `test*.py`. Another file is a helper to them.
+            collected = listOf("**/test*.py", "**/*_test.py"),
         )
 
     /** What names a Go subtest or a Ginkgo spec: its text, or the expression given when a function follows it. */
@@ -241,6 +249,8 @@ object NamedTestLanguages {
             // `#[` starts an attribute.
             lineComments = listOf(LineComment("//"), LineComment("#", except = "#[")),
             blockComment = "/*" to "*/",
+            // PHPUnit, Pest and Codeception find a file by the end of its name, in the folders that the project gives them.
+            collected = listOf("**/*Test.php", "**/*Cest.php"),
         )
 
     /** The languages read only when a workflow names them. */

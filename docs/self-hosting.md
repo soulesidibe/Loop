@@ -90,7 +90,9 @@ The version shows in three places:
 
 `loop run` gives `LOOP_JAVA_HOME` to its agents. Its value is the home of the Java that runs Loop. The agent's `loop tool` commands then start on that Java. The agent's own `JAVA_HOME` does not change.
 
-`bin/loop` sets and exports nothing: agents inherit Loop's environment, so a `JAVA_HOME` set for Loop would make the project's build run with Loop's JDK. A packaged install bundles Java 25 as `runtime/` instead, and a project that needs another JDK keeps its own `JAVA_HOME`.
+`bin/loop` sets and exports nothing. A packaged install bundles Java 25 as `runtime/`.
+
+An agent and a check do not inherit the environment of Loop. From that environment, they get `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, each `LC_*` name, and the names in `agent.env_allow`. An agent also gets the values of `agent.env`. To pass your `JAVA_HOME` to the build of a project, add `env_allow: [JAVA_HOME]` under `agent:`. For the full rule, see [the agent environment](spec-decisions.md#agent-environment-extension-m1-05-m1-23-bl-01-and-m5-11).
 
 Loop needs Java 21 or later, whether it runs in a terminal or not. Before `bin/loop` starts the Java that it found, it reads `JAVA_VERSION` from the `release` file of that Java's home. When the version is older than 21, `bin/loop` stops with exit code 1. The message names the Java, for example `Loop needs Java 21 or later, found 17.0.2 at /path/to/jdk/bin/java (from JAVA_HOME)`. The source in the message is `runtime`, `LOOP_JAVA_HOME`, `JAVA_HOME` or `PATH`. A Java with no `release` file in its home, such as the macOS `/usr/bin/java` stub, starts without the check.
 
@@ -753,12 +755,20 @@ Since m3-15 the `code` kind merges with `ci: actions`: after a passing merge che
 #### When auto merge falls back
 
 - **CI.** What green means for the auto merge `ci` condition follows the kind's `ci` (m4-05). Under `ci: actions`, Loop's own setting, the pull request is `mergeable` and `clean` and the Actions runs of the merged head are green, as the CI wait read them; a red, pending or missing run, or a listing the token cannot read (it needs "Actions: read"), falls back. Under `ci: none`, green means the merge check passed: no Actions run and no workflow file is read, and `unstable` passes, so a result merges on its own while Actions is down, as it was for billing from 2026-11-16 (bl-146). `dirty`, `blocked`, `behind` and an unknown mergeability fall back under both.
+- **Files outside the commit.** The checks prove the workspace, and a CI run proves the commit. Without a successful CI run, Loop holds an auto merge when the workspace has unknown files that git ignores or does not track. The comment on the issue names these files, so in a public repository everyone can read their names.
 - **Size.** `auto_merge.max_diff_lines` is 1000, added plus deleted, counted outside tests and docs since bl-96: Kotlin and Swift test files and the default `auto_merge.doc_paths` (Markdown and the like, and `docs/`) do not count. More than 1000 such lines always falls back, and more than 500 floors the merge risk `impact` at `medium`. m3-15 itself fell back here, at 2512 lines in all, and merged after `loop approve`.
 - **Review on every fallback.** Since bl-96 the merge risk reviewer runs even when a hard condition fails, so the fallback comment carries a band for the approval.
 - **Risk.** A merge risk band above `low`, or any dimension at its worst verdict.
 - **A standing change request.** Since bl-265 a change request by a trusted reviewer (`OWNER`, `MEMBER` or `COLLABORATOR` by default, or `reactions.changes_requested.trusted_associations`) that is still their latest decisive review falls back, on any head, even after the agent pushed a new one: the reason names the reviewer, the commit and the review, `standing change request by <login> on <short sha> (review <id>)`. The reviewer approving, or the review being dismissed, clears it; a comment does not. Reviews the token cannot read (it needs "Pull requests: read") fall back too.
 
-The default `auto_merge.protected_paths` also apply: a diff that touches `WORKFLOW.md`, `scripts/`, `.github/`, the Gradle files, `.loop/`, `docs/adr/`, `CONTEXT.md`, `AGENTS.md`, `CLAUDE.md` or `.claude/` never merges without approval. `auto_merge.extra_protected_paths` adds paths to this list. `loop init` writes the build and test files of the project there when the user agrees to auto merge.
+The default `auto_merge.protected_paths` also apply. A diff that touches one of these paths never merges without approval:
+
+- At the root of the repository: `WORKFLOW.md`, `scripts/`, `.github/`, `build-logic/`, `gradle/`, `.loop/`, `docs/adr/`, `CONTEXT.md` and `.mcp.json`.
+- The Gradle files, in any folder: `*.gradle`, `*.gradle.kts`, `gradle.properties`, `gradlew` and `gradlew.bat`.
+- The files that steer an agent or the merge risk reviewer, in any folder: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.claude/`, `.codex/`, `.gemini/`, `.agents/`, `.agent/`, `_agents/` and `_agent/`.
+- The files that change how git reads the repository, in any folder: `.gitattributes` and `.gitmodules`.
+
+`auto_merge.extra_protected_paths` adds paths to this list. `loop init` writes the build and test files of the project there when the user agrees to auto merge.
 
 #### The protect list
 

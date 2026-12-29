@@ -12,9 +12,11 @@ import loop.core.workflow.CiMode
 import loop.core.workflow.CiNoRun
 import loop.core.workflow.DenyGuard
 import loop.core.workflow.TestLanguage
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -333,6 +335,60 @@ class AutoMergeTest {
     }
 
     @Test
+    fun `the Gemini instruction file is protected by default at any depth`() {
+        assertHeldByDefault("**/GEMINI.md", "GEMINI.md", "app/GEMINI.md", "app/Gemini.md")
+    }
+
+    @Test
+    fun `the Codex override instruction file is protected by default at any depth`() {
+        assertHeldByDefault("**/AGENTS.override.md", "AGENTS.override.md", "app/AGENTS.override.md", "agents.override.md")
+    }
+
+    @Test
+    fun `the Codex project folder is protected by default at any depth`() {
+        assertHeldByDefault("**/.codex/", ".codex/config.toml", "app/.codex/rules/x.rules", ".Codex/skills/x/SKILL.md")
+    }
+
+    @Test
+    fun `the Gemini project folder is protected by default at any depth`() {
+        assertHeldByDefault("**/.gemini/", ".gemini/settings.json", "app/.gemini/settings.json", ".Gemini/commands/x.toml")
+    }
+
+    @Test
+    fun `the agents customization folder is protected by default at any depth`() {
+        assertHeldByDefault("**/.agents/", ".agents/hooks.json", "app/.agents/skills/x/SKILL.md", ".Agents/skills.json")
+    }
+
+    @Test
+    fun `the agent customization folder without the last letter is protected by default at any depth`() {
+        assertHeldByDefault("**/.agent/", ".agent/hooks.json", "app/.agent/skills/x/SKILL.md", ".Agent/skills.json")
+    }
+
+    @Test
+    fun `the agents customization folder with an underscore is protected by default at any depth`() {
+        assertHeldByDefault("**/_agents/", "_agents/hooks.json", "app/_agents/skills/x/SKILL.md", "_Agents/skills.json")
+    }
+
+    @Test
+    fun `the agent customization folder with an underscore is protected by default at any depth`() {
+        assertHeldByDefault("**/_agent/", "_agent/hooks.json", "app/_agent/skills/x/SKILL.md", "_Agent/skills.json")
+    }
+
+    /** A diff that touches one of [paths] fails `protected_paths` under the default list, and the reason names [glob]. */
+    private fun assertHeldByDefault(
+        glob: String,
+        vararg paths: String,
+    ) {
+        for (path in paths) {
+            val failure = AutoMerge.failures(holding.copy(diff = holding.diff + DiffEntry(path, 1, 0))).single()
+            assertEquals(AutoMergeCondition.PROTECTED_PATHS, failure.condition, path)
+            // GitHub can read an underscore at the start of a name as emphasis, so the reason has such a name in a code span.
+            val shown = if (Regex("(^|/)_").containsMatchIn(path)) "` $path `" else path
+            assertContains(failure.reason, "the diff touches $shown (protected by $glob)")
+        }
+    }
+
+    @Test
     fun `round 2 of PR #75, protected_paths matches case variants of a root file, a nested file and a folder glob`() {
         for ((path, glob) in listOf(
             "workflow.md" to "WORKFLOW.md",
@@ -431,6 +487,137 @@ class AutoMergeTest {
     @Test
     fun `a diff_base_unpinned event on the delivered attempt fails diff_base_pinned`() {
         assertEquals(listOf(AutoMergeCondition.DIFF_BASE_PINNED), failed(holding.copy(unpinned = true)))
+    }
+
+    @Test
+    fun `a file that git ignores or does not track fails workspace_only_files, and the reason names it`() {
+        val entries = listOf("dist/", "lib/generated.js", "node_modules/", "app/build/", ".loop/result.json")
+
+        val failure = checkNotNull(AutoMerge.workspaceFilesFailure(Result.success(entries), ci))
+
+        assertEquals(AutoMergeCondition.WORKSPACE_ONLY_FILES, failure.condition)
+        assertEquals("workspace_only_files", failure.condition.wire)
+        assertContains(failure.reason, "the commit does not hold them: dist/, lib/generated.js")
+        assertFalse("node_modules" in failure.reason)
+        assertFalse("build" in failure.reason)
+        assertFalse("result.json" in failure.reason)
+    }
+
+    @Test
+    fun `the dependencies, the build output and the result file alone hold workspace_only_files`() {
+        val nested = listOf("cli/build/", "a/b/__pycache__/x.pyc", ".DS_Store", ".loop/result.json")
+        val known = AutoMerge.KNOWN_UNTRACKED.map { "$it/" } + nested
+
+        assertEquals(null, AutoMerge.workspaceFilesFailure(Result.success(known), ci))
+        assertEquals(null, AutoMerge.workspaceFilesFailure(Result.success(emptyList()), ci))
+        // A name of the list is a whole folder or file name, and the result file is the one at the top.
+        val near = listOf("builds/", "src/target.js", "app/.loop/result.json", ".loop/other.json", "out/")
+        assertEquals(near, AutoMerge.unknownUntracked(near))
+    }
+
+    @Test
+    fun `a name that people give their own code holds workspace_only_files only where a tool leaves it`() {
+        val left =
+            listOf("src/App/bin/", "src/App/obj/", "bin/", "obj/", "vendor/", "coverage/", "src/widgets.egg-info/") +
+                listOf("log/test.log", "tmp/cache/", "tmp/local_secret.txt", "storage/test.sqlite3", "storage/test.sqlite3-0")
+        assertEquals(emptyList(), AutoMerge.unknownUntracked(left))
+
+        val own =
+            listOf("dist/", ".env", "bin/", "tools/bin/", "lib/obj/", "other/bin/run.sh", ".next/") +
+                listOf("vendor/patched.php", "lib/vendor/", "src/coverage/", "log/", "log/logger.go", "tmp/", "tmp/data.json", "storage/")
+        assertEquals(own, AutoMerge.unknownUntracked(own))
+        for (entry in own) {
+            val failure = AutoMerge.workspaceFilesFailure(Result.success(listOf(entry)), ci)
+            assertEquals(AutoMergeCondition.WORKSPACE_ONLY_FILES, failure?.condition, entry)
+        }
+    }
+
+    @Test
+    fun `a file name cannot add a line, Markdown or a mention to the comment, and is cut when long`() {
+        val hostile = "a\t- ci: passed\u001b[2K @octocat [ok](https://example.com) `x`"
+        val names = listOf(hostile, "www.example.com", "__init__.py", "n".repeat(500)) + List(20) { "file$it.txt" }
+        val diff = names.map { DiffEntry("scripts/$it", 1, 0, counted = false) }
+        val failures =
+            AutoMerge.failures(holding.copy(diff = diff)) +
+                checkNotNull(AutoMerge.workspaceFilesFailure(Result.success(names), ci))
+        assertEquals(
+            listOf(AutoMergeCondition.PROTECTED_PATHS, AutoMergeCondition.DIFF_SIZE, AutoMergeCondition.WORKSPACE_ONLY_FILES),
+            failures.map { it.condition },
+        )
+
+        for (failure in failures) {
+            val reason = failure.reason
+            assertFalse(reason.any { it.isISOControl() }, reason)
+            assertContains(reason, "a - ci: passed [2K @octocat [ok](https://example.com) 'x' `")
+            assertFalse(Regex("`[^`]*`").replace(reason, "").contains(Regex("@octocat|https:|www|__")), reason)
+            assertContains(reason, "n...")
+            assertFalse("n".repeat(201) in reason, reason)
+            assertContains(reason, "file5.txt")
+            assertFalse("file6.txt" in reason, reason)
+            assertContains(reason, " and 14 more")
+        }
+        assertEquals("a - b, build (failure)", AutoMerge.shown(listOf("a\n- b", "build (failure)")))
+        val comment = AutoMerge.fallbackComment("7", failures, risk = null, riskSkipped = "x")
+        assertEquals(3, comment.lines().count { it.startsWith("- ") }, comment)
+    }
+
+    @Test
+    fun `workspace_only_files adds nothing when the runs of the merged head fail ci`() {
+        val dist = Result.success(listOf("dist/"))
+
+        fun conditions(facts: CiFacts) = AutoMerge.ciAndFilesFailures(dist, facts).map { it.condition }
+
+        val both = listOf(AutoMergeCondition.CI, AutoMergeCondition.WORKSPACE_ONLY_FILES)
+        val red = runs(run("test", "completed", "failure"))
+        assertEquals(both.take(1), conditions(actions.copy(headRuns = red)))
+        assertEquals(both.take(1), conditions(actions.copy(headRuns = Result.failure(IOException("503")))))
+        assertEquals(emptyList(), conditions(actions.copy(headRuns = runs(run("test", "completed", "success")))))
+        // With no run to wait for, the files hold the merge also once the pull request is mergeable.
+        val dirty = Result.success(Mergeability(mergeable = false, state = "dirty"))
+        assertEquals(both, conditions(ci.copy(mergeability = dirty)))
+        assertEquals(both, conditions(actions.copy(mergeability = dirty, noRun = CiNoRun.Pass)))
+        assertEquals(both.drop(1), conditions(ci))
+    }
+
+    @Test
+    fun `a list of the workspace that cannot be read fails workspace_only_files`() {
+        val unread = Result.failure<List<String>>(IOException("git ls-files exited with code 128"))
+
+        val failure = checkNotNull(AutoMerge.workspaceFilesFailure(unread, ci))
+
+        assertEquals(AutoMergeCondition.WORKSPACE_ONLY_FILES, failure.condition)
+        assertContains(failure.reason, "cannot list the files of the workspace")
+        assertContains(failure.reason, "exited with code 128")
+    }
+
+    @Test
+    fun `workspace_only_files applies unless a run of the merged head succeeded, and fails closed`() {
+        val success = run("build", "completed", "success")
+        val skipped = run("build", "completed", "skipped")
+        val dist = Result.success(listOf("dist/"))
+        val proven =
+            mapOf(
+                "green" to actions.copy(headRuns = runs(success)),
+                "one of two skipped" to actions.copy(headRuns = runs(success, run("docs", "completed", "skipped"))),
+            )
+        for ((case, facts) in proven) assertEquals(null, AutoMerge.workspaceFilesFailure(dist, facts), case)
+        val unproven =
+            mapOf(
+                "ci none" to ci,
+                "ci none, whatever the runs" to ci.copy(headRuns = runs(success)),
+                "no run" to actions,
+                "no run, ci_no_run pass" to actions.copy(noRun = CiNoRun.Pass),
+                "all skipped" to actions.copy(headRuns = runs(skipped)),
+                "skipped and neutral" to actions.copy(headRuns = runs(skipped, run("x", "completed", "neutral"))),
+                "one red" to actions.copy(headRuns = runs(success, run("test", "completed", "failure"))),
+                "one pending" to actions.copy(headRuns = runs(success, run("test", "in_progress", null))),
+                "more than one page" to actions.copy(headRuns = Result.success(ActionsRuns(101, listOf(success)))),
+                "not read" to actions.copy(headRuns = null),
+                "unreadable" to actions.copy(headRuns = Result.failure(IOException("503")), noRun = CiNoRun.Pass),
+            )
+        for ((case, facts) in unproven) {
+            assertEquals(AutoMergeCondition.WORKSPACE_ONLY_FILES, AutoMerge.workspaceFilesFailure(dist, facts)?.condition, case)
+        }
     }
 
     @Test

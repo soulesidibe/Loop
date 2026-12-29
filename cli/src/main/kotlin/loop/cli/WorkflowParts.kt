@@ -376,7 +376,7 @@ internal class WorkflowParts(
         }
         val refused =
             if (missingDeny().isEmpty()) {
-                "a lost, skipped or weakened test is refused"
+                "a lost, skipped or weakened test is refused when Loop can read the change"
             } else {
                 "only ${deny.listed { it.key }} ${if (deny.size == 1) "is" else "are"} refused"
             }
@@ -457,7 +457,11 @@ internal class WorkflowParts(
             workflows == null -> on(CI, "a merge waits for the GitHub Actions runs")
             workflows.run -> on(CI, "a merge waits for the GitHub Actions runs, ${short(workflows.files.listed())} here")
             merge.ciNoRun == CiNoRun.Pass ->
-                off(CI, "$noFile, so a merge goes on when no run starts", "$add, then remove ci_no_run")
+                off(
+                    CI,
+                    "$noFile, so a merge goes on when no run starts, unless the workspace holds an unknown file that git ignores",
+                    "$add, then remove ci_no_run",
+                )
             else ->
                 PartLine(PartState.UNKNOWN, CI, "$noFile, and a merge with no run waits for you", "$add, or set ci_no_run: pass")
         }

@@ -2,6 +2,8 @@ package loop.cli
 
 import com.github.ajalt.clikt.testing.CliktCommandTestResult
 import loop.api.MergeMethod
+import loop.cli.starter.PROJECT_TYPES
+import loop.cli.starter.PROJECT_TYPE_NAMES
 import loop.cli.starter.StarterCheck
 import loop.core.delivery.AutoMerge
 import loop.core.delivery.AutoMergeCondition
@@ -15,6 +17,7 @@ import loop.core.workflow.CiNoRun
 import loop.core.workflow.DeliveryPolicy
 import loop.core.workflow.JudgmentCallsMode
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -202,6 +205,286 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         assertOff()
     }
 
+    // The guesses of init.
+
+    /** The remote has a `main`, and git has the record that it is the default branch, as after a clone. */
+    private fun defaultBranchRecorded() {
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    }
+
+    @Test
+    fun `--yes turns it on with one type of project, a recorded default branch and a test`() {
+        goProject()
+        defaultBranchRecorded()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.stdout, ", auto merge on for low risk changes into main.\n")
+        assertFalse("Auto merge is off" in result.stdout, result.output)
+        assertFalse("has no record" in result.stdout, result.output)
+        assertOn()
+    }
+
+    @Test
+    fun `--yes keeps it off beside a second type of project, and names the type that the check does not test`() {
+        goProject(*PYTHON)
+        defaultBranchRecorded()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(
+            result.stdout,
+            "Auto merge is off: this folder also has a Python project, and the check does not test it. To turn auto merge on, " +
+                "run loop init --force, type a check command that also tests it, and answer yes.\n",
+        )
+        assertNotAsked(result)
+        assertContains(result.stdout, ", delivered as a pull request on your approval, auto merge off.\n")
+        assertOff()
+        assertContains(checkCommand().orEmpty(), "go test")
+        assertFalse("python" in checkCommand().orEmpty(), written())
+    }
+
+    @Test
+    fun `--yes turns it on when git has no record of the default branch, and the fetched main is the current branch`() {
+        goProject()
+        // As after git init and git push.
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.stdout, ", auto merge on for low risk changes into main.\n")
+        assertFalse("Auto merge is off" in result.stdout, result.output)
+        assertFalse("has no record" in result.stdout, result.output)
+        assertOn()
+    }
+
+    @Test
+    fun `--yes keeps it off when git has no record of the default branch, and HEAD is detached`() {
+        goProject()
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        repo.git("checkout", "--quiet", "--detach")
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(
+            result.stdout,
+            "Auto merge is off: git has no record of the default branch of origin, so Loop took main by its name. ",
+        )
+        assertNotAsked(result)
+        assertOff()
+    }
+
+    @Test
+    fun `--yes keeps it off when git has no record of the default branch, and names the branch that Loop took`() {
+        goProject()
+        repo.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        repo.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        repo.git("checkout", "--quiet", "-b", "develop")
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(
+            result.stdout,
+            "Auto merge is off: git has no record of the default branch of origin, so Loop took master by its name. " +
+                "To confirm the branch, run git remote set-head origin --auto, then loop init --force.\n",
+        )
+        assertNotAsked(result)
+        assertOff()
+        assertContains(deliveryBlock(), "      base: master\n")
+
+        repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        val recorded = init("--force", "--yes")
+        assertContains(recorded.stdout, ", auto merge on for low risk changes into develop.\n")
+        assertOn()
+    }
+
+    @Test
+    fun `--yes names each guess on its own line`() {
+        goProject(*PYTHON, "CMakeLists.txt" to "project(widgets)\n")
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        repo.git("checkout", "--quiet", "-b", "develop")
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.stdout, "also has a Python project and a CMake project, and the check does not test them. ")
+        assertContains(result.stdout, "type a check command that also tests them, and answer yes.\n")
+        assertContains(result.stdout, "so Loop took main by its name. ")
+        assertOff()
+    }
+
+    @Test
+    fun `after a guess, no is the default answer, and a typed yes turns it on`() {
+        goProject()
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        repo.git("checkout", "--quiet", "-b", "develop")
+        val unsure = question.replace("[yes]", "[no]")
+
+        for (result in listOf(answer("", terminal = true), answer(""))) {
+            assertContains(
+                result.stdout,
+                "The default answer is no: git has no record of the default branch of origin, so Loop took main by its name. ",
+            )
+            assertContains(result.stdout, "It does that only when all of this holds:")
+            assertContains(result.stdout, unsure)
+            assertContains(result.stdout, "No clear yes, so auto merge stays off.\n")
+            assertOff()
+        }
+
+        for (result in listOf(answer("yes", terminal = true), answer("y"))) {
+            assertContains(result.stdout, unsure)
+            assertContains(result.stdout, ", auto merge on for low risk changes into main.\n")
+            assertOn()
+        }
+    }
+
+    @Test
+    fun `beside a second type of project, a check command that the user typed keeps the usual question`() {
+        goProject(*PYTHON)
+        val proposed = "go build -o /dev/null ./... && go test ./..."
+        val check = { command: String -> init("--force", stdin = "\n\n$command\nyes\n") }
+
+        for (same in listOf(check(""), check(proposed))) {
+            assertContains(same.stdout, "The default answer is no: this folder also has a Python project, and the check does not test it. ")
+            assertContains(same.stdout, question.replace("[yes]", "[no]"))
+            assertEquals(proposed, checkCommand())
+        }
+
+        val both = "go test ./... && python3 -m unittest"
+        // At a terminal, two questions on the sandbox follow a command of another tool.
+        val asked = init("--force", stdin = "\n\nmake test\n\n\nyes\n", terminal = true).joined()
+        for (other in listOf(check(both), check("make test"), asked)) {
+            assertFalse("also has a Python project" in other.stdout, other.output)
+            assertContains(other.stdout, question)
+            assertOn()
+        }
+    }
+
+    @Test
+    fun `the help of --yes says that a guess keeps auto merge off`() {
+        val help = init("--help").stdout.replace(Regex("\\s+"), " ")
+
+        assertContains(help, "On macOS, this turns on auto merge, unless loop init had to guess")
+    }
+
+    @Test
+    fun `each type has a name, and one build or an Xcode project that the check protects is no second type`() {
+        assertEquals(PROJECT_TYPES.toSet(), PROJECT_TYPE_NAMES.keys)
+        val gradle = arrayOf("settings.gradle.kts" to "include(\":app\")\n", "build.gradle.kts" to "")
+
+        assertEquals(emptyList(), untested("go.mod" to "module example.com/widgets\n"))
+        assertEquals(listOf("Python"), untested("go.mod" to "module example.com/widgets\n", *PYTHON))
+        assertEquals(listOf("Maven"), untested(*gradle, "pom.xml" to "<project/>\n"))
+        assertEquals(emptyList(), untested(*gradle, "app/build.gradle.kts" to "plugins { id(\"com.android.application\") }\n"))
+        assertEquals(emptyList(), untested(*gradle, "App.xcodeproj/project.pbxproj" to ""))
+        // A package.json with no test gives way, so its check is not the one that init writes.
+        assertEquals(emptyList(), untested("package.json" to "{}\n", *PYTHON))
+    }
+
+    @Test
+    fun `a second type with nothing to test is no second type`() {
+        val gradle = "build.gradle.kts" to ""
+        val tools = "package.json" to """{"scripts": {"lint": "eslint ."}, "devDependencies": {"husky": "9.0.0"}}"""
+
+        assertEquals(emptyList(), untested(gradle, tools))
+        assertEquals(emptyList(), untested("pom.xml" to "<project/>\n", tools))
+        assertEquals(listOf("Node"), untested(gradle, "package.json" to NODE_TEST))
+        // With no lock file, the check of a tested project is a placeholder.
+        val pnpm = "package.json" to """{"packageManager": "pnpm@10.0.0", "scripts": {"test": "vitest run"}}"""
+        assertEquals(listOf("Node"), untested(gradle, pnpm))
+        assertEquals(listOf("Node"), untested(gradle, "package.json" to """{"packageManager": "bun@1.2.0"}""", "add.test.ts" to ""))
+
+        val go = "go.mod" to "module example.com/widgets\n"
+        val scripts = arrayOf("requirements.txt" to "requests\n", "release.py" to "print(1)\n")
+        assertEquals(emptyList(), untested(go, *scripts))
+        assertEquals(listOf("Python"), untested(go, *scripts, "test_release.py" to "def test_release():\n    pass\n"))
+
+        val app = "App.csproj" to "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n"
+        val appTests = "tests/Tests.csproj" to "<Project><PackageReference Include=\"Microsoft.NET.Test.Sdk\" /></Project>\n"
+        assertEquals(emptyList(), untested(go, app))
+        assertEquals(listOf(".NET"), untested(go, app, appTests))
+    }
+
+    @Test
+    fun `a type with tests that gives way to a later one is named`() {
+        val swift = "Package.swift" to "// swift-tools-version:6.0\n"
+        val python = "pyproject.toml" to "[project]\nname = \"widgets\"\n"
+
+        assertEquals(listOf("Python"), untested(swift, python, "test_add.py" to "def test_add():\n    pass\n"))
+        assertEquals(emptyList(), untested(swift, python))
+        // Bun has tests, but no lock file to install from.
+        val bun = "package.json" to """{"packageManager": "bun@1.2.0"}"""
+        assertEquals(listOf("Node"), untested(swift, bun, "add.test.ts" to ""))
+        assertEquals(emptyList(), untested(swift, bun))
+    }
+
+    @Test
+    fun `Node and Deno with one test script are one project`() {
+        val node = "package.json" to NODE_TEST
+        val lock = "package-lock.json" to "{}"
+
+        assertEquals(emptyList(), untested(node, lock, "deno.json" to "{}", "add.test.ts" to ""))
+        // With no lock file of npm, Deno runs the script.
+        assertEquals(emptyList(), untested(node, "deno.json" to "{}"))
+        assertEquals(listOf("Deno"), untested("build.gradle.kts" to "", node, "deno.json" to "{}"))
+        // A test task of its own is another one.
+        assertEquals(listOf("Deno"), untested(node, lock, "deno.json" to """{"tasks": {"test": "deno test"}}"""))
+    }
+
+    @Test
+    fun `--yes protects the iOS folder of a Rust project, and says that the check does not build it`() {
+        files(
+            "Cargo.toml" to "[package]\nname = \"widgets\"\n",
+            "src/lib.rs" to "#[test]\nfn adds() {\n    assert_eq!(2, 1 + 1);\n}\n",
+            "ios/App.xcodeproj/project.pbxproj" to "// !\n",
+        )
+        gitRepository(REMOTE)
+        keychainFileExists()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertContains(result.stdout, "The check does not build ios/, so a change there waits for you.\n")
+        assertOn()
+        val paths = code().delivery.autoMerge.protectedPaths
+        assertTrue(paths.containsAll(listOf("**/Cargo.toml", "**/*.xcodeproj/", "**/*.xcworkspace/", "ios/")), "$paths")
+        assertContains(deliveryBlock(), "          - \"ios/\"\n")
+    }
+
+    @Test
+    fun `--yes protects the iOS folder of a project with no type of its own`() {
+        files("ios/App.xcodeproj/project.pbxproj" to "// !\n", "ios/AppTests/AppTests.swift" to "func testA() {}\n")
+        gitRepository(REMOTE)
+        keychainFileExists()
+
+        val result = init("--yes")
+
+        assertEquals(0, result.statusCode, result.output)
+        assertNull(checkCommand())
+        assertContains(result.stdout, "Your check may not build ios/, so a change there waits for you.\n")
+        assertOn()
+        assertContains(code().delivery.autoMerge.protectedPaths, "ios/")
+
+        val typed = init("--force", stdin = "\n\n./check.sh\nyes\n")
+        assertContains(typed.stdout, "Your check may not build ios/, so a change there waits for you.\n")
+        assertContains(code().delivery.autoMerge.protectedPaths, "ios/")
+    }
+
+    /** The other types that init finds in a new project that holds [written] alone. */
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    private fun untested(vararg written: Pair<String, String>): List<String> {
+        if (project.exists()) project.deleteRecursively()
+        project.createDirectories()
+        files(*written)
+        return StarterFound.read(project, host(MAC), { null }).untestedTypes
+    }
+
     @Test
     fun `--no-auto-merge does not fail where auto merge is never on`() {
         goProject(remote = null)
@@ -308,6 +591,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         )
         assertFalse("the GitHub Actions runs of the change pass" in result.stdout, result.output)
         assertContains(deliveryBlock(), "          ci: actions\n          ci_no_run: pass\n")
+        assertContains(deliveryBlock(), "# It waits for you when git ignores a file there that Loop does not know")
         assertOn()
         assertEquals(
             CiNoRun.Pass,
@@ -952,6 +1236,13 @@ internal class InitAutoMergeTest : InitCommandFixture() {
 
     private companion object {
         const val REMOTE = "https://github.com/acme/widgets.git"
+        val PYTHON =
+            arrayOf(
+                "pyproject.toml" to "[project]\nname = \"widgets\"\ndependencies = []\n",
+                "tests/test_add.py" to
+                    "import unittest\n\n\nclass AddTest(unittest.TestCase):\n    def test_add(self):\n        self.assertTrue(True)\n",
+            )
+        const val NODE_TEST = """{"scripts": {"test": "vitest run"}}"""
         const val GO_TEST = "package widgets\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Error(\"no\")\n}\n"
     }
 }

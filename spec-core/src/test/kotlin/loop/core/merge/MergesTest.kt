@@ -297,6 +297,8 @@ class MergesTest {
 
         override fun head(root: Path): String = top
 
+        override fun untracked(root: Path): List<String> = emptyList()
+
         override fun parents(
             root: Path,
             sha: String,

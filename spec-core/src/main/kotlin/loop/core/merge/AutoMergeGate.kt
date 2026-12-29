@@ -167,6 +167,8 @@ internal class AutoMergeGate(
                 criteria = if (waitsForJudgmentCalls) criteriaFacts(verification, issue) else null,
                 unconfinedSimulator = AutoMerge.hasUnconfinedSimulator(kind.checks + kind.holdout),
             )
+        // Read with the code facts and judged below, once the gate knows whether a CI run backs the merge.
+        val untracked = step { git.untracked(workspace) }
         var failures = AutoMerge.failures(facts)
         events.exceptionOrNull()?.let { error ->
             // Fail closed: what the events would prove is not proven.
@@ -188,9 +190,11 @@ internal class AutoMergeGate(
             return fallBack(failures, risk.assessment, risk.skipped, reasons.joinToString("; "))
         }
         // Send back 5 of PR #75: CI is read after the review, so the checks of the head just pushed had time to register.
-        val ci = AutoMerge.ciFailure(ciFacts(executor, number, mergedHead, delivery.pullRequest?.merge))
-        // bl-265: read last too, so a change request sent while the reviewer ran still vetoes the merge.
-        val late = listOfNotNull(ci, changeRequest(executor, number, workflow, issue.id))
+        val ci = ciFacts(executor, number, mergedHead, delivery.pullRequest?.merge)
+        val late =
+            AutoMerge.ciAndFilesFailures(untracked, ci) +
+                // bl-265: read last too, so a change request sent while the reviewer ran still vetoes the merge.
+                listOfNotNull(changeRequest(executor, number, workflow, issue.id))
         if (late.isEmpty() && risk.fallBack == null && risk.assessment != null) return GateOutcome.Merge(risk.assessment)
         val reasons = late.map { "${it.condition.wire}: ${it.reason}" } + listOfNotNull(risk.fallBack)
         return fallBack(late, risk.assessment, risk.skipped, reasons.joinToString("; "))

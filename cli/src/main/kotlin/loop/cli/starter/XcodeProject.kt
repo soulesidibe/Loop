@@ -540,20 +540,21 @@ internal object XcodeProject : ProjectType {
 
     /**
      * [check] with the iOS code that it does not build protected: the whole folder that holds an `.xcodeproj` or an
-     * `.xcworkspace`, such as `ios/` or `iosApp/`, or the [topFiles] when one is at the top of the repository. A type whose
-     * check builds files of these kinds gives no [topFiles], since each change to them would wait.
+     * `.xcworkspace`, such as `ios/` or `iosApp/`, or the [TOP_FILES] when one is at the top of the repository, and the
+     * [FILES] anywhere. With no [topFiles], one at the top adds nothing: the check builds files of these kinds, and each
+     * change to them would wait. Every type goes through here, see [starterCheck].
      */
     fun protectMixed(
         check: StarterCheck,
         folder: ProjectFolder,
-        topFiles: List<String> = TOP_FILES,
+        topFiles: Boolean,
     ): StarterCheck {
         val parents = xcodeParents(folder.path)
         val subfolders = minimalFolders(parents.filter { it.isNotEmpty() }).map { "$it/" }
-        val top = "" in parents && topFiles.isNotEmpty()
+        val top = topFiles && TOP in parents
         return check.withUnbuilt(
             folders = subfolders + if (top) listOf(TOP) else emptyList(),
-            paths = subfolders + if (top) topFiles else emptyList(),
+            paths = FILES + subfolders + if (top) TOP_FILES else emptyList(),
         )
     }
 

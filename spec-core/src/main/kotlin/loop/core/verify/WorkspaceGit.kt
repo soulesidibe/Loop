@@ -405,6 +405,27 @@ class WorkspaceGit(
     }
 
     /**
+     * Every entry of the work tree of [root] that no commit holds: the files git does not track, ignored or not, by an
+     * ignore rule of any source. A folder with no tracked file is one entry that ends with `/`, so a folder of
+     * dependencies is one line, but the files of `.loop/` are listed each, since the result file is among them. A git
+     * failure is an [IOException].
+     */
+    fun untracked(root: Path): List<String> {
+        val folded = untrackedIn(root, "--directory", "--no-empty-directory")
+        val entries = if (LOOP_FOLDER in folded) folded - LOOP_FOLDER + untrackedIn(root, "--", LOOP_FOLDER) else folded
+        return entries.sorted()
+    }
+
+    private fun untrackedIn(
+        root: Path,
+        vararg args: String,
+    ): List<String> {
+        val outcome = run(root, "ls-files", "--others", "-z", *args)
+        if (outcome.code != 0) throw IOException("git ls-files exited with code ${outcome.code}: ${outcome.firstLine()}")
+        return outcome.stdout.split('\u0000').filter { it.isNotEmpty() }
+    }
+
+    /**
      * A fingerprint of the work tree of [root] against its HEAD (bl-136): the SHA-256 of the path of every entry
      * `git status` lists, tracked changes and untracked files git does not ignore, each with what its file holds, so a
      * second edit of a file already changed reads differently. Ignored files, such as a gitignored `.scratch/`, are left
@@ -911,6 +932,9 @@ class WorkspaceGit(
         private const val BUFFER_BYTES = 64 * 1024
 
         private const val MAX_PATHS = 5
+
+        /** The folder of the result file, as `git ls-files --directory` prints it when it holds no tracked file. */
+        private const val LOOP_FOLDER = ".loop/"
         private const val MAX_PATH_CHARS = 100
 
         private const val CANCELLED = "the git read was cancelled"

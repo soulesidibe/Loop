@@ -107,6 +107,31 @@ internal class AutoMergeQuestion(
                 "Auto merge is held: each result waits for you until guards.deny is on in ${InitCommand.WORKFLOW}. The file says how.",
             )
 
+        /**
+         * The line on each guess of `loop init`, none when it made no guess: the other [types] of project in the folder,
+         * which the check does not test, see [typesWithNoCheck], and a [guessedBase] that git has no record of as the default
+         * branch of [remote]. After a guess, `--yes` is no yes, and no is the default answer of the question.
+         */
+        fun guesses(
+            types: List<String>,
+            guessedBase: String?,
+            remote: String?,
+            yes: Boolean,
+        ): List<String> {
+            val start = if (yes) "Auto merge is off: " else "The default answer is no: "
+            val them = if (types.size == 1) "it" else "them"
+            return listOfNotNull(
+                (
+                    "this folder also has ${types.map { "a $it project" }.joinedWith("and")}, and the check does not test $them. " +
+                        "To turn auto merge on, run loop init --force, type a check command that also tests $them, and answer yes."
+                ).takeIf { types.isNotEmpty() },
+                guessedBase?.let {
+                    "git has no record of the default branch of $remote, so Loop took $it by its name. " +
+                        "To confirm the branch, run git remote set-head $remote --auto, then loop init --force."
+                },
+            ).map { start + it }
+        }
+
         /** How the line on the risk starts. */
         const val RISK = "The risk: "
 
@@ -249,6 +274,7 @@ internal class DeliveryBlock(
             } else {
                 listOf(
                     "# Loop found no workflow file that runs for a pull request, so a merge waits 5 minutes for a run, then goes on.",
+                    "# It waits for you when git ignores a file there that Loop does not know, such as .env or dist/.",
                     "# When you add such a workflow, remove ci_no_run.",
                     "ci: actions",
                     "ci_no_run: pass",

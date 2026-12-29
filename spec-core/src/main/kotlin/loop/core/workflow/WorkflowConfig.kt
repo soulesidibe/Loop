@@ -344,7 +344,8 @@ data class AutoMergeConfig(
         /**
          * What only a human merges by default: the harness, its build and its decisions, and what steers an agent or the
          * merge risk reviewer or changes how git diffs (send back 3 of PR #75): Claude Code settings and memory files,
-         * the MCP config and git attributes.
+         * the MCP config and git attributes. The last eight are what Codex and Gemini load from a project as
+         * instructions or settings.
          */
         val DEFAULT_PROTECTED_PATHS: List<String> =
             listOf(
@@ -368,6 +369,14 @@ data class AutoMergeConfig(
                 "**/.gitattributes",
                 "**/CLAUDE.local.md",
                 "**/.gitmodules",
+                "**/GEMINI.md",
+                "**/AGENTS.override.md",
+                "**/.codex/",
+                "**/.gemini/",
+                "**/.agents/",
+                "**/.agent/",
+                "**/_agents/",
+                "**/_agent/",
             )
         const val DEFAULT_MAX_DIFF_LINES: Int = 400
 
@@ -594,6 +603,10 @@ data class LineComment(
  *
  * [replaces] names the built in language whose tests this one reads too. The first language whose globs match a file
  * reads it alone, so when a workflow names this one, it takes the place of the built in one.
+ *
+ * [collected] are the globs of the files, among [files], that the usual test runners of the language collect by their
+ * name. `deleted_tests` counts a test of such a file as kept only when such a file still holds it. They are [files],
+ * unless the guards also read every file of a test folder, where a runner leaves out a helper.
  */
 data class TestLanguage(
     val name: String,
@@ -606,9 +619,11 @@ data class TestLanguage(
     val testFiles: List<String> = files,
     val replaces: String? = null,
     val stringsAndComments: String? = null,
+    val collected: List<String> = files,
 ) {
     /** True when [other] has the same patterns, whatever its name and its files are, as C and C++ do. */
-    fun readsLike(other: TestLanguage): Boolean = this == other.copy(name = name, files = files, testFiles = testFiles)
+    fun readsLike(other: TestLanguage): Boolean =
+        this == other.copy(name = name, files = files, testFiles = testFiles, collected = collected)
 
     companion object {
         /**

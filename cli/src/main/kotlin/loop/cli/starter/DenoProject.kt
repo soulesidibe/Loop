@@ -14,10 +14,8 @@ internal object DenoProject : ProjectType {
 
     override fun check(folder: ProjectFolder): StarterCheck? {
         if (!isIn(folder)) return null
-        val config = CONFIGS.firstNotNullOfOrNull { folder.json(it) }
-        val task =
-            (config?.get("tasks") as? JsonObject)?.contains("test") == true ||
-                NodeProject.hasTest(folder.json("package.json"))
+        val config = config(folder)
+        val task = hasTask(config) || NodeProject.hasTest(folder.json("package.json"))
         val permissions = (config?.get("test") as? JsonObject)?.containsKey("permissions") == true
         val frozen = if (LOCK in folder.names) " --frozen" else ""
         val own = "deno test$frozen" + if (permissions) " -P" else ""
@@ -57,6 +55,15 @@ internal object DenoProject : ProjectType {
             protectedPaths = PROTECTED,
         )
     }
+
+    /** Beside a [NodeProject] with tests, only a `test` task of its own counts: else Deno runs the tests of that project. */
+    override fun hasTests(folder: ProjectFolder): Boolean =
+        folder.checkOf(this)?.command != null && (hasTask(config(folder)) || !NodeProject.hasTests(folder))
+
+    private fun config(folder: ProjectFolder): JsonObject? = CONFIGS.firstNotNullOfOrNull { folder.json(it) }
+
+    /** Whether [config], a `deno.json`, has a `test` task. */
+    private fun hasTask(config: JsonObject?): Boolean = (config?.get("tasks") as? JsonObject)?.contains("test") == true
 
     /** What steers the tests. `vendor/` holds the modules when `deno.json` turns it on, and nothing checks an edit there. */
     private val PROTECTED =

@@ -85,7 +85,7 @@ If your project uses Xcode 16 file-system synchronized folders, the agent can ad
 
 ## Mixed repositories
 
-In some repositories, another build tool owns the main check. Examples are Kotlin Multiplatform, React Native, Flutter, and Gradle with an `ios/` folder. There, `loop init` keeps that tool as the main check. The last lines tell you that the main check does not build iOS. With auto merge, Loop also adds the iOS subfolder to `auto_merge.extra_protected_paths`. Any change inside the iOS folder then waits for your approval.
+In some repositories, another build tool owns the main check. Examples are Kotlin Multiplatform, React Native, Flutter, and Gradle with an `ios/` folder. There, `loop init` keeps that tool as the main check. The last lines tell you that the main check does not build iOS. With auto merge, Loop also adds the iOS subfolder to `auto_merge.extra_protected_paths`. Any change inside the iOS folder then waits for your approval. `loop init` does this for each project type that it knows, such as Rust or Go. It also does this when it does not know the type.
 
 ## Limits
 

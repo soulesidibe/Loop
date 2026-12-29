@@ -26,12 +26,20 @@ internal object PythonProject : ProjectType {
                 project.isPython -> pip(project)
                 else -> return null
             }
-        val locked = LOCKS.any { it in folder.names }
+        val locked = isLocked(folder)
         val givesWay =
             (check.command == null && folder.hasLaterType(this)) ||
                 (!locked && !project.isDeclared && folder.hasLaterType(this, tested = true))
         return check.takeUnless { givesWay }
     }
+
+    /** Also for a project that gives way, whose tests no check runs. */
+    override fun hasTests(folder: ProjectFolder): Boolean {
+        val project = PythonFiles(folder)
+        return (isLocked(folder) || project.isPython) && project.hasTests
+    }
+
+    private fun isLocked(folder: ProjectFolder): Boolean = LOCKS.any { it in folder.names }
 
     /** `uv run` installs what the lock file names, then runs the tool. */
     private fun uv(project: PythonFiles): StarterCheck {

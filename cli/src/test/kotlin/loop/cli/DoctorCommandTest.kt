@@ -296,7 +296,10 @@ class DoctorCommandTest {
         val result = doctor()
 
         assertContains(result.guardLines().joinToString("\n"), "Add python to kinds.docs.verify.guards.languages", ignoreCase = true)
-        assertEquals("on       Test guards: a lost, skipped or weakened test is refused, 1 python test found", result.part("Test guards"))
+        assertEquals(
+            "on       Test guards: a lost, skipped or weakened test is refused when Loop can read the change, 1 python test found",
+            result.part("Test guards"),
+        )
     }
 
     @Test
@@ -307,7 +310,10 @@ class DoctorCommandTest {
 
         val before = doctor(env = env)
 
-        assertContains(before.part("Test guards"), "on       Test guards: a lost, skipped or weakened test is refused, 1 kotlin test found")
+        assertContains(
+            before.part("Test guards"),
+            "on       Test guards: a lost, skipped or weakened test is refused when Loop can read the change, 1 kotlin test found",
+        )
         assertContains(before.part("Pull request"), "no git remote origin")
         assertContains(before.part("Merge risk"), "off      Merge risk: its command claude cannot be found. Fix: install Claude Code")
         assertContains(before.part("CI wait"), "off      CI wait: Loop finds no workflow file")

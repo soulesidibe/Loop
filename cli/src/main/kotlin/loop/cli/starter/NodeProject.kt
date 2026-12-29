@@ -14,15 +14,7 @@ internal object NodeProject : ProjectType {
         if (PACKAGE_JSON !in folder.names) return null
         val json = folder.json(PACKAGE_JSON)
         val manager = json?.text("packageManager").orEmpty()
-        val named = manager.substringBefore('@').takeIf { it in TOOLS }
-        val tool =
-            named ?: when {
-                "pnpm-lock.yaml" in folder.names -> "pnpm"
-                YARN_LOCK in folder.names -> "yarn"
-                BUN_LOCKS.any { it in folder.names } -> "bun"
-                NPM_LOCKS.none { it in folder.names } && DenoProject.isIn(folder) -> return null
-                else -> "npm"
-            }
+        val tool = tool(folder, manager) ?: return null
         val tested = hasTest(json)
         val check =
             when (tool) {
@@ -32,8 +24,32 @@ internal object NodeProject : ProjectType {
                 else -> npm(folder, tested)
             }
         val runs = tested || (tool == "bun" && check.command != null)
-        return check.takeIf { runs || !folder.hasLaterType(this) }?.let { XcodeProject.protectMixed(it, folder) }
+        return check.takeIf { runs || !folder.hasLaterType(this) }
     }
+
+    /** A `package.json` with no `test` script is there for its tools, unless Bun has tests for its own test runner. */
+    override fun hasTests(folder: ProjectFolder): Boolean {
+        if (PACKAGE_JSON !in folder.names) return false
+        val json = folder.json(PACKAGE_JSON)
+        val tool = tool(folder, json?.text("packageManager").orEmpty()) ?: return false
+        return hasTest(json) || (tool == "bun" && holdsBunTest(folder))
+    }
+
+    /** The tool that [manager], the `packageManager`, names, else that of the lock file. Null for a [DenoProject]. */
+    private fun tool(
+        folder: ProjectFolder,
+        manager: String,
+    ): String? =
+        manager.substringBefore('@').takeIf { it in TOOLS }
+            ?: when {
+                "pnpm-lock.yaml" in folder.names -> "pnpm"
+                YARN_LOCK in folder.names -> "yarn"
+                BUN_LOCKS.any { it in folder.names } -> "bun"
+                NPM_LOCKS.none { it in folder.names } && DenoProject.isIn(folder) -> null
+                else -> "npm"
+            }
+
+    private fun holdsBunTest(folder: ProjectFolder): Boolean = folder.holdsFile(matching = BUN_TEST::matches)
 
     /** Whether [json], a `package.json`, has a `test` script, other than the one of `npm init`. */
     fun hasTest(json: JsonObject?): Boolean {
@@ -212,7 +228,7 @@ internal object NodeProject : ProjectType {
         folder: ProjectFolder,
         tested: Boolean,
     ): StarterCheck {
-        val own = !tested && folder.holdsFile(matching = BUN_TEST::matches)
+        val own = !tested && holdsBunTest(folder)
         val home = "~/.bun-loop"
         return locked(
             "bun",

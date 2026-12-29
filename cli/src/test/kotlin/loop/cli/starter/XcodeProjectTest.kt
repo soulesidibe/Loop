@@ -57,29 +57,100 @@ internal class XcodeProjectTest : InitCommandFixture() {
         file: String,
     ): Boolean = ProtectedPaths(check.protectedPaths, ignoreCase = true).match(file) != null
 
+    /** The files that make a project of each type, other than an Xcode project. */
+    private val types: Map<ProjectType, Array<Pair<String, String>>> =
+        mapOf(
+            AndroidProject to arrayOf("build.gradle.kts" to "plugins { id(\"com.android.application\") }\n"),
+            GradleProject to arrayOf("build.gradle.kts" to ""),
+            MavenProject to arrayOf("pom.xml" to "<project/>\n"),
+            NodeProject to arrayOf(node),
+            DenoProject to arrayOf("deno.json" to """{"tasks": {"test": "deno test"}}"""),
+            GoProject to arrayOf("go.mod" to "module example.com/app\n"),
+            RustProject to arrayOf("Cargo.toml" to "[package]\nname = \"app\"\n"),
+            PythonProject to
+                arrayOf("pyproject.toml" to "[project]\nname = \"app\"\ndependencies = [\"pytest\"]\n", "tests/test_app.py" to ""),
+            PhpProject to arrayOf("composer.json" to "{}"),
+            DotNetProject to arrayOf("App.csproj" to "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n"),
+            SwiftProject to arrayOf("Package.swift" to ""),
+            RubyProject to arrayOf("Gemfile" to "gem \"rspec\"\n", "spec/app_spec.rb" to ""),
+            DartProject to arrayOf("pubspec.yaml" to "name: app\n"),
+            CMakeProject to arrayOf("CMakeLists.txt" to "project(app)\n"),
+        )
+
+    /** The type whose check init offers for the files in the project folder. */
+    private fun firstType(): ProjectType? =
+        ProjectFolder(project, host(MAC)) { null }.let { folder -> PROJECT_TYPES.firstOrNull { folder.checkOf(it) != null } }
+
     @Test
-    fun `an iOS folder of a monorepo is protected and named, in any type`() {
-        val types =
-            listOf(
-                node,
-                "build.gradle.kts" to "",
-                "build.gradle.kts" to "plugins { id(\"com.android.application\") }\n",
-                "pubspec.yaml" to "name: app\n",
-                "Package.swift" to "",
-            )
+    fun `an iOS folder of a monorepo is protected and named, in every type`() {
+        assertEquals(PROJECT_TYPES.toSet() - XcodeProject, types.keys, "a new type needs its files here")
         val folders = listOf("ios", "mobile/ios", "apps/mobile/ios", "packages/ios", "packages/app/ios", "packages/kit/example/ios")
 
-        for (type in types) {
+        for ((type, files) in types) {
+            val name = PROJECT_TYPE_NAMES[type]
             for (folder in folders) {
-                val check = starterCheck(type, "$folder/App.xcodeproj/project.pbxproj" to "")
-                assertTrue(protects(check, "$folder/App/View.swift"), "$type $folder")
+                val check = starterCheck(*files, "$folder/App.xcodeproj/project.pbxproj" to "")
+                assertEquals(type, firstType(), name)
+                assertTrue(protects(check, "$folder/App/View.swift"), "$name $folder")
+                assertTrue(protects(check, "Other.xcodeproj/project.pbxproj"), "$name $folder")
+                assertTrue(protects(check, "Other.xcworkspace/contents.xcworkspacedata"), "$name $folder")
                 assertEquals(
                     listOf("The check does not build $folder/, so a change there waits for you."),
                     XcodeProject.nextSteps(check, autoMerge = true) + AutoMergeQuestion.unknownFiles(check),
-                    "$type $folder",
+                    "$name $folder",
                 )
             }
         }
+    }
+
+    @Test
+    fun `an Xcode project at the top is protected and named, in every type that comes before it`() {
+        val before = types.filterKeys { PROJECT_TYPES.indexOf(it) < PROJECT_TYPES.indexOf(XcodeProject) } - SwiftProject
+
+        for ((type, files) in before) {
+            val name = PROJECT_TYPE_NAMES[type]
+            val check = starterCheck(*files, "App.xcodeproj/project.pbxproj" to "")
+            assertEquals(type, firstType(), name)
+            for (file in listOf("App/View.swift", "App/Info.plist", "App.xcodeproj/project.pbxproj")) {
+                assertTrue(protects(check, file), "$name $file")
+            }
+            assertEquals(
+                listOf(
+                    "The check does not build the Xcode project at the top, " +
+                        "so a change to a Swift, Objective-C, interface or settings file waits for you.",
+                ),
+                XcodeProject.nextSteps(check, autoMerge = true),
+                name,
+            )
+        }
+    }
+
+    @Test
+    fun `with no Xcode project, the check of each type stays as the type gives it`() {
+        for ((type, files) in types) {
+            val name = PROJECT_TYPE_NAMES[type]
+            // The Xcode project of a dependency is none of this project.
+            val check = starterCheck(*files, "vendor/kit/Kit.xcodeproj/project.pbxproj" to "")
+            val own = ProjectFolder(project, host(MAC)) { null }.checkOf(type)
+            assertEquals(own?.protectedPaths, check.protectedPaths, name)
+            assertEquals(emptyList(), check.unbuilt, name)
+        }
+    }
+
+    @Test
+    fun `an Xcode project in a subfolder of a folder with no type is protected and named`() {
+        val check = starterCheck("ios/App.xcodeproj/project.pbxproj" to "")
+
+        assertEquals(null, firstType())
+        assertTrue(check.custom)
+        assertFalse(check.typeFiles)
+        assertTrue(protects(check, "ios/App/View.swift"))
+        assertFalse(protects(check, "server/main.zig"))
+        assertEquals(
+            listOf("Your check may not build ios/, so a change there waits for you."),
+            XcodeProject.nextSteps(check, autoMerge = true),
+        )
+        assertEquals(StarterCheck.UNKNOWN.protectedPaths, starterCheck("README.md" to "").protectedPaths)
     }
 
     @Test

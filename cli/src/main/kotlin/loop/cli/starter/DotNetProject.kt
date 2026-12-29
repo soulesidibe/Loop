@@ -1,5 +1,6 @@
 package loop.cli.starter
 
+import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
 
@@ -24,10 +25,7 @@ internal object DotNetProject : ProjectType {
         val clear = solutions.size == 1 || builds.size == 1
         // dotnet stops when it sees several build files here, also those of another language, such as C++.
         val seen = folder.names.count { BUILD_FILE.matches(it) && folder.path.resolve(it).isRegularFile() }
-        val testMarks =
-            folder
-                .filesNamed { isProject(it) || it.endsWith(".props") || it.endsWith(".targets") }
-                .filter { TESTS.containsMatchIn(XML_COMMENT.replace(it.projectText(), "")) }
+        val testMarks = testMarks(folder)
         val platform = folder.text("global.json")?.let(TESTING_PLATFORM::containsMatchIn) == true
         val testProject = testMarks.filter { isProject(it.name) }.minOrNull()?.let { "${folder.path.relativize(it)}" }
         val command = command(folder, target.takeIf { seen > 1 }, platform, testProject)
@@ -59,6 +57,14 @@ internal object DotNetProject : ProjectType {
             protectedPaths = PROTECTED,
         )
     }
+
+    override fun hasTests(folder: ProjectFolder): Boolean = folder.checkOf(this) != null && testMarks(folder).isNotEmpty()
+
+    /** The files that make a project one with tests. */
+    private fun testMarks(folder: ProjectFolder): List<Path> =
+        folder
+            .filesNamed { isProject(it) || it.endsWith(".props") || it.endsWith(".targets") }
+            .filter { TESTS.containsMatchIn(XML_COMMENT.replace(it.projectText(), "")) }
 
     private fun command(
         folder: ProjectFolder,
