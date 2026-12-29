@@ -141,9 +141,14 @@ object EvidenceSummary {
             append(link)
         }
 
-    /** The number of the judgment calls left to a human, then each of [unproved]. */
-    internal fun judgmentCalls(unproved: UnprovedCriteria): List<String> =
-        listOf("Judgment calls left to a human: ${unproved.count}") + unproved.comment()
+    /**
+     * The number of the judgment calls left to a human, then each of [unproved]. A blank line comes before a list of them, or
+     * Markdown would add them to the list of the checks that passed.
+     */
+    internal fun judgmentCalls(unproved: UnprovedCriteria): List<String> {
+        val criteria = unproved.comment()
+        return listOfNotNull("".takeIf { criteria.isNotEmpty() }, "Judgment calls left to a human: ${unproved.count}") + criteria
+    }
 
     private fun line(check: Check): String {
         if (check.holdout) return "- hidden check ${check.index}: passed"

@@ -211,8 +211,8 @@ class PullRequestDeliveryTest {
                 lines.first(),
             )
             assertEquals(
-                listOf("Judgment calls left to a human: 2", "- ` The copy is clear. `", "- ` Fixes #9. `", "", "Refs t-1"),
-                lines.takeLast(5),
+                listOf("", "Judgment calls left to a human: 2", "- ` The copy is clear. `", "- ` Fixes #9. `", "", "Refs t-1"),
+                lines.takeLast(6),
             )
         }
 
