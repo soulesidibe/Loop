@@ -160,8 +160,14 @@ class PluginProfilesTest {
         val result = fixture.loop("run", "--once")
 
         assertEquals(0, result.exitCode, result.toString())
-        assertContains(result.stderr, "loop run: warning: tracker.provider.dirr is not a key of the files tracker, Loop ignores it.\n")
-        assertContains(result.stderr, "loop run: warning: runners.command.comand is not a key of the command runner, Loop ignores it.\n")
+        assertContains(
+            result.stderr,
+            "loop run: warning: tracker.provider.dirr is not a key of the files tracker, Loop ignores it (did you mean dir?).\n",
+        )
+        assertContains(
+            result.stderr,
+            "loop run: warning: runners.command.comand is not a key of the command runner, Loop ignores it (did you mean command?).\n",
+        )
         assertEquals("review", fixture.stateOf("m3-05"))
     }
 }

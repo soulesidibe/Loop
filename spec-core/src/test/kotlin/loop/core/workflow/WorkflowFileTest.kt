@@ -309,7 +309,10 @@ class WorkflowFileTest {
 
         val workflow = WorkflowLoader(env = emptyMap(), runnerCheck = profiled).load(write(text)).getOrThrow()
 
-        assertEquals(listOf("runners.command.comand is not a key of the command runner, Loop ignores it"), workflow.configWarnings)
+        assertEquals(
+            listOf("runners.command.comand is not a key of the command runner, Loop ignores it (did you mean command?)"),
+            workflow.configWarnings,
+        )
     }
 
     @Test
@@ -610,7 +613,7 @@ class WorkflowFileTest {
             resourcesError("  - { kind: avd, id: pixel, read_only_check: [a, b] }\n"),
         )
         assertEquals(
-            listOf("resources[0].restor is not a key of a resource, Loop ignores it"),
+            listOf("resources[0].restor is not a key of a resource, Loop ignores it (did you mean restore?)"),
             withResources("  - { kind: ios-simulator, id: iphone-16, restor: [a] }\n").getOrThrow().configWarnings,
         )
     }

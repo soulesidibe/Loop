@@ -962,6 +962,7 @@ internal class StarterWorkflow(
             append(workspace())
             append(sandbox())
             append(agent())
+            append(budgets())
             append(runner())
             append(kinds())
             append("---\n")
@@ -1142,6 +1143,18 @@ internal class StarterWorkflow(
         |  max_turns: 10
         |
         """.trimMargin()
+
+    /** The budgets, off: a limit that the user did not choose would park their issues. In dollars only for a runner with a cost. */
+    private fun budgets(): String =
+        """
+        |# Limits on what the agents spend. At 80 percent Loop warns. Past the limit, it parks the issue. To set a limit,
+        |# remove the # before budgets: and before the limit. A dollar limit holds only with the claude-code runner, the only
+        |# one that reports its cost.
+        |#budgets:
+        |#  per_issue_tokens: 20000000
+        |#  per_day_tokens: 100000000
+        |
+        """.trimMargin() + if (choices.runner == StarterRunner.CLAUDE_CODE) "#  per_day_usd: 20\n" else ""
 
     private fun runner(): String {
         val runner = choices.runner

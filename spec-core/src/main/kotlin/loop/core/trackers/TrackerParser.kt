@@ -12,6 +12,7 @@ import loop.core.workflow.TrackerCheck
 import loop.core.workflow.WorkflowError
 import loop.core.workflow.checkPluginProfile
 import loop.core.workflow.secretCheckEnv
+import loop.core.workflow.unreadKeyWarning
 import java.nio.file.Path
 
 /**
@@ -38,6 +39,7 @@ internal class TrackerParser(
         val kind = kindOf(PRIMARY, tracker)
         val id = tracker.string("$PRIMARY.id", "id") ?: TrackersConfig.DEFAULT_ID
         checkIdPattern(PRIMARY, id)
+        warnings += unreadKeys(PRIMARY, tracker, PRIMARY)
         return entry(PRIMARY, tracker, id, kind)
     }
 
@@ -60,10 +62,21 @@ internal class TrackerParser(
             checkIdPattern(name, id)
             owners[id]?.let { throw WorkflowError.InvalidConfig("$name.id \"$id\" is already the id of $it") }
             owners[id] = name
-            warnings += map.keys.filter { it !in ENTRY_KEYS }.map { "$name.$it is not a key of a tracker entry, Loop ignores it" }
+            warnings += unreadKeys(name, map, "a tracker entry")
             entry(name, map, id, kindOf(name, map))
         }
     }
+
+    private fun unreadKeys(
+        name: String,
+        map: Map<String, Any?>?,
+        owner: String,
+    ): List<String> =
+        map
+            .orEmpty()
+            .keys
+            .filter { it !in ENTRY_KEYS }
+            .map { unreadKeyWarning(name, it, owner, ENTRY_KEYS) }
 
     private fun kindOf(
         name: String,
@@ -210,7 +223,7 @@ internal class TrackerParser(
         private const val INVALID_TRACKER_CONFIG = "invalid_tracker_config"
         private const val MISSING_TRACKER_SECRET = "missing_tracker_secret"
 
-        /** The keys of an entry of `trackers:` (PLAN 6.1); any other is warned about once and ignored. */
+        /** The keys of `tracker:` and of an entry of `trackers:` (PLAN 6.1); any other is warned about once and ignored. */
         private val ENTRY_KEYS = setOf("id", "kind", "provider", "active_states", "terminal_states", "required_labels")
         private val DEFAULT_ACTIVE_STATES = listOf("todo", "in_progress")
         private val DEFAULT_TERMINAL_STATES = listOf("done", "canceled")

@@ -124,6 +124,9 @@ class TrackerProviderTest {
 
         val workflow = loader(listOf(profiled)).load(path).getOrThrow()
 
-        assertEquals(listOf("tracker.provider.repoo is not a key of the fake tracker, Loop ignores it"), workflow.configWarnings)
+        assertEquals(
+            listOf("tracker.provider.repoo is not a key of the fake tracker, Loop ignores it (did you mean repo?)"),
+            workflow.configWarnings,
+        )
     }
 }

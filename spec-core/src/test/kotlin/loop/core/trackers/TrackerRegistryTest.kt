@@ -315,7 +315,10 @@ class TrackerRegistryTest {
     fun `an unknown key of an extra tracker is warned about, not refused`() {
         val workflow = load(primary + "trackers:\n  - { id: local, kind: files, required_label: [x] }\n")
 
-        assertEquals(listOf("trackers[0].required_label is not a key of a tracker entry, Loop ignores it"), workflow.configWarnings)
+        assertEquals(
+            listOf("trackers[0].required_label is not a key of a tracker entry, Loop ignores it (did you mean required_labels?)"),
+            workflow.configWarnings,
+        )
     }
 
     @Test
