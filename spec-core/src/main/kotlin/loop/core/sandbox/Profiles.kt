@@ -1,5 +1,6 @@
 package loop.core.sandbox
 
+import loop.api.HostGit
 import loop.api.ResourceSandboxNeeds
 import loop.api.SandboxNeeds
 import loop.api.SandboxNetwork
@@ -72,8 +73,8 @@ data class HostPaths(
             runCatching {
                 val home = Path.of(env["HOME"]?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home"))
                 val path = env["PATH"].orEmpty()
-                val gitExecPath =
-                    output(listOf("git", "--exec-path"), env)?.takeIf { it.isNotEmpty() }?.let { listOf(Path.of(it)) }.orEmpty()
+                val execPath = output(listOf(HostGit.command(env), "--exec-path"), env)
+                val gitExecPath = execPath?.takeIf { it.isNotEmpty() }?.let { listOf(Path.of(it)) }.orEmpty()
                 val gradle = env["GRADLE_USER_HOME"]?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
                 HostPaths(
                     home = home,
@@ -197,6 +198,16 @@ object Profiles {
     /** The prefix of every host side entry of Loop in a temporary folder: `loop/`, `loop-push-*`, `loop_workspaces`. */
     const val LOOP_ENTRY_PREFIX = "loop"
 
+    /**
+     * The name of the tool lookup cache of `xcrun` in the user temporary folder, see [toolCaches], and of the variable that
+     * names another file for it, see [environment]. Apple does not document the variable: `man xcrun` does not list it. If
+     * it stops working, Loop loses only speed: each `xcrun` in the sandbox looks its tool up again.
+     */
+    private const val LOOKUP_CACHE = "xcrun_db"
+
+    /** The folders of the user cache folder that clang and Xcode's tools keep their caches in, see [toolCaches]. */
+    private val TOOL_CACHE_FOLDERS = listOf("clang", "com.apple.DeveloperTools")
+
     /** The device files a process needs, writable in every profile; `/dev/fd` is a folder. */
     private val DEVICE_FILES = listOf("/dev/null", "/dev/zero", "/dev/dtracehelper")
 
@@ -290,6 +301,9 @@ object Profiles {
     private const val GRADLE_OPTS = "GRADLE_OPTS"
     private const val REGISTRY_BASE = "org.gradle.daemon.registry.base"
     private const val CLANG_MODULE_CACHE = "CLANG_MODULE_CACHE_PATH"
+
+    /** The module cache SwiftPM passes to the compiler of a package manifest, `ManifestLoader.swift` of SwiftPM. */
+    private const val SWIFTPM_MODULE_CACHE = "SWIFTPM_MODULECACHE_OVERRIDE"
     private const val GRADLE_BIND_ADDRESS = "GRADLE_DAEMON_BIND_ADDRESS"
     private const val IPV6_LOOPBACK = "::1"
     private const val ZSH_TEMP_PREFIX = "TMPPREFIX"
@@ -439,6 +453,7 @@ object Profiles {
                 writable = writes.distinct(),
                 readable = reads.distinct(),
                 readOnly = readOnly.distinct(),
+                unwritable = toolCaches(host),
                 closed = listOf(subpath(home)),
                 denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }.distinct(),
                 exceptions = exceptions.distinct(),
@@ -626,7 +641,7 @@ object Profiles {
             (listOf(agentHome) + listOfNotNull(temp) + sandbox.readHome).map(::subpath) + readOnlyPaths.map(::resolved) +
                 needs.login.map(::fileOrFolder)
         val readOnly = sharedNodes(host)
-        val unwritable = needs.config.map(::nodeSubpath)
+        val unwritable = needs.config.map(::nodeSubpath) + toolCaches(host)
         val exceptions = (listOf(agentHome) + listOfNotNull(temp)).map(::subpath)
         val secrets =
             SECRET_FOLDERS.map { subpath(home.resolve(it)) } +
@@ -876,7 +891,7 @@ object Profiles {
                 (if (writes) emptyList() else listOf(ownWorkspace)) + holdouts.map(::subpath) + sharedNodes(host) + extra.readOnly
         // Loop-252: the runner's config, the agent home's and its session's, is never writable and opens no read: the
         // folders that hold it are readable already, and a rule that also read would open a link's target.
-        val unwritable = needs.config.map(::nodeSubpath)
+        val unwritable = needs.config.map(::nodeSubpath) + toolCaches(host)
         val denied = deniedFolders(attempt, host).map { (folder, match) -> SandboxPath(folder.toString(), match) }
         // The agent home sits in LOOP_HOME, which every profile denies: readable again, and writable again where it is
         // also writable, its state.
@@ -1132,6 +1147,18 @@ object Profiles {
     private fun sharedNodes(host: HostPaths): List<SandboxPath> = listOf(literal(host.userTemp), literal(host.userCache))
 
     /**
+     * The caches of the developer tools in the user temporary and cache folders, read only in every profile: the tool
+     * lookup cache of `xcrun`, `xcrun_db` and each entry beside it whose name starts the same, the name of the file it
+     * writes before a rename included, then the `clang` and `com.apple.DeveloperTools` folders of the user cache folder.
+     * The tools of the owner outside the sandbox read the same files, so only a process outside the sandbox writes them.
+     * The two folders stay writable for every other entry, which builds need. A sandboxed process still reads these
+     * caches, but [environment] points `xcrun`, clang and SwiftPM at places of the attempt's own. Each rule is the real
+     * path of its folder, then the entry's own name as written, never followed, like a runner's config ([nodeSubpath]).
+     */
+    private fun toolCaches(host: HostPaths): List<SandboxPath> =
+        listOf(prefix(host.userTemp.resolve(LOOKUP_CACHE))) + TOOL_CACHE_FOLDERS.map { nodeSubpath(host.userCache.resolve(it)) }
+
+    /**
      * Why the runner's agent home cannot be an exception: it is or holds a denied folder, `LOOP_HOME` or the workspace
      * root for example, or the owner's `~/Library/Keychains`, or it is the owner's home folder. Null when it sits
      * strictly inside or outside each.
@@ -1259,6 +1286,11 @@ object Profiles {
      * command with a heredoc wrote an empty file. One of [env] is replaced, since it names a folder the profiles close too.
      * Unchanged without a sandbox or under `kind: none`. The agent's environment gets it in the first runner slice in the
      * sandbox (m5-19), every check's in m5-23, every sandboxed hook's in m5-24.
+     * Two more variables name a place of the attempt for a cache that is read only in every profile ([toolCaches]), each
+     * unless `sandbox.env` names one: [SWIFTPM_MODULE_CACHE] is Loop's module cache of clang, since the manifest compile
+     * of `xcodebuild` does not read `CLANG_MODULE_CACHE_PATH`, and [LOOKUP_CACHE] is a file in [temp]. One of [env] is
+     * replaced, so a Loop that runs inside a check of another gives its processes places of their own. Only a sandboxed
+     * process gets them: host side tools never read a lookup cache that a sandboxed process writes.
      */
     fun environment(
         sandbox: SandboxConfig?,
@@ -1272,8 +1304,11 @@ object Profiles {
         val proxy = NetworkProxyEnv.port(given)?.let { NetworkProxyEnv.jvmOptions(it, NetworkProxyEnv.secret(given)) }.orEmpty()
         val loops = (proxy + "-D$REGISTRY_BASE=${scratch.resolve("gradle-daemon")}").joinToString(" ", transform = ::gradleOption)
         val gradleOpts = given[GRADLE_OPTS]?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $loops" } ?: loops
+        val modules = scratch.resolve("clang-module-cache").toString()
         return given + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
-            (CLANG_MODULE_CACHE to (given[CLANG_MODULE_CACHE] ?: scratch.resolve("clang-module-cache").toString())) +
+            (CLANG_MODULE_CACHE to (given[CLANG_MODULE_CACHE] ?: modules)) +
+            (SWIFTPM_MODULE_CACHE to (sandbox.env[SWIFTPM_MODULE_CACHE] ?: modules)) +
+            (LOOKUP_CACHE to (sandbox.env[LOOKUP_CACHE] ?: temp.resolve(LOOKUP_CACHE).toString())) +
             (GRADLE_BIND_ADDRESS to (given[GRADLE_BIND_ADDRESS] ?: IPV6_LOOPBACK)) +
             (ZSH_TEMP_PREFIX to (sandbox.env[ZSH_TEMP_PREFIX] ?: temp.resolve("zsh").toString())) +
             MavenEnv.of(sandbox.env.keys, given, temp)

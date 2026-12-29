@@ -1,5 +1,6 @@
 package loop.cli
 
+import loop.api.HostGit
 import loop.cli.starter.TestLanguageFinder
 import loop.core.verify.WorkspaceGit
 import loop.core.workflow.WorkflowFile
@@ -28,7 +29,7 @@ internal fun unreadTests(
     workflow: WorkflowFile,
     hostEnv: Map<String, String>,
     limit: Duration = UNREAD_TESTS_LIMIT,
-    git: String = "git",
+    git: String = HostGit.command(hostEnv),
 ): List<UnreadTests> {
     val guards =
         workflow.config.kinds

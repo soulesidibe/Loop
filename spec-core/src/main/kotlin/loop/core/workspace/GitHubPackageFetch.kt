@@ -1,5 +1,6 @@
 package loop.core.workspace
 
+import loop.api.HostGit
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.file.Path
@@ -20,7 +21,7 @@ import java.util.concurrent.TimeUnit
  */
 class GitHubPackageFetch(
     env: Map<String, String> = System.getenv(),
-    private val git: String = "git",
+    private val git: String = HostGit.command(env),
     private val timeout: Duration = DEFAULT_TIMEOUT,
 ) : SwiftPackageCopies.GitFetch {
     private val env: Map<String, String> = minimalEnv(env)

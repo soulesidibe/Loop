@@ -4,6 +4,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import loop.api.AttemptContext
 import loop.api.AttemptId
+import loop.api.HostGit
 import loop.api.IncompleteDenialsException
 import loop.api.ProjectId
 import loop.api.RecordedEvent
@@ -197,7 +198,10 @@ fun hostPaths(
             agentPath = agentPath,
             gitExecPath =
                 runCatching {
-                    listOf(Path.of(command(listOf("/usr/bin/env", "PATH=$agentPath", "git", "--exec-path"), env)))
+                    // The git of the agent's PATH. The real one by its path when that git is the launcher of macOS.
+                    val git = HostGit.command(mapOf(PATH to agentPath))
+                    val byName = listOf("/usr/bin/env", "PATH=$agentPath", HostGit.NAME, "--exec-path")
+                    listOf(Path.of(command(if (git == HostGit.NAME) byName else listOf(git, "--exec-path"), env)))
                 }.getOrDefault(emptyList()),
             gradleUserHomes = gradleHomes,
         )

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import loop.api.HostGit
 import loop.core.sandbox.Profiles
 import loop.core.sandbox.SandboxConfig
 import loop.core.verify.WorkspaceGit
@@ -62,7 +63,7 @@ class SwiftPackageCopies(
     /** A new folder no sandboxed process writes: every profile denies the entries of this prefix in the temporary folder. */
     private val staging: () -> Path = { createTempDirectory("${Profiles.LOOP_ENTRY_PREFIX}-swift-package") },
     private val git: WorkspaceGit = WorkspaceGit(),
-    private val localGit: String = "git",
+    private val localGit: String = HostGit.command(),
     private val budget: Duration = Duration.ofMinutes(BUDGET_MINUTES),
 ) {
     /** Fetches [pin] into the bare repository [bareRepo]; throws an [IOException] when it cannot. */

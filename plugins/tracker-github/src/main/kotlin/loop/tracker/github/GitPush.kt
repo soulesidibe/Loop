@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import loop.api.BranchName
 import loop.api.DeliveryError
+import loop.api.HostGit
 import loop.api.TrackerError
 import java.io.IOException
 import java.net.URI
@@ -51,7 +52,7 @@ class GitPush(
     /** op-07: the token of each git run that reaches [url], read right before it starts, a GitHub App's current one. */
     private val credential: GitHubCredential,
     private val env: Map<String, String> = System.getenv(),
-    private val git: String = "git",
+    private val git: String = HostGit.command(env),
     private val timeout: Duration = DEFAULT_TIMEOUT,
     private val startProcess: (ProcessBuilder) -> Process = { it.start() },
 ) {
@@ -61,7 +62,7 @@ class GitPush(
         url: URI,
         token: String,
         env: Map<String, String> = System.getenv(),
-        git: String = "git",
+        git: String = HostGit.command(env),
         timeout: Duration = DEFAULT_TIMEOUT,
         startProcess: (ProcessBuilder) -> Process = { it.start() },
     ) : this(projectDir, url, GitHubToken(token), env, git, timeout, startProcess)

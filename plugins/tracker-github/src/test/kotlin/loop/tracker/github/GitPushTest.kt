@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import loop.api.DeliveryError
+import loop.api.HostGit
 import loop.api.TrackerError
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
@@ -408,6 +409,27 @@ class GitPushTest {
                 files.filter { it.isRegularFile() }.forEach { file ->
                     assertFalse(String(file.readBytes(), Charsets.ISO_8859_1).contains(token), "the token is in $file")
                 }
+            }
+        }
+
+    @Test
+    fun `every git process of a push and a base fetch starts by the command of HostGit, never by the launcher of macOS`() =
+        runTest {
+            upstream()
+            val started = Collections.synchronizedList(mutableListOf<String>())
+            val recording =
+                GitPush(workDir, url, token, env, startProcess = { builder ->
+                    started += builder.command().first()
+                    builder.start()
+                })
+
+            assertTrue(recording.push(first, "loop/k1").isSuccess)
+            assertTrue(recording.fetch("main").isSuccess)
+
+            assertTrue(started.size > 4, "git ran ${started.size} times")
+            started.forEach { command ->
+                assertEquals(HostGit.command(env), command)
+                assertFalse(Path.of(command).isAbsolute && Path.of(command).toRealPath() == Path.of("/usr/bin/git"), command)
             }
         }
 

@@ -7,6 +7,7 @@ import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
 import kotlinx.coroutines.runBlocking
 import loop.api.AgentEnvPolicy
+import loop.api.HostGit
 import loop.api.Issue
 import loop.api.IssueTextTrust
 import loop.api.RunnerDoctorCheck
@@ -112,7 +113,8 @@ class DoctorMachine(
         ): String? {
             val process =
                 try {
-                    ProcessBuilder(tool.toString(), "--version")
+                    // Git by its real binary where the tool is the launcher of macOS, as every host side git of Loop.
+                    ProcessBuilder(HostGit.binary(tool).toString(), "--version")
                         .redirectErrorStream(true)
                         .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
                         .apply {

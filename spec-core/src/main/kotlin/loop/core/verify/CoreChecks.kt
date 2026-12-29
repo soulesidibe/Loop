@@ -1,6 +1,7 @@
 package loop.core.verify
 
 import loop.api.CloneLayout
+import loop.api.HostGit
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.TestLanguage
 import loop.core.workspace.LinkedWorkspace
@@ -691,7 +692,7 @@ object CoreChecks {
             input: String? = null,
         ): Run {
             // bl-28: the same pins as every other git Loop runs in a workspace, whose config the agent may write.
-            val command = listOf("git") + WorkspaceGit.PINS + listOf("-C", root.toString(), "--no-replace-objects") + args
+            val command = listOf(HostGit.command(env)) + WorkspaceGit.PINS + listOf("-C", root.toString(), "--no-replace-objects") + args
             val pins = if (clone) clonePins() else emptyMap()
             val builder = ProcessBuilder(command)
             val processEnv = builder.environment()
@@ -817,7 +818,7 @@ internal data class PathChange(
  * trailing `/`, covers everything under it. With [ignoreCase], the glob and the path are compared with their case
  * folded, Unicode included: a case insensitive checkout, the macOS default, writes `workflow.md` over `WORKFLOW.md`
  * (round 2 of the PR #75 review). Without [coversFolders], a glob matches only the paths it names, as the report
- * globs of `changed_line_coverage` need (bl-117).
+ * globs of `changed_line_coverage` need (bl-117). A line break in a path is a character like any other.
  */
 class ProtectedPaths(
     globs: List<String>,
@@ -865,8 +866,8 @@ class ProtectedPaths(
                 }
             }
             if (coversFolders) regex.append("(?:/.*)?")
-            val flags = if (ignoreCase) Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE else 0
-            return Pattern.compile(regex.toString(), flags).toRegex()
+            val caseFlags = if (ignoreCase) Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE else 0
+            return Pattern.compile(regex.toString(), Pattern.DOTALL or caseFlags).toRegex()
         }
     }
 }

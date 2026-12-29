@@ -3,6 +3,7 @@ package loop.cli
 import loop.api.AgentEnvPolicy
 import loop.api.AgentRunner
 import loop.api.DeliveryExecutor
+import loop.api.HostGit
 import loop.api.ProjectId
 import loop.api.RiskReviewer
 import loop.api.RunnerCapabilities
@@ -575,7 +576,7 @@ private class DeliverySettings(
 fun deliveryProblem(
     workflow: WorkflowFile,
     env: Map<String, String>,
-    git: String = "git",
+    git: String = HostGit.command(env),
 ): String? {
     val pullRequest =
         workflow.config.kinds
