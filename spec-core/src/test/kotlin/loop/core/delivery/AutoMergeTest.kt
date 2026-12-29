@@ -425,7 +425,7 @@ class AutoMergeTest {
     fun `a file that git ignores or does not track fails workspace_only_files, and the reason names it`() {
         val entries = listOf("dist/", "lib/generated.js", "node_modules/", "app/build/", ".loop/result.json")
 
-        val failure = AutoMerge.failures(holding.copy(untracked = Result.success(entries))).single()
+        val failure = checkNotNull(AutoMerge.workspaceFilesFailure(Result.success(entries), ci))
 
         assertEquals(AutoMergeCondition.WORKSPACE_ONLY_FILES, failure.condition)
         assertEquals("workspace_only_files", failure.condition.wire)
@@ -440,8 +440,8 @@ class AutoMergeTest {
         val nested = listOf("cli/build/", "a/b/__pycache__/x.pyc", ".DS_Store", ".loop/result.json")
         val known = AutoMerge.KNOWN_UNTRACKED.map { "$it/" } + nested
 
-        assertEquals(emptyList(), AutoMerge.failures(holding.copy(untracked = Result.success(known))))
-        assertEquals(emptyList(), AutoMerge.failures(holding))
+        assertEquals(null, AutoMerge.workspaceFilesFailure(Result.success(known), ci))
+        assertEquals(null, AutoMerge.workspaceFilesFailure(Result.success(emptyList()), ci))
         // A name of the list is a whole folder or file name, and the result file is the one at the top.
         val near = listOf("builds/", "src/target.js", "app/.loop/result.json", ".loop/other.json", "out/")
         assertEquals(near, AutoMerge.unknownUntracked(near))
@@ -451,11 +451,41 @@ class AutoMergeTest {
     fun `a list of the workspace that cannot be read fails workspace_only_files`() {
         val unread = Result.failure<List<String>>(IOException("git ls-files exited with code 128"))
 
-        val failure = AutoMerge.failures(holding.copy(untracked = unread)).single()
+        val failure = checkNotNull(AutoMerge.workspaceFilesFailure(unread, ci))
 
         assertEquals(AutoMergeCondition.WORKSPACE_ONLY_FILES, failure.condition)
         assertContains(failure.reason, "cannot list the files of the workspace")
         assertContains(failure.reason, "exited with code 128")
+    }
+
+    @Test
+    fun `workspace_only_files applies unless a run of the merged head succeeded, and fails closed`() {
+        val success = run("build", "completed", "success")
+        val skipped = run("build", "completed", "skipped")
+        val dist = Result.success(listOf("dist/"))
+        val proven =
+            mapOf(
+                "green" to actions.copy(headRuns = runs(success)),
+                "one of two skipped" to actions.copy(headRuns = runs(success, run("docs", "completed", "skipped"))),
+            )
+        for ((case, facts) in proven) assertEquals(null, AutoMerge.workspaceFilesFailure(dist, facts), case)
+        val unproven =
+            mapOf(
+                "ci none" to ci,
+                "ci none, whatever the runs" to ci.copy(headRuns = runs(success)),
+                "no run" to actions,
+                "no run, ci_no_run pass" to actions.copy(noRun = CiNoRun.Pass),
+                "all skipped" to actions.copy(headRuns = runs(skipped)),
+                "skipped and neutral" to actions.copy(headRuns = runs(skipped, run("x", "completed", "neutral"))),
+                "one red" to actions.copy(headRuns = runs(success, run("test", "completed", "failure"))),
+                "one pending" to actions.copy(headRuns = runs(success, run("test", "in_progress", null))),
+                "more than one page" to actions.copy(headRuns = Result.success(ActionsRuns(101, listOf(success)))),
+                "not read" to actions.copy(headRuns = null),
+                "unreadable" to actions.copy(headRuns = Result.failure(IOException("503")), noRun = CiNoRun.Pass),
+            )
+        for ((case, facts) in unproven) {
+            assertEquals(AutoMergeCondition.WORKSPACE_ONLY_FILES, AutoMerge.workspaceFilesFailure(dist, facts)?.condition, case)
+        }
     }
 
     @Test

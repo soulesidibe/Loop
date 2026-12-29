@@ -62,7 +62,8 @@ enum class AutoMergeCondition(
     /**
      * The workspace holds no file outside the commit that a check could have read: every entry that git ignores or does
      * not track is one of [AutoMerge.KNOWN_UNTRACKED]. The checks run in the workspace, so they can pass on such a file,
-     * and the merged commit does not hold it.
+     * and the merged commit does not hold it. Applies only when no CI run backs the merge, so it is decided with CI, after
+     * the merge risk review, see [AutoMerge.workspaceFilesFailure].
      */
     WORKSPACE_ONLY_FILES("workspace_only_files"),
 
@@ -116,9 +117,7 @@ data class CriteriaFacts(
  * [diff] against the checked base, the [autoMerge] config, whether the attempt recorded `diff_base_unpinned`,
  * [unpinned], and the [testGlobs] of the guards' languages, whose files `diff_size` does not count (bl-96). [criteria] is
  * read under `judgment_calls: wait` only, null otherwise. [unconfinedSimulator] is whether a check of the kind holds an iOS
- * simulator, see [AutoMerge.hasUnconfinedSimulator]. [untracked] is every entry of the workspace that git ignores or does
- * not track, a folder with no tracked file as one entry that ends with `/`, or why it could not be listed. The CI
- * condition reads [CiFacts] instead, later.
+ * simulator, see [AutoMerge.hasUnconfinedSimulator]. The CI condition reads [CiFacts] instead, later.
  */
 data class AutoMergeFacts(
     val verifiedVerdict: Boolean,
@@ -135,7 +134,6 @@ data class AutoMergeFacts(
     val testGlobs: List<String> = emptyList(),
     val criteria: CriteriaFacts? = null,
     val unconfinedSimulator: Boolean = false,
-    val untracked: Result<List<String>> = Result.success(emptyList()),
 )
 
 /**
@@ -173,13 +171,14 @@ object AutoMerge {
      */
     private val GREEN_STATES_CI_NONE = GREEN_STATES + "unstable"
 
-    /** The conditions read from the provider right before the merge, after the merge risk review. */
-    private val READ_LAST = setOf(AutoMergeCondition.CI, AutoMergeCondition.NO_CHANGE_REQUEST)
+    /** The conditions decided from what the provider says right before the merge, after the merge risk review. */
+    private val READ_LAST =
+        setOf(AutoMergeCondition.CI, AutoMergeCondition.WORKSPACE_ONLY_FILES, AutoMergeCondition.NO_CHANGE_REQUEST)
 
     /**
-     * Every condition but [AutoMergeCondition.CI] and [AutoMergeCondition.NO_CHANGE_REQUEST] that fails on [facts], in
-     * the order of [AutoMergeCondition], each with its reason; empty when all hold. Those two are read after the merge
-     * risk review, see [ciFailure] and [changeRequestFailure].
+     * Every condition but the [READ_LAST] ones that fails on [facts], in the order of [AutoMergeCondition], each with its
+     * reason; empty when all hold. Those are decided after the merge risk review, see [ciFailure],
+     * [workspaceFilesFailure] and [changeRequestFailure].
      */
     fun failures(facts: AutoMergeFacts): List<FailedCondition> =
         AutoMergeCondition.entries.filter { it !in READ_LAST }.mapNotNull { condition ->
@@ -291,6 +290,43 @@ object AutoMerge {
     fun ciFailure(facts: CiFacts): FailedCondition? = ciReason(facts)?.let { FailedCondition(AutoMergeCondition.CI, it) }
 
     /**
+     * The [AutoMergeCondition.WORKSPACE_ONLY_FILES] condition, null when it holds or when a CI run backs the merge on [ci],
+     * see [ciRunPassed]. [untracked] is every entry of the workspace that git ignores or does not track, a folder with no
+     * tracked file as one entry that ends with `/`, or why it could not be listed, which fails the condition.
+     */
+    fun workspaceFilesFailure(
+        untracked: Result<List<String>>,
+        ci: CiFacts,
+    ): FailedCondition? {
+        if (ciRunPassed(ci)) return null
+        val reason =
+            untracked.fold(
+                { entries ->
+                    unknownUntracked(entries).takeIf { it.isNotEmpty() }?.let {
+                        "the workspace holds files that git ignores or does not track, so the checks could read them, " +
+                            "no successful CI run tested the commit, and the commit does not hold them: ${shown(it)}"
+                    }
+                },
+                {
+                    "no successful CI run tested the commit, and Loop cannot list the files of the workspace that git " +
+                        "ignores or does not track: ${firstLine(it)}"
+                },
+            )
+        return reason?.let { FailedCondition(AutoMergeCondition.WORKSPACE_ONLY_FILES, it) }
+    }
+
+    /**
+     * Whether a CI run tested the merged head of [facts] on a checkout of its own: its runs were read, their verdict is
+     * green, and at least one ended with `success`. No run at all is no proof, also when `ci_no_run` is `pass`, nor are
+     * runs that were all skipped or neutral, nor runs that were not read.
+     */
+    private fun ciRunPassed(facts: CiFacts): Boolean {
+        if (facts.ci != CiMode.Actions) return false
+        val verdict = facts.headRuns?.getOrNull()?.let { CiWait.verdict(it) }
+        return verdict is CiVerdict.Green && verdict.kept.any { it.conclusion.equals(SUCCESS, ignoreCase = true) }
+    }
+
+    /**
      * The [AutoMergeCondition.NO_CHANGE_REQUEST] condition on the [reviews] of pull request [number] (bl-265), null when
      * it holds. Among the reviews of an author whose association is in [trusted] or whose login is in [logins], the latest decisive review of each
      * reviewer counts, as the `changes_requested` reaction reads it: one that requests changes, on any head, fails the
@@ -399,7 +435,11 @@ object AutoMerge {
                             "not the checked ${short(facts.mergedHead)}"
                     else -> null
                 }
-            AutoMergeCondition.CI, AutoMergeCondition.NO_CHANGE_REQUEST, AutoMergeCondition.JUDGMENT_CALLS -> null
+            AutoMergeCondition.CI,
+            AutoMergeCondition.WORKSPACE_ONLY_FILES,
+            AutoMergeCondition.NO_CHANGE_REQUEST,
+            AutoMergeCondition.JUDGMENT_CALLS,
+            -> null
             AutoMergeCondition.NO_LOST_TESTS -> {
                 val missing = DenyGuard.entries.filter { it !in facts.denyGuards }
                 if (missing.isEmpty()) {
@@ -439,16 +479,6 @@ object AutoMerge {
                     null
                 }
             AutoMergeCondition.UNCONFINED_SIMULATOR -> if (facts.unconfinedSimulator) UNCONFINED_SIMULATOR_REASON else null
-            AutoMergeCondition.WORKSPACE_ONLY_FILES ->
-                facts.untracked.fold(
-                    { entries ->
-                        unknownUntracked(entries).takeIf { it.isNotEmpty() }?.let {
-                            "the workspace holds files that git ignores or does not track, so the checks could read them " +
-                                "and the commit does not hold them: ${shown(it)}"
-                        }
-                    },
-                    { "cannot list the files of the workspace that git ignores or does not track: ${firstLine(it)}" },
-                )
         }
 
     /**
@@ -519,6 +549,7 @@ object AutoMerge {
     private const val RUNNABLE_EXAMPLE =
         "Loop runs a criterion that starts with a command in backticks and the word passes, such as: `./gradlew build` passes."
     private const val CHANGES_REQUESTED = "CHANGES_REQUESTED"
+    private const val SUCCESS = "success"
     private const val SHORT_SHA = 12
     private const val IOS_SIMULATOR_RESOURCE = "ios-simulator"
     private const val UNCONFINED_SIMULATOR_REASON =

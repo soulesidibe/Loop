@@ -66,6 +66,7 @@ import loop.core.workflow.BudgetsConfig
 import loop.core.workflow.ChannelConfig
 import loop.core.workflow.CheckConfig
 import loop.core.workflow.CiMode
+import loop.core.workflow.CiNoRun
 import loop.core.workflow.ContextConfig
 import loop.core.workflow.DeliveryConfig
 import loop.core.workflow.DeliveryPolicy
@@ -1405,6 +1406,75 @@ class AutoMergeOrchestratorTest {
         }
 
     // The base moving during the review.
+
+    // workspace_only_files follows CI: only a run of the merged head stands for the files the workspace has and the commit not.
+
+    @Test
+    fun `workspace_only_files, under ci actions a green run of the merged head merges with a file that git ignores`() =
+        runTest {
+            val green = listed(actionsRun("build", "completed", "success"), actionsRun("docs", "completed", "skipped", workflow = 2))
+            val run =
+                autoMerge(
+                    workflow(merge = actions),
+                    prepare = sequence(green, green),
+                    worktree = { worktreeWith("dist/clamp.js") },
+                    ciPolls = 1,
+                )
+
+            assertEquals(1, run.remote.merges.size, run.waiting.records.toString())
+            assertTrue(run.sink.events.none { it.kind == AutoMergeFallback.name })
+        }
+
+    @Test
+    fun `condition workspace_only_files, a head with no Actions run falls back also when ci_no_run is pass`() =
+        runTest {
+            val run =
+                autoMerge(
+                    workflow(merge = actions.copy(ciNoRun = CiNoRun.Pass)),
+                    worktree = { worktreeWith("dist/clamp.js") },
+                    ciPolls = 4,
+                )
+
+            assertEquals("no_run_pass", run.sink.all("ci_finished").single()["outcome"])
+            assertFellBack(run, "workspace_only_files", "the workspace holds files that git ignores or does not track")
+            assertContains(run.comment, "no successful CI run tested the commit, and the commit does not hold them: dist/")
+        }
+
+    @Test
+    fun `condition workspace_only_files, a head whose Actions runs were all skipped falls back`() =
+        runTest {
+            val skipped = listed(actionsRun("build", "completed", "skipped"))
+            val run =
+                autoMerge(
+                    workflow(merge = actions),
+                    prepare = sequence(skipped, skipped),
+                    worktree = { worktreeWith("dist/clamp.js") },
+                    ciPolls = 1,
+                )
+
+            assertFellBack(run, "workspace_only_files", "the workspace holds files that git ignores or does not track")
+        }
+
+    @Test
+    fun `condition workspace_only_files, Actions runs that cannot be read at the gate prove nothing`() =
+        runTest {
+            val run =
+                autoMerge(
+                    workflow(merge = actions.copy(ciNoRun = CiNoRun.Pass)),
+                    prepare =
+                        sequence(
+                            listed(actionsRun("build", "completed", "success")),
+                            Result.failure(IllegalStateException("503 from the provider")),
+                        ),
+                    worktree = { worktreeWith("dist/clamp.js") },
+                    ciPolls = 1,
+                )
+
+            assertTrue(run.fellBack(), "nothing merged")
+            assertEquals("ci,workspace_only_files", run.sink.all(AutoMergeFallback.name).single()["conditions"])
+            assertContains(run.comment, "- ci: cannot read the Actions runs of the merged head ")
+            assertContains(run.comment, "- workspace_only_files: the workspace holds files that git ignores or does not track")
+        }
 
     @Test
     fun `send back 4, a base that moves while the reviewer runs redoes the merge check instead of merging`() =
