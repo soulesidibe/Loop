@@ -1287,8 +1287,9 @@ object Profiles {
      * Unchanged without a sandbox or under `kind: none`. The agent's environment gets it in the first runner slice in the
      * sandbox (m5-19), every check's in m5-23, every sandboxed hook's in m5-24.
      * Two more variables name a place of the attempt for a cache that is read only in every profile ([toolCaches]), each
-     * unless the workflow names one: [SWIFTPM_MODULE_CACHE] is Loop's module cache of clang, since the manifest compile of
-     * `xcodebuild` does not read `CLANG_MODULE_CACHE_PATH`, and [LOOKUP_CACHE] is a file in [temp]. Only a sandboxed
+     * unless `sandbox.env` names one: [SWIFTPM_MODULE_CACHE] is Loop's module cache of clang, since the manifest compile
+     * of `xcodebuild` does not read `CLANG_MODULE_CACHE_PATH`, and [LOOKUP_CACHE] is a file in [temp]. One of [env] is
+     * replaced, so a Loop that runs inside a check of another gives its processes places of their own. Only a sandboxed
      * process gets them: host side tools never read a lookup cache that a sandboxed process writes.
      */
     fun environment(
@@ -1306,8 +1307,8 @@ object Profiles {
         val modules = scratch.resolve("clang-module-cache").toString()
         return given + mapOf("TMPDIR" to temp.toString(), GRADLE_OPTS to gradleOpts) +
             (CLANG_MODULE_CACHE to (given[CLANG_MODULE_CACHE] ?: modules)) +
-            (SWIFTPM_MODULE_CACHE to (given[SWIFTPM_MODULE_CACHE] ?: modules)) +
-            (LOOKUP_CACHE to (given[LOOKUP_CACHE] ?: temp.resolve(LOOKUP_CACHE).toString())) +
+            (SWIFTPM_MODULE_CACHE to (sandbox.env[SWIFTPM_MODULE_CACHE] ?: modules)) +
+            (LOOKUP_CACHE to (sandbox.env[LOOKUP_CACHE] ?: temp.resolve(LOOKUP_CACHE).toString())) +
             (GRADLE_BIND_ADDRESS to (given[GRADLE_BIND_ADDRESS] ?: IPV6_LOOPBACK)) +
             (ZSH_TEMP_PREFIX to (sandbox.env[ZSH_TEMP_PREFIX] ?: temp.resolve("zsh").toString())) +
             MavenEnv.of(sandbox.env.keys, given, temp)

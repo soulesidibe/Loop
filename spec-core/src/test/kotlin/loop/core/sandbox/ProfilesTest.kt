@@ -1219,6 +1219,11 @@ class ProfilesTest {
         assertEquals(merged["CLANG_MODULE_CACHE_PATH"], merged["SWIFTPM_MODULECACHE_OVERRIDE"])
 
         val inherited = mapOf("SWIFTPM_MODULECACHE_OVERRIDE" to "/opt/inherited/modules")
+        assertEquals(
+            "$workspace/.scratch/clang-module-cache",
+            Profiles.environment(sandbox, inherited, workspace, attemptTemp)["SWIFTPM_MODULECACHE_OVERRIDE"],
+            "one that Loop's own process inherits is replaced",
+        )
         val named = sandbox.copy(env = mapOf("SWIFTPM_MODULECACHE_OVERRIDE" to "/opt/swiftpm/modules"))
         assertEquals(
             "/opt/swiftpm/modules",
@@ -1234,6 +1239,11 @@ class ProfilesTest {
         assertEquals("$attemptTemp/xcrun_db", merged["xcrun_db"])
 
         val inherited = mapOf("xcrun_db" to "/opt/inherited/lookup")
+        assertEquals(
+            "$attemptTemp/xcrun_db",
+            Profiles.environment(sandbox, inherited, workspace, attemptTemp)["xcrun_db"],
+            "one that Loop's own process inherits is replaced",
+        )
         val named = sandbox.copy(env = mapOf("xcrun_db" to "/opt/xcrun/lookup"))
         assertEquals("/opt/xcrun/lookup", Profiles.environment(named, inherited, workspace, attemptTemp)["xcrun_db"])
         assertEquals(inherited, Profiles.environment(SandboxConfig(SandboxConfig.NONE), inherited, workspace, attemptTemp))

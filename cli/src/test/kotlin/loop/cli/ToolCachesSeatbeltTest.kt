@@ -39,9 +39,10 @@ import kotlin.test.fail
  * while every other entry of the two folders stays writable for the roles that write there. The two folders are
  * folders of the test, given to the profiles as the host's, and the cache files are markers the test writes: no case
  * opens a cache of this Mac. On a volume that ignores letter case the rules hold for a name in another letter case too,
- * for a cache that exists and for one that does not exist yet. Also that host side git is the real git on macOS, not the
- * launcher that reads the lookup cache. Skips with a reason off macOS and inside an outer sandbox, and fails instead
- * when `LOOP_SEATBELT_REQUIRED` is set.
+ * for a cache that exists and for one that does not exist yet. One case starts the real `xcrun`, which keeps its lookup
+ * cache in the attempt's temporary folder; that case skips on a machine with no developer tools. Also that host side git
+ * is the real git on macOS, not the launcher that reads the lookup cache. Skips with a reason off macOS and inside an
+ * outer sandbox, and fails instead when `LOOP_SEATBELT_REQUIRED` is set.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @ExtendWith(FailuresOnConsole::class)
@@ -137,6 +138,32 @@ class ToolCachesSeatbeltTest {
         assertTrue(said.startsWith("git version"), said)
     }
 
+    @Test
+    fun `a tool lookup under the check profile keeps its cache in the attempt's temporary folder`() {
+        assumeTrue(hasDeveloperTools(), "xcode-select names no developer folder on this machine, so xcrun finds no tool")
+        val workspace = workspaceRoot.resolve("Probe-lookup").createDirectories()
+        val temp = Files.createTempDirectory(root.resolve("tmp").createDirectories(), "attempt-")
+        val profile = Profiles.check(config, DenyList(), AttemptPaths(workspace, workspaceRoot, temp, loopHome), host).getOrThrow()
+
+        val said = sandboxed(profile, "/usr/bin/xcrun --find clang", workspace, Profiles.environment(config, env, workspace, temp))
+
+        assertTrue(said.startsWith("exit 0: "), "xcrun finds clang: $said")
+        assertTrue("/clang" in said, "xcrun names the path of clang: $said")
+        assertTrue(temp.resolve(LOOKUP_CACHE).exists(), "xcrun keeps its lookups in the attempt's temporary folder: $said")
+    }
+
+    /**
+     * Whether `xcode-select` names a developer folder that is there. Asked with an empty environment, as the probes get
+     * none of the test JVM's: `xcode-select` and `xcrun` both read `DEVELOPER_DIR`.
+     */
+    private fun hasDeveloperTools(): Boolean {
+        val builder = ProcessBuilder("/usr/bin/xcode-select", "-p").redirectErrorStream(true)
+        builder.environment().clear()
+        val process = builder.start()
+        val said = process.inputStream.readAllBytes().decodeToString()
+        return process.waitFor(60, TimeUnit.SECONDS) && process.exitValue() == 0 && Path.of(said.trim()).exists()
+    }
+
     /**
      * What each write of [script] under the profile of [role] printed. The two folders are emptied first, and hold the
      * markers of the three caches when [present], else nothing.
@@ -206,14 +233,15 @@ class ToolCachesSeatbeltTest {
         return root.resolve("LETTER-CASE").exists()
     }
 
-    /** Runs [script] under [profile] in [cwd], straight through the sandbox; its exit code and output. */
+    /** Runs [script] under [profile] in [cwd] with only [environment], straight through the sandbox; its exit code and output. */
     private fun sandboxed(
         profile: SandboxProfile,
         script: String,
         cwd: Path,
+        environment: Map<String, String> = env,
     ): String {
         val folders = mapOf("T" to userTemp.toString(), "C" to userCache.toString())
-        val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), cwd, env + folders), profile, recordDenials = false)
+        val wrapped = sandbox.wrap(SandboxCommand(listOf("/bin/sh", "-c", script), cwd, environment + folders), profile, recordDenials = false)
         try {
             val builder =
                 ProcessBuilder(wrapped.argv)
