@@ -107,6 +107,8 @@ sandbox:
   kind: none
 ```
 
+Under `kind: none`, the other keys of `sandbox:` have no effect, and Loop runs no network proxy. Loop refuses `channel.comments: true`. Loop does not refuse auto merge. With auto merge, Loop merges code that the agent ran with your access, so keep auto merge off.
+
 For full rules on the sandbox block, the network proxy, check temporary folders, and `sandbox.env`, see [the sandbox block](self-hosting.md#the-sandbox-block), [the network allow list](self-hosting.md#the-network-allow-list), [the sandbox environment](self-hosting.md#the-sandbox-environment), and [`seatbelt` sandbox provider profile](plugins/sandbox-seatbelt.md).
 
 ## Answer mid-run approval requests

@@ -50,7 +50,7 @@ An unknown key stays allowed, for forward compatibility: `loop run` prints the w
 
 ## How it runs
 
-Each turn launches `sh -c <command>` in the workspace, in its own process group, with the turn input on stdin (see [command runner shell](../spec-decisions.md#command-runner-shell-deviation-from-101-m1-02) and [continuation](../spec-decisions.md#command-runner-continuation-extension-m1-06)). The agent env follows the shared policy: the host env minus every `$NAME` `WORKFLOW.md` references, plus `agent.env` and Loop's own variables.
+Each turn launches `sh -c <command>` in the workspace, in its own process group, with the turn input on stdin (see [command runner shell](../spec-decisions.md#command-runner-shell-deviation-from-101-m1-02) and [continuation](../spec-decisions.md#command-runner-continuation-extension-m1-06)). The agent env follows the shared policy. Of the host env, the script gets only the basic names and the names of `agent.env_allow`. Loop then adds `agent.env` and its own variables.
 
 ## Capabilities
 
