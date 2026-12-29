@@ -6,6 +6,7 @@ import loop.api.ParkedIssue
 import loop.api.RecordedEvent
 import loop.api.RunId
 import loop.core.delivery.IssueBase
+import loop.core.delivery.UnprovedCriteria
 import loop.core.events.AttemptFinished
 import loop.core.events.AttemptStarted
 import loop.core.events.CandidateSkipEnded
@@ -23,6 +24,8 @@ import loop.core.events.RunDraining
 import loop.core.events.RunnerHoldLifted
 import loop.core.events.RunnerHoldStarted
 import loop.core.events.Tracker
+import loop.core.events.TrackerAvailable
+import loop.core.events.TrackerUnavailable
 import loop.core.events.TurnStarted
 import loop.core.events.Usage
 import loop.core.orchestrator.holdsDrain
@@ -51,6 +54,18 @@ data class RuntimeSnapshot(
     val skipped: List<SkippedRow> = emptyList(),
     /** The issues whose agent asked a question by moving them to `needs_info` (Loop-535), oldest move first. */
     val asked: List<AskedRow> = emptyList(),
+    /** The trackers that do not answer the polls of the live run, the longest outage first. */
+    val silentTrackers: List<SilentTrackerRow> = emptyList(),
+)
+
+/** The latest `tracker_unavailable` of a tracker in the live run with no `tracker_available` after it. */
+data class SilentTrackerRow(
+    /** The tracker's id in `WORKFLOW.md`. */
+    val tracker: String,
+    /** The first failed poll of the outage. */
+    val since: Instant,
+    /** Why the last poll failed, one redacted line. */
+    val reason: String,
 )
 
 /**
@@ -157,6 +172,8 @@ data class WaitingRow(
     val queue: Int? = null,
     /** The core id of the issue, which `loop status` shows the identifier by (m4-47); null in a row built without it. */
     val issueId: String? = null,
+    /** The acceptance criteria that no check proves, of a result that waits for a person to approve it. */
+    val unproved: UnprovedCriteria = UnprovedCriteria.NONE,
 )
 
 /**
@@ -173,6 +190,9 @@ data class AskedRow(
     /** The core id of the issue, which `loop status` shows the identifier by. */
     val issueId: String? = null,
 )
+
+/** The kinds that start and end the outage of a tracker, see [silentTrackersOf]. */
+internal val TRACKER_OUTAGE_KINDS: Set<String> = setOf(TrackerUnavailable.name, TrackerAvailable.name)
 
 /** The event kinds [runtimeSnapshot] reads. */
 val SNAPSHOT_KINDS: Set<String> =
@@ -193,7 +213,7 @@ val SNAPSHOT_KINDS: Set<String> =
         RunDraining.name,
         CandidateSkipped.name,
         CandidateSkipEnded.name,
-    ) + DeliveryQueuePaused.QUEUE_KINDS
+    ) + DeliveryQueuePaused.QUEUE_KINDS + TRACKER_OUTAGE_KINDS
 
 /**
  * The snapshot of [events] (any kinds, every run of the project, in recording order as the store gives them), the
@@ -209,7 +229,8 @@ val SNAPSHOT_KINDS: Set<String> =
  * latest `delivery_queue_paused` has no `delivery_queue_resumed` after it. The live run drains (m4-10) once it recorded
  * `run_draining`, or while [drainAsked] says `loop drain` asked for it and the run has not noticed yet. An issue of the
  * live run is skipped (Loop-221) while its latest `candidate_skipped` names a base reason, and no attempt started and no
- * `candidate_skip_ended` was recorded since.
+ * `candidate_skip_ended` was recorded since. A tracker of the live run does not answer while its latest
+ * `tracker_unavailable` has no `tracker_available` after it.
  */
 fun runtimeSnapshot(
     events: List<RecordedEvent>,
@@ -268,7 +289,9 @@ fun runtimeSnapshot(
             .map { record ->
                 val latest = events.lastOrNull { it.kind == AttemptStarted.name && it.issueId == record.issueId }
                 val attempt = (record.attemptId ?: latest?.attemptId)?.let(numbers::get)
-                WaitingRow(record.identifier, attempt, record.reason.wire, record.since, places[record.issueId], record.issueId)
+                val approval = (record as? Wait.Approval)?.takeIf { !it.approved && !it.sentBack }
+                val unproved = approval?.unproved ?: UnprovedCriteria.NONE
+                WaitingRow(record.identifier, attempt, record.reason.wire, record.since, places[record.issueId], record.issueId, unproved)
             }
     val parkedRows =
         parked
@@ -292,6 +315,7 @@ fun runtimeSnapshot(
         liveRun?.let { drainOf(events, it, drainAsked, running, retrying, waiting, queuePause != null) },
         liveRun?.let { skippedOf(events, it) }.orEmpty(),
         askedRows,
+        liveRun?.let { silentTrackersOf(events, it) }.orEmpty(),
     )
 }
 
@@ -413,6 +437,20 @@ private fun holdOf(
     val data = latest.data
     return HoldRow(data[RunnerHoldStarted.HOLD], data[RunnerHoldStarted.PROBE_AT], data[RunnerHoldStarted.REASON])
 }
+
+/** The trackers that do not answer [liveRun]: those whose latest outage event of the run is a `tracker_unavailable`. */
+internal fun silentTrackersOf(
+    ordered: List<RecordedEvent>,
+    liveRun: RunId,
+): List<SilentTrackerRow> =
+    ordered
+        .filter { it.runId == liveRun && it.kind in TRACKER_OUTAGE_KINDS }
+        .associateBy { it.data[TrackerUnavailable.TRACKER].orEmpty() }
+        .filterValues { it.kind == TrackerUnavailable.name }
+        .map { (tracker, event) ->
+            val since = event.data[TrackerUnavailable.SINCE]?.let(Instant::parseOrNull) ?: event.ts
+            SilentTrackerRow(tracker, since, event.data[TrackerUnavailable.REASON].orEmpty())
+        }.sortedBy { it.since }
 
 /** Each attempt id with its number among its issue's attempts, counted in `attempt_started` order over every run. */
 private fun attemptNumbers(ordered: List<RecordedEvent>): Map<AttemptId, AttemptRef> {

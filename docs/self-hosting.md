@@ -147,7 +147,7 @@ Workspaces live in `workspaces/` at the repository root, which is gitignored. Th
 | `git`, `gh` | Each on the `PATH` and its version. `gh` only when the workflow has a GitHub tracker | `fail` without `git`, `warn` without `gh` |
 | `keychain:<service>` | Loop's keychain file exists, unlocks with the empty password and holds the item | `fail`, with `loop keychain init` or `loop keychain set <service>` as the fix. Off macOS a `keychain:` reference fails |
 | `$NAME` | Each variable the workflow references for a secret is set and not blank | `fail` |
-| `workflow`, `tracker <id>` | The startup checks `loop run` makes before it dispatches, through the same code, then one read only request to each tracker, its issues in its active states | `fail` with the message of the check, `warn` with the warnings of the startup checks and the unknown keys `loop run` warns about. A tracker line warns when `loop run` would skip some of those issues as `untrusted_author`, naming how many, the associations and the fixes ([an App and a private membership](github-app.md#when-something-goes-wrong)) |
+| `workflow`, `tracker <id>` | The startup checks `loop run` makes before it dispatches, through the same code, then one read only request to each tracker, its issues in its active states | `fail` with the message of the check, `warn` with the warnings of the startup checks and [the keys that Loop does not read](#keys-that-loop-does-not-read). A tracker line warns when `loop run` would skip some of those issues as `untrusted_author`, naming how many, the associations and the fixes ([an App and a private membership](github-app.md#when-something-goes-wrong)) |
 | `runner <kind> cli` | The command the runner of `runner.kind` starts, found the way the runner finds it, on the `PATH` Loop gives agents: the `PATH` of the shell that starts Loop, with the folder of the `loop` launcher first. `agent.env` cannot set `PATH`. A relative path with a `/`, which the runner resolves in each issue workspace, is not checked | `fail` when missing, with the install step as the fix. The version and sign in lines are then left out. `warn` for a relative path |
 | `runner <kind> version` | The CLI's version against the runner's pinned major, the check the runner makes at startup | `fail` on another major or a version that cannot be read. `warn` when `runners.codex.command` starts codex through a wrapper such as `npx`, whose version and sign in are not codex's |
 | `runner <kind> sign in` | Whether the CLI is signed in, by a probe that makes no model request (below). Under `sandbox.kind: seatbelt` the login of the runtime's agent home, made by `loop sign-in <runtime>`; under `none` the user's own | `fail` when not signed in, with `loop sign-in <runtime>` or the CLI's own sign in as the fix. `warn` "sign in not checked" when the CLI has no such probe or it gave no answer |
@@ -168,6 +168,18 @@ The runner lines (r1-10) come from the runner plugin, through its `RunnerProvide
 | `command` | none | none: one `ok` line, a shell command has no CLI or sign in of Loop's to check | none |
 
 A runner plugin built before r1-10 has no checks: `loop doctor` then prints one `warn` line, `runner <kind>: the runner plugin has no checks`.
+
+#### Keys that Loop does not read
+
+Loop ignores a key of `WORKFLOW.md` that it does not know. A misspelled key then has no effect: with `budgets.per_dy_usd`, there is no limit on the spend. `loop doctor` and the start of `loop run` name each such key, with its full path:
+
+```text
+budgets.per_dy_usd is not a key of budgets, Loop ignores it (did you mean per_day_usd?)
+```
+
+The keys of `budgets` come first. It is a warning, so the exit code of `loop doctor` does not change and `loop run` starts. The last line of the doctor then gives the number of warnings, and not "Every check passed". A key that you add during a run gives the same warning in the log. Some sections, such as `channel` and `sandbox`, refuse a key that they do not know.
+
+Loop gives no warning where you choose the names, such as the kinds and the variables of `agent.env`. It also gives none for the settings of a runner that `runner.kind` does not select.
 
 #### The output at a terminal and in a pipe
 
@@ -446,6 +458,20 @@ Since m4-08 a lost network costs no attempt (bl-123). When the connection drops,
 What you see: `loop status` shows `held      runner unavailable  hold=1 next_probe=... reason="..."` above the issues, `loop trace <identifier>` shows `turn_failed ... category=runner_unavailable` and `runner_hold_started`, and the human log writes one `runner unavailable, hold 1, ...` line per hold. Nothing needs doing: once the network is back the next probe succeeds.
 
 The next attempt gets the session brief in its prompt, as after a rotation, and the workspace, its commits and the progress file are where the last attempt left them. When the lost session's last occupancy was below `context.soft_limit`, the claude-code runner (`claude --resume`, m4-46), the Codex runner (`thread/resume`, bl-212) and the acp runner under `preset: agy` (`session/load`, bl-213) resume that session, so the tokens it had read are not spent again. Turn 1 of the attempt file then shows a `loop:` line naming the session it resumes, such as `loop: warning: turn 1 resumes session <id> of an earlier attempt` for claude-code. At or above the soft limit, with no occupancy report, or after a restart of `loop run`, it starts a new session, which rebuilds the context from the brief. A rotation never resumes. A runner plugin opts in by overriding `AgentRunner.resumeSession`, whose default keeps the fresh session. Details in [resume after a network hold](spec-decisions.md#resume-after-a-network-hold-extension-m4-46). A failure after an idle sleep is the same case: the Mac wakes with no network yet, the turn fails with `ENOTFOUND`, and no attempt is spent (bl-156). On 2026-11-16 a 16 minute network loss failed the attempts of bl-117 and m3-07, which is what this rule prevents. Details in [network loss](spec-decisions.md#network-loss-extension-m4-08).
+
+### A tracker that does not answer
+
+A tracker can stop answering during a run: its token expired or was revoked, the network is down, or Loop cannot read the issue folder. Loop then starts no issue of that tracker, and the issues that run or wait stay as they are. The next poll tries again, and the issues of another tracker go on.
+
+What you see:
+
+- `loop status` shows one line for each tracker, with the time of the first failed poll and the last reason: `tracker   gh does not answer  since=2026-12-29T10:02:03Z reason="The tracker answered 401: Bad credentials"`.
+- `loop status --line` ends with `, tracker gh does not answer`.
+- `loop log` shows one line when the tracker stops answering, and one when it answers again.
+- After 2 minutes and 3 failed polls, you get one notice, `tracker_unavailable`, on the `loop run` terminal and through `hooks.on_human_needed`. A shorter outage sends no notice. Loop does not post this notice on GitHub, so the GitHub App does not send it to your phone. Use the hook for that.
+- `loop run --once` names the tracker and the reason. It exits 1 when no tracker answered. When another tracker answered, it runs the issues of that one and exits 0.
+
+What to do: run `loop doctor`, which checks each tracker. When the token expired, make a new one, save it where `tracker.provider.token` reads it, and start `loop run` again. Details in [a tracker that does not answer](spec-decisions.md#a-tracker-that-does-not-answer-extension).
 
 ### Gradle daemons per Attempt
 

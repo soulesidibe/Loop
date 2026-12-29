@@ -165,7 +165,10 @@ internal abstract class InitCommandFixture {
 
     protected fun written(): String = workflow.readText()
 
-    /** The workflow, loaded with the startup checks `loop run` makes, the same [StartupChecks]; fails the test with the reason. */
+    /**
+     * The workflow, loaded with the startup checks `loop run` makes, the same [StartupChecks], with no key that Loop does
+     * not read; fails the test with the reason.
+     */
     protected fun assertLoads(
         osName: String,
         env: Map<String, String> = emptyMap(),
@@ -173,6 +176,8 @@ internal abstract class InitCommandFixture {
         val host = host(osName, env)
         val loaded = StartupChecks(host, TemplateEngine()).load(host.workflowLoader(), workflow)
         loaded.exceptionOrNull()?.let { fail("${(it as? StartupFailure)?.sentence ?: it}\n${written()}") }
+        val unread = loaded.getOrThrow().configWarnings.filter { "Loop ignores it" in it }
+        assertEquals(emptyList(), unread, written())
     }
 
     /** The `code` kind of the written workflow, once it passed the startup checks on macOS. */

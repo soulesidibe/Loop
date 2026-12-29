@@ -70,10 +70,10 @@ data class WorkflowFile(
      */
     val trackerSettings: Any? = null,
     /**
-     * m3-05: one warning per key of a selected plugin's section that its profile does not list, `tracker.provider`
-     * and `runners.<section>`, without a final period. Unknown keys stay allowed, for forward compatibility. Since
-     * m4-24 also one line per `resources:` kind no resource plugin serves, a plain lock, and per unknown key of a
-     * resource entry.
+     * m3-05: one warning per key Loop does not read, without a final period, those of `budgets` first: a key of the
+     * front matter the loader never asks for ([AskedKeys]), and one the profile of a plugin does not list,
+     * `tracker.provider` and `runners.<section>`. Unknown keys stay allowed, for forward compatibility. Since m4-24 also
+     * one line per `resources:` kind no resource plugin serves, a plain lock.
      */
     val configWarnings: List<String> = emptyList(),
     /**
@@ -165,7 +165,7 @@ fun workflowHash(text: String): String =
 
 /**
  * Reads a `WORKFLOW.md` per spec 5.2: optional front matter between `---`
- * lines, the rest is the trimmed prompt body. Unknown keys are ignored.
+ * lines, the rest is the trimmed prompt body. Unknown keys are ignored, with a warning each.
  * Relative paths resolve against the folder of the file. A path value that is
  * exactly `$NAME` reads `NAME` from [env] first (spec 6.1, plan D3).
  * `tracker.kind` selects a tracker plugin through [trackerCheck], which reads its own `tracker.provider` (bl-23, m3-05).
@@ -205,6 +205,8 @@ class WorkflowLoader(
     /** m5-18: whether a sandbox plugin serves the `sandbox.kind` of a workflow; [SandboxCheck.NONE] sees no plugin. */
     private val sandboxCheck: SandboxCheck = SandboxCheck.NONE,
 ) {
+    private val asked = AskedKeys()
+
     fun load(path: Path): Result<WorkflowFile> = readSource(path).fold(onSuccess = ::parse, onFailure = { Result.failure(it) })
 
     /** The text of the file at [path], with no parsing; fails with [WorkflowError.MissingFile]. */
@@ -265,6 +267,15 @@ class WorkflowLoader(
     ): WorkflowFile {
         val (frontMatter, body) = split(text)
         val config = parseFrontMatter(frontMatter)
+        return asked.during(config) { read(file, text, body, config) }
+    }
+
+    private fun read(
+        file: Path,
+        text: String,
+        body: String,
+        config: YamlMap?,
+    ): WorkflowFile {
         val folder = file.parent
         val envRefs = mutableListOf<EnvRef>()
         val deferred = mutableListOf<DeferredSecret>()
@@ -309,6 +320,12 @@ class WorkflowLoader(
                 }
         }
         runnerCheck?.problem(runner)?.let { throw WorkflowError.InvalidConfig(it) }
+        runnerCheck?.sections()?.let { known ->
+            configWarnings +=
+                runner.sections.keys
+                    .filter { it !in known }
+                    .map { unreadKeyWarning("runners", it, "runners", known) }
+        }
 
         val exporters =
             config
@@ -379,6 +396,7 @@ class WorkflowLoader(
                     ?.merge
                     ?.ci,
             )?.let { configWarnings += it }
+        val unread = asked.warnings(config)
         return WorkflowFile(
             path = file,
             trackerKind = tracker.kind,
@@ -417,7 +435,7 @@ class WorkflowLoader(
             sourceHash = workflowHash(text),
             sourceText = text,
             trackerSettings = tracker.settings,
-            configWarnings = configWarnings.toList(),
+            configWarnings = unread.budgets + configWarnings + unread.others,
             deferredSecrets = deferred.toList(),
             trackerId = tracker.id,
             extraTrackers = extraTrackers,
@@ -625,7 +643,7 @@ class WorkflowLoader(
         deferred: MutableList<DeferredSecret>,
         keychainRefs: KeychainRefs,
     ): KindsConfig? {
-        val entry = config?.entries?.entries?.firstOrNull { it.key.content == "kinds" } ?: return null
+        val entry = config.entryOf("kinds") ?: return null
         val kinds =
             when (val node = entry.value) {
                 is YamlNull -> null
@@ -669,12 +687,7 @@ class WorkflowLoader(
         val verify = kind.child("verify", "$kindKey.verify") ?: throw WorkflowError.InvalidConfig("$kindKey.verify is required")
         val guards = parseGuards(kindKey, verify)
         val listed =
-            when (
-                val node =
-                    verify.entries.entries
-                        .firstOrNull { it.key.content == "checks" }
-                        ?.value
-            ) {
+            when (val node = verify.entryOf("checks")?.value) {
                 null, is YamlNull -> throw WorkflowError.InvalidConfig("$kindKey.verify.checks is required")
                 is YamlList ->
                     node.items
@@ -924,7 +937,7 @@ class WorkflowLoader(
         trackerIds: List<String>,
     ): KindMatch? {
         val name = "$kindKey.match"
-        val entry = kind?.entries?.entries?.firstOrNull { it.key.content == "match" } ?: return null
+        val entry = kind.entryOf("match") ?: return null
         val match = entry.value as? YamlMap ?: throw WorkflowError.InvalidConfig("$name must be a map")
         match.entries.keys
             .map { it.content }
@@ -966,7 +979,7 @@ class WorkflowLoader(
         guards: GuardsConfig?,
     ): List<CheckConfig> {
         val name = "$kindKey.verify.holdout"
-        val entry = verify.entries.entries.firstOrNull { it.key.content == "holdout" } ?: return emptyList()
+        val entry = verify.entryOf("holdout") ?: return emptyList()
         val list = entry.value as? YamlList ?: throw WorkflowError.InvalidConfig("$name must be a list")
         return list.items.mapIndexed { index, item ->
             parseCheck(kindKey, "$name[$index]", item, guards).also {
@@ -1136,7 +1149,7 @@ class WorkflowLoader(
         kindKey: String,
         code: YamlMap?,
     ): ReadyConfig? {
-        val entry = code?.entries?.entries?.firstOrNull { it.key.content == "ready" } ?: return null
+        val entry = code.entryOf("ready") ?: return null
         val ready = entry.value as? YamlMap ?: throw WorkflowError.InvalidConfig("$kindKey.ready must be a map")
         val name = "$kindKey.ready.require_sections"
         val sections = ready.strings(name, "require_sections") ?: throw WorkflowError.InvalidConfig("$name is required")
@@ -1157,7 +1170,7 @@ class WorkflowLoader(
         keychainRefs: KeychainRefs,
         deliverable: KindDeliverable,
     ): DeliveryConfig {
-        val entry = code?.entries?.entries?.firstOrNull { it.key.content == "delivery" } ?: return DeliveryConfig()
+        val entry = code.entryOf("delivery") ?: return DeliveryConfig()
         val delivery = entry.value as? YamlMap ?: throw WorkflowError.InvalidConfig("$kindKey.delivery must be a map")
         val pullRequest = parsePullRequest(kindKey, delivery, trackerKind, deferred, keychainRefs)
         val moveTo = parseOnDelivered(kindKey, delivery)
@@ -1293,7 +1306,7 @@ class WorkflowLoader(
         key: String,
         name: String,
     ): YamlMap? {
-        val entry = entries.entries.firstOrNull { it.key.content == key } ?: return null
+        val entry = entryOf(key) ?: return null
         return entry.value as? YamlMap ?: throw WorkflowError.InvalidConfig("$name must be a map")
     }
 
@@ -1317,7 +1330,7 @@ class WorkflowLoader(
         delivery: YamlMap,
     ): OnDeliveredMove? {
         val prefix = "$kindKey.delivery.on_delivered"
-        val entry = delivery.entries.entries.firstOrNull { it.key.content == "on_delivered" } ?: return null
+        val entry = delivery.entryOf("on_delivered") ?: return null
         val onDelivered = entry.value as? YamlMap ?: throw WorkflowError.InvalidConfig("$prefix must be a map")
         val name = "$prefix.move_to"
         val byTracker = onDelivered.node("move_to") as? YamlMap
@@ -1356,7 +1369,7 @@ class WorkflowLoader(
         pullRequest: YamlMap,
     ): MergeConfig? {
         val prefix = "$kindKey.delivery.pull_request.merge"
-        val entry = pullRequest.entries.entries.firstOrNull { it.key.content == "merge" } ?: return null
+        val entry = pullRequest.entryOf("merge") ?: return null
         val merge = entry.value as? YamlMap ?: throw WorkflowError.InvalidConfig("$prefix must be a map")
         val method =
             merge.string("$prefix.method", "method")?.let { written ->
@@ -1405,7 +1418,7 @@ class WorkflowLoader(
         keychainRefs: KeychainRefs,
     ): PullRequestConfig? {
         val prefix = "$kindKey.delivery.pull_request"
-        val entry = delivery.entries.entries.firstOrNull { it.key.content == "pull_request" } ?: return null
+        val entry = delivery.entryOf("pull_request") ?: return null
         val pullRequest = entry.value as? YamlMap ?: throw WorkflowError.InvalidConfig("$prefix must be a map")
         val files = trackerKind == FILES_TRACKER
         val repo =
@@ -1474,10 +1487,7 @@ class WorkflowLoader(
         pullRequest: YamlMap,
     ): Map<String, String> {
         val name = "$prefix.milestone_bases"
-        val node =
-            pullRequest.entries.entries
-                .firstOrNull { it.key.content == "milestone_bases" }
-                ?.value
+        val node = pullRequest.entryOf("milestone_bases")?.value
         val map =
             when (node) {
                 null, is YamlNull -> return emptyMap()
@@ -2032,13 +2042,13 @@ class WorkflowLoader(
         return folder.resolve(expanded).toAbsolutePath().normalize()
     }
 
-    private fun YamlMap?.node(key: String): YamlNode? =
-        this
-            ?.entries
-            ?.entries
-            ?.firstOrNull { it.key.content == key }
-            ?.value
-            ?.takeUnless { it is YamlNull }
+    /** The entry of [key] as written, null when absent. Every read of a key goes through here, so [asked] knows it. */
+    private fun YamlMap?.entryOf(key: String): Map.Entry<YamlScalar, YamlNode>? {
+        asked.ask(this, key)
+        return this?.entries?.entries?.firstOrNull { it.key.content == key }
+    }
+
+    private fun YamlMap?.node(key: String): YamlNode? = entryOf(key)?.value?.takeUnless { it is YamlNull }
 
     private fun YamlMap?.child(
         key: String,

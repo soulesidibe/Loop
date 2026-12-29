@@ -48,7 +48,10 @@ class ApproveCommandTest {
     private val inAttempt = mapOf("LOOP_ATTEMPT_ID" to "attempt-1")
 
     /** Loop mode with a check the default agent passes (it writes hello.txt), delivery as [delivery]. */
-    private fun loopMode(delivery: String? = "{ policy: human }") {
+    private fun loopMode(
+        delivery: String? = "{ policy: human }",
+        checks: String = "        - { type: command, run: \"test -f hello.txt\" }",
+    ) {
         val line = delivery?.let { "\n|    delivery: $it" }.orEmpty()
         fixture.writeWorkflow(
             extra =
@@ -59,8 +62,7 @@ class ApproveCommandTest {
                 |  code:$line
                 |    verify:
                 |      checks:
-                |        - { type: command, run: "test -f hello.txt" }
-                """.trimMargin(),
+                """.trimMargin() + "\n" + checks,
         )
     }
 
@@ -250,6 +252,59 @@ class ApproveCommandTest {
         val line = status.stdout.lines().singleOrNull { it.startsWith("waiting") } ?: fail("no waiting line\n$status")
         assertContains(line, "reason=approval")
         assertTrue(trace("t-1").any { "approval_requested" in it && "to=review" in it })
+    }
+
+    @Test
+    fun `the evidence summary, loop status and loop approve name each criterion that no check proves`() {
+        UnixSockets.assumeConnect()
+        val file =
+            fixture.issue(
+                "t-1",
+                criteria = "- [ ] `test -f hello.txt` passes.\n- [ ] Ask @acme/admins\u001b[2J.\n- [ ] `MathTest` passes.",
+            )
+        loopMode(checks = "        - { type: acceptance_commands }")
+
+        val run = runOnce()
+
+        val said = "2 acceptance criteria have no command, so no check proves them"
+        assertContains(run.stderr, "a verified result waits for approval to move to review, $said")
+        val text = file.readText()
+        assertContains(text, ": every check passed, but $said.")
+        assertContains(text, "- ` Ask @acme/admins [2J. `")
+        assertContains(text, "- ` 'MathTest' passes. `")
+
+        val status = fixture.inProcess("status", fixture.workflow.toString())
+        val lines = status.stdout.lines()
+        val at = lines.indexOfFirst { it.startsWith("waiting") }
+        val listed = listOf("$said, judge them yourself:", "- Ask @acme/admins [2J.", "- `MathTest` passes.")
+        assertEquals(listed, lines.subList(at + 1, at + 4).map { it.trim() }, status.toString())
+
+        val approved = approve()
+        assertEquals(0, approved.exitCode, approved.toString())
+        val shown = approved.stdout.trim().lines()
+        assertEquals(listed, shown.takeLast(3), approved.toString())
+
+        // Approved, it waits for Loop, so there is nothing left to judge.
+        assertFalse(said in fixture.inProcess("status", fixture.workflow.toString()).stdout)
+    }
+
+    @Test
+    fun `a wait that an older Loop stored with no criterion is shown and approved`() {
+        UnixSockets.assumeConnect()
+        fixture.issue("t-1", criteria = "- [ ] `test -f hello.txt` passes.\n- [ ] A human reads it.")
+        loopMode(checks = "        - { type: acceptance_commands }")
+        runOnce()
+        fixture.update("UPDATE waiting_issues SET data = json_remove(data, '$.unproved_criteria', '$.judgment_calls')")
+
+        val status = fixture.inProcess("status", fixture.workflow.toString())
+        assertEquals(0, status.exitCode, status.toString())
+        assertContains(status.stdout, "reason=approval")
+        assertFalse("acceptance criteri" in status.stdout, status.toString())
+
+        val approved = approve()
+        assertEquals(0, approved.exitCode, approved.toString())
+        val shown = approved.stdout.trim().lines()
+        assertEquals(2, shown.size, approved.toString())
     }
 
     @Test

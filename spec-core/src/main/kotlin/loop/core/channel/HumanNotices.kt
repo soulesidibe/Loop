@@ -199,6 +199,20 @@ class HumanNotices(
         tell(park.issueId, park.identifier, event, reason, url = null, at = park.parkedAt)
     }
 
+    /**
+     * Tells the human that [tracker] has not answered since [since], for [reason]. Called once per outage. It is about no
+     * issue, so its events are of the run, and it never goes through a tracker: only the channel and the hook tell it.
+     */
+    suspend fun trackerUnavailable(
+        tracker: String,
+        reason: String,
+        since: Instant,
+    ) {
+        val said = redact("no answer since ${since.toString().take(SECONDS)}Z: $reason")
+        val notice = HumanNotice(tracker, "tracker $tracker", HumanEvent.TrackerUnavailable, said, url = null, at = since)
+        deliver(notice, issueId = null, identifier = null, settings())
+    }
+
     private suspend fun tell(
         issueId: String,
         identifier: String,
@@ -210,6 +224,16 @@ class HumanNotices(
     ) {
         val settings = settings()
         val notice = HumanNotice(issueId, settings.display.name(issueId, identifier), event, redact(reason), url?.let(redact), at, request)
+        deliver(notice, issueId, identifier, settings)
+    }
+
+    /** Sends [notice] through the channel and the hook, recorded on the issue [issueId], or on the run when it is null. */
+    private suspend fun deliver(
+        notice: HumanNotice,
+        issueId: String?,
+        identifier: String?,
+        settings: NoticeSettings,
+    ) {
         val channelError =
             try {
                 channel.notify(notice).exceptionOrNull()
@@ -224,7 +248,7 @@ class HumanNotices(
             identifier,
             HumanNotified,
             listOfNotNull(
-                HumanNotified.EVENT to event.wire,
+                HumanNotified.EVENT to notice.event.wire,
                 HumanNotified.CHANNEL to settings.channel,
                 HumanNotified.REASON to notice.reason.take(REASON_MAX),
                 notice.url?.let { HumanNotified.URL to it },
@@ -232,7 +256,7 @@ class HumanNotices(
                 channelError?.let { HumanNotified.CHANNEL_ERROR to it.take(REASON_MAX) },
             ).toMap(),
         )
-        settings.hook?.takeIf { it.isNotBlank() }?.let { runHook(it, notice, identifier, settings) }
+        settings.hook?.takeIf { it.isNotBlank() }?.let { runHook(it, notice, issueId, identifier, settings) }
     }
 
     /**
@@ -245,11 +269,12 @@ class HumanNotices(
     private suspend fun runHook(
         script: String,
         notice: HumanNotice,
-        identifier: String,
+        issueId: String?,
+        identifier: String?,
         settings: NoticeSettings,
     ) {
         val hook = HookName.ON_HUMAN_NEEDED
-        val listener = recorder.hookListener(notice.issueId, identifier)
+        val listener = recorder.hookListener(issueId, identifier)
         var file: Path? = null
         val result =
             try {
@@ -280,7 +305,7 @@ class HumanNotices(
         listener.finished(script, result)
         val reason = result.reason ?: return
         recorder.record(
-            notice.issueId,
+            issueId,
             identifier,
             HookFailed,
             listOfNotNull(
@@ -298,6 +323,9 @@ class HumanNotices(
 
         /** The characters of a reason kept in an event. */
         private const val REASON_MAX = 500
+
+        /** The characters of an instant up to its seconds. */
+        private const val SECONDS = 19
 
         /** The key of the notice of a wait or a park: the issue, the reason and when it started. */
         fun key(
@@ -359,26 +387,29 @@ data class NoticeSettings(
     val envAllow: Set<String> = emptySet(),
 )
 
-/** Records what the notices did (m4-30): the events, the runs of the hook and the warnings, in the caller's run. */
+/**
+ * Records what the notices did (m4-30): the events, the runs of the hook and the warnings, in the caller's run. A notice
+ * about no issue, such as one about a tracker, has a null issue id and identifier.
+ */
 interface NoticeRecorder {
     /** Records a [definition] event about the issue [issueId]; a failure is the recorder's to log. */
     suspend fun record(
-        issueId: String,
-        identifier: String,
+        issueId: String?,
+        identifier: String?,
         definition: EventDefinition,
         data: Map<String, String>,
     )
 
     /** The listener of a run of `hooks.on_human_needed` about the issue [issueId], which records its `hook_finished`. */
     fun hookListener(
-        issueId: String,
-        identifier: String,
+        issueId: String?,
+        identifier: String?,
     ): HookListener
 
     /** Logs [reason] at warn about the issue [issueId]. */
     suspend fun warn(
-        issueId: String,
-        identifier: String,
+        issueId: String?,
+        identifier: String?,
         reason: String,
     )
 }

@@ -20,6 +20,7 @@ import loop.core.delivery.DeliveryFacts
 import loop.core.delivery.DeliveryOutcome
 import loop.core.delivery.EvidenceSummary
 import loop.core.delivery.PullRequestDelivery
+import loop.core.delivery.UnprovedCriteria
 import loop.core.events.AcceptanceCommands
 import loop.core.events.AcceptanceCommandsChanged
 import loop.core.events.AcceptanceCommandsEmpty
@@ -155,8 +156,8 @@ class Verification(
     private var refusal: String? = null
     private var prepared = false
 
-    /** The number of judgment calls of the last [verify], for the pull request body (m2-25). */
-    private var judgmentCallCount = 0
+    /** The judgment calls of the last [verify], for the evidence summary, the approval wait and the pull request body (m2-25). */
+    private var unproved = UnprovedCriteria.NONE
 
     /**
      * The checks listed in config order: `acceptance_commands` stands for one `command` check per command of
@@ -342,7 +343,7 @@ class Verification(
         // m2-09: a refused list uses nothing of the criteria. bl-32: a diff_policy only run reads none of them.
         val read = criteria?.takeIf { refusal == null && !diffPolicyOnly }
         val judgmentCalls = read.orEmpty().judgmentCalls
-        judgmentCallCount = judgmentCalls.size
+        unproved = UnprovedCriteria.of(judgmentCalls, redactor::redact)
         if (judgmentCalls.isNotEmpty()) saveJudgmentCalls(judgmentCalls, fingerprint)
         if (read != null && read.commands.isEmpty()) {
             // A typo such as `pass` for `passes` leaves no command: say so, with what was read instead.
@@ -799,7 +800,7 @@ class Verification(
                 attemptId = attemptId?.value,
                 fingerprint = verifiedFingerprint,
                 checks = EvidenceSummary.lines(passed.toList()),
-                judgmentCalls = judgmentCallCount,
+                unproved = unproved,
                 workspaceKey = NamespacedId.workspaceKey(issueId, identifier, workflow.trackerId).value,
                 commented = null,
             )
@@ -994,7 +995,7 @@ class Verification(
                 to = to,
                 fingerprint = verifiedFingerprint,
                 checks = checks,
-                judgmentCalls = judgmentCallCount.takeIf { keepEvidence },
+                judgmentCalls = unproved.count.takeIf { keepEvidence || it > 0 },
                 approvedBy = approvedBy,
                 approvedAt = approvedBy?.let { clock.now() },
                 pullRequest = pullRequest,
@@ -1008,9 +1009,11 @@ class Verification(
                         ?.pullRequest
                         ?.base,
                 diff = diff,
+                unproved = unproved.texts,
             )
+        val limit = if (unproved.count == 0) "" else ", ${unproved.sentence}"
         // m4-30: an unapproved wait tells the human once, its notice key saved with it.
-        host.startApprovalWait(anchor?.let(wait::anchored) ?: wait, "a verified result waits for approval to move to $to")
+        host.startApprovalWait(anchor?.let(wait::anchored) ?: wait, "a verified result waits for approval to move to $to$limit")
     }
 
     /**
@@ -1041,7 +1044,18 @@ class Verification(
         val approveAs =
             EvidenceSummary.approveAs(workflow.config.sandbox, IssueIdDisplay.of(workflow.trackers), issueId, identifier)
         val summary =
-            EvidenceSummary.text(identifier, attempt, to, verifiedFingerprint, passed.toList(), notes, policy, location, approveAs)
+            EvidenceSummary.text(
+                identifier,
+                attempt,
+                to,
+                verifiedFingerprint,
+                passed.toList(),
+                notes,
+                policy,
+                location,
+                approveAs,
+                unproved,
+            )
         // op-07: mentioned only when the tracker posts as a GitHub App, so GitHub notifies them.
         val approvers =
             workflow.config.channel.approvers

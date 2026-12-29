@@ -28,6 +28,9 @@ fun interface RunnerCheck {
      * section against it before it asks [problem].
      */
     fun profile(kind: String): RunnerProfile? = null
+
+    /** The key under `runners` of every runner plugin found, null when the host does not say: no section is then unknown. */
+    fun sections(): List<String>? = null
 }
 
 /** The runner plugin's [profile] and the key of its [section] under `runners` (m3-05). */

@@ -124,6 +124,7 @@ class MachineView(
                 requests = counts.sumOf { it.requests },
                 usd = counts.sumOf { it.usd },
                 budgetUsd = machine?.perDayUsd,
+                silentTrackers = counts.flatMap { it.silentTrackers },
             )
         }
 

@@ -1709,4 +1709,40 @@ class StatusCommandTest {
             (model?.let { "no window for $it in context.windows or from its runner" } ?: "the runner named no model") +
                 ", so the soft and hard limits do not hold for this session"
     }
+
+    @Test
+    fun `a tracker that does not answer the live run prints one line with its last reason and since when`() {
+        fun outage(
+            kind: String,
+            data: Map<String, String>,
+        ): RecordedEvent {
+            val recorded = event(kind, "-", null, "2026-11-11T10:04:50Z", data = mapOf("tracker" to "gh") + data)
+            return recorded.copy(issueId = null, issueIdentifier = null)
+        }
+        val since = mapOf("since" to "2026-11-11T10:00:00.123Z")
+        fixture.seed(
+            outage("tracker_unavailable", since + ("reason" to "no network")),
+            outage("tracker_unavailable", since + mapOf("reason" to "The tracker answered 401: Bad credentials", "changed" to "true")),
+        )
+        val shown = {
+            val result = fixture.inProcess("status", fixture.workflow.toString())
+            result.stdout
+                .trimEnd()
+                .lines()
+                .drop(4)
+        }
+        val lock = holdRunFile()
+        try {
+            assertEquals(
+                listOf(
+                    "tracker   gh does not answer  since=2026-11-11T10:00:00Z reason=\"The tracker answered 401: Bad credentials\"",
+                ),
+                shown(),
+            )
+            fixture.seed(outage("tracker_available", mapOf("down_ms" to "60000")))
+            assertEquals(listOf("Nothing running, retrying, waiting or parked."), shown())
+        } finally {
+            lock.release()
+        }
+    }
 }

@@ -49,6 +49,37 @@ class EvidenceSummaryTest {
     }
 
     @Test
+    fun `the summary names each criterion that no check proves, before it says how to approve`() {
+        val text =
+            EvidenceSummary.text(
+                "t-1",
+                attempt,
+                "review",
+                "unknown",
+                listOf(EvidenceSummary.Check(0, "true", 0, 1, false, null)),
+                unproved = UnprovedCriteria.of(listOf("The copy is clear.", "Ask @acme/admins.")) { it },
+            )
+
+        assertEquals(
+            """
+            |Loop verified the result of attempt 0f3c9a2e: every check passed, but 2 acceptance criteria have no command, so no check proves them.
+            |
+            |Fingerprint: unknown
+            |Checks:
+            |- check 0, true: passed with exit code 0 in 1ms, no evidence saved
+            |
+            |For you to judge:
+            |- ` The copy is clear. `
+            |- ` Ask @acme/admins. `
+            |
+            |The delivery policy is human: t-1 moves to review once an operator approves it.
+            |`loop show $attempt --evidence --check <n>` prints the evidence of check n.
+            """.trimMargin(),
+            text,
+        )
+    }
+
+    @Test
     fun `the summary names where the result is before the approval line (Loop-513)`() {
         val location = EvidenceSummary.location(Path.of("/ws/t-1"), "loop/t-1")
         val text =

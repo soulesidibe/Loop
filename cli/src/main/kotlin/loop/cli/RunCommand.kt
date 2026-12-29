@@ -105,7 +105,8 @@ import kotlin.time.Duration
  * `loop run [path-to-WORKFLOW.md] [--once]` (plan D15). A daemon until SIGINT or
  * SIGTERM, which cancel the running attempt and kill its process tree. `--once`
  * runs one tick, waits for its attempts and prints the summary of plan U3.
- * Exits nonzero only when startup fails, never for an attempt's outcome. A daemon
+ * Exits nonzero only when startup fails or, with `--once`, when no tracker answered,
+ * never for an attempt's outcome. A daemon
  * stopped by a signal or `loop stop` exits 0 once it unwound in time (m1-34), and one
  * that drained after `loop drain` ends by itself with 0 (m4-10).
  */
@@ -754,7 +755,7 @@ class RunCommand(
                     runLock.release()
                 }
             }
-            var broken = 0
+            var onceFailed = false
             // The store closes inside untilSignal, so the shutdown hook waits for it.
             untilSignal(log, context, redactor, onEnd, keepAwake::close) {
                 store.use {
@@ -789,7 +790,7 @@ class RunCommand(
                                         val tick = orchestrator.tick()
                                         // Loop-512: what comes next for an attempt with no handoff, null when unreadable.
                                         val parked = store.list(projectId).getOrNull()?.mapTo(HashSet()) { it.issueId }
-                                        broken = printSummary(tick, guardWorkflow.get(), parked, redactor)
+                                        onceFailed = printSummary(tick, guardWorkflow.get(), parked, redactor)
                                     } else {
                                         orchestrator.runUntilCancelled()
                                         // m4-10: the daemon returns only once it drained after `loop drain`.
@@ -822,8 +823,9 @@ class RunCommand(
                     }
                 }
             }
-            // An attempt that broke on an internal error is a failure of Loop, not an attempt outcome.
-            if (broken > 0) throw ProgramResult(EXIT_INTERNAL_ERROR)
+            // An attempt that broke on an internal error is a failure of Loop, not an attempt outcome. A poll that no
+            // tracker answered did not do what was asked, so a script that runs `--once` can see it.
+            if (onceFailed) throw ProgramResult(EXIT_INTERNAL_ERROR)
         } finally {
             brokerSocket.close()
             approvalNotices.cancel()
@@ -1034,18 +1036,18 @@ class RunCommand(
 
     /**
      * Prints the `--once` summary, see [onceSummaryLines].
-     * Returns the number of attempts that broke on an internal error, which makes `--once` exit nonzero.
+     * Returns true when an attempt broke on an internal error or no tracker answered, which makes `--once` exit nonzero.
      */
     private fun printSummary(
         result: TickResult,
         workflow: WorkflowFile,
         parked: Set<String>?,
         redactor: Redactor,
-    ): Int {
+    ): Boolean {
         // Loop-536: the next lines name the workflow file only when the run was given one other than the default.
         val path = workflowPath?.takeIf { it != DEFAULT_WORKFLOW }
         onceSummaryLines(result, workflow.trackers, parked, path, redactor::redact).forEach { echo(it) }
-        return result.brokenAttempts
+        return result.brokenAttempts > 0 || result.noTrackerAnswered
     }
 
     /** A startup warning, [message] without its final period. */

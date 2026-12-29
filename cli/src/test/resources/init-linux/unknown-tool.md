@@ -20,6 +20,13 @@ agent:
   # One agent at a time to start with, ten turns per attempt.
   max_concurrent_agents: 1
   max_turns: 10
+# Limits on what the agents spend. At 80 percent Loop warns. Past the limit, it parks the issue. To set a limit,
+# remove the # before budgets: and before the limit. A dollar limit holds only with the claude-code runner, the only
+# one that reports its cost.
+#budgets:
+#  per_issue_tokens: 20000000
+#  per_day_tokens: 100000000
+#  per_day_usd: 20
 runner:
   kind: claude-code
 runners:

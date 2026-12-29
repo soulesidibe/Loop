@@ -9,6 +9,7 @@ import loop.api.WaitDecision
 import loop.api.WaitReason
 import loop.api.WaitingIssue
 import loop.api.WaitingIssues
+import loop.core.delivery.UnprovedCriteria
 import loop.core.orchestrator.FakeWaitingIssues
 import loop.core.orchestrator.issue
 import loop.core.reactions.Reactions
@@ -279,6 +280,36 @@ class WaitsTest {
         val again = approval.unapproved().unapproved()
         assertEquals("2", again.toRecord().data[WaitKeys.ANCHOR_ROUND])
         assertFalse(approval.unapproved().approved)
+    }
+
+    @Test
+    fun `an approval record of an older Loop has the number of its unproved criteria and no text, or neither`() {
+        val counted = assertIs<Wait.Approval>(Wait.of(record(WaitReason.Approval, approvalData)))
+        assertEquals(UnprovedCriteria(2, emptyList()), counted.unproved)
+        val bare = assertIs<Wait.Approval>(Wait.of(record(WaitReason.Approval, mapOf("to" to "review"))))
+        assertEquals(UnprovedCriteria.NONE, bare.unproved)
+    }
+
+    @Test
+    fun `an approval wait keeps the text of its unproved criteria in the store, through a refused merge too`() {
+        val texts = listOf("The copy is clear.", "A human reads it.")
+        val wait =
+            Wait.approval(
+                project,
+                "id-1",
+                "t-1",
+                AttemptId("a1"),
+                RunId("r1"),
+                since,
+                "review",
+                "git:abc:e:e",
+                judgmentCalls = 2,
+                unproved = texts,
+            )
+        assertEquals("The copy is clear.\nA human reads it.", wait.toRecord().data["unproved_criteria"])
+        assertEquals(UnprovedCriteria(2, texts), assertIs<Wait.Approval>(Wait.of(wait.toRecord())).unproved)
+        val refused = wait.merging(7, "https://github.com/acme/widgets/pull/7", later).refused(later)
+        assertEquals(UnprovedCriteria(2, texts), refused.unproved)
     }
 
     @Test

@@ -5,6 +5,7 @@ import loop.api.LoopMarker
 import loop.api.PostedComment
 import loop.api.ReadComment
 import loop.api.ThreadComment
+import loop.core.delivery.EvidenceSummary
 import loop.core.events.CommentAnchorFailed
 import loop.core.events.CommentIgnored
 import loop.core.events.Comments
@@ -676,7 +677,7 @@ class CommentApprovals(
                 wait.fingerprint?.let { appendLine("Fingerprint: $it") }
                 appendLine("Checks:")
                 checks.forEach { appendLine(it) }
-                append("Judgment calls left to a human: ${wait.judgmentCalls}")
+                append(EvidenceSummary.judgmentCalls(wait.unproved).joinToString("\n"))
             }
         }
     }

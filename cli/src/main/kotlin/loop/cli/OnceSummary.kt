@@ -34,6 +34,9 @@ private const val WAITING_ASK = "waiting_ask"
  * handed off and what Loop does next, read from [parked], the ids of the parked issues (null when they could not be read).
  * Loop-535: an attempt that moved its issue to `needs_info` asked a question. It is not counted as succeeded either, and
  * its line says where the question is and what to do once it is answered.
+ *
+ * A tracker that did not answer is named first, with the reason. When none answered, no line says that no issue is
+ * eligible, since Loop read none.
  */
 internal fun onceSummaryLines(
     result: TickResult,
@@ -45,6 +48,11 @@ internal fun onceSummaryLines(
     val attempts = result.attempts
     val broken = result.brokenAttempts
     val lines = mutableListOf<String>()
+    result.silentTrackers.forEach { (tracker, reason) -> lines += redact("Tracker $tracker does not answer: $reason.") }
+    if (result.noTrackerAnswered) {
+        lines += "No issue was read. Run loop doctor to check ${if (result.silentTrackers.size == 1) "the tracker" else "the trackers"}."
+        return lines
+    }
     if (broken > 0) {
         lines += "$broken ${if (broken == 1) "attempt" else "attempts"} broke on an internal error, see the log above."
     }

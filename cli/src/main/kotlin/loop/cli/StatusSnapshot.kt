@@ -31,7 +31,17 @@ internal data class StatusSnapshot(
     @SerialName("spend_usd") val spendUsd: Double?,
     @SerialName("budget_usd") val budgetUsd: Double?,
     val line: String,
-)
+    /** The trackers that do not answer the run, left out of the file when every tracker answers. */
+    @SerialName("silent_trackers") val silentTrackers: List<SilentTracker> = emptyList(),
+) {
+    /** A tracker that has not answered since [since], ISO 8601, and why its last poll failed. */
+    @Serializable
+    data class SilentTracker(
+        val tracker: String,
+        val since: String,
+        val reason: String,
+    )
+}
 
 /**
  * The status snapshot file of one project's run (op-15). [write] replaces it through a temporary file of the same
@@ -66,6 +76,8 @@ internal object StatusSnapshots {
             spendUsd = counts.usd.takeIf { it.isFinite() },
             budgetUsd = counts.budgetUsd?.takeIf { it.isFinite() },
             line = redact(counts.line()),
+            silentTrackers =
+                counts.silentTrackers.map { StatusSnapshot.SilentTracker(it.tracker, it.since.toString(), redact(it.reason)) },
         )
 
     /** Replaces [file] with [snapshot], atomically. */

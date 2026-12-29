@@ -428,4 +428,31 @@ class RuntimeSnapshotTest {
         assertFalse(stillAsks(tracked("todo", "ready-for-agent"), files), "sent back, Loop dispatches it again")
         assertFalse(stillAsks(tracked("open", "ready-for-agent", "needs-info"), github), "sent back with the label left")
     }
+
+    @Test
+    fun `a tracker does not answer while the live run's latest event of it is tracker_unavailable`() {
+        fun outage(
+            kind: String,
+            tracker: String,
+            reason: String = "refused",
+            run: RunId = live,
+        ) = event(kind, "-", run = run, data = mapOf("tracker" to tracker, "since" to "2026-11-11T09:00:00Z", "reason" to reason))
+            .copy(issueId = null, issueIdentifier = null)
+
+        val events =
+            listOf(
+                outage("tracker_unavailable", "old", run = old),
+                outage("tracker_unavailable", "gh"),
+                outage("tracker_unavailable", "files"),
+                outage("tracker_unavailable", "gh", reason = "no network"),
+                outage("tracker_available", "files"),
+            )
+
+        val since = Instant.parse("2026-11-11T09:00:00Z")
+        assertEquals(
+            listOf(SilentTrackerRow("gh", since, "no network")),
+            runtimeSnapshot(events, live, emptyList()).silentTrackers,
+        )
+        assertEquals(emptyList(), runtimeSnapshot(events, null, emptyList()).silentTrackers, "no live run")
+    }
 }
