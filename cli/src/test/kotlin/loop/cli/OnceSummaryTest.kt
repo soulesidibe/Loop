@@ -271,4 +271,25 @@ class OnceSummaryTest {
     fun `a poll with no left out reasons keeps the plain line`() {
         assertEquals(listOf("No eligible issue."), idle(0, null))
     }
+
+    @Test
+    fun `a tracker that did not answer is named with its reason, and with no answer at all no issue is said to be missing`() {
+        val refused = mapOf("gh" to "The tracker answered 401: Bad credentials")
+        val one = TickResult(candidates = 0, attempts = emptyList(), leftOut = emptyMap(), silentTrackers = refused)
+
+        assertEquals(
+            listOf(
+                "Tracker gh does not answer: The tracker answered 401: Bad credentials.",
+                "No eligible issue: the tracker returned no issue in its active states.",
+            ),
+            onceSummaryLines(one, trackers, null) { it },
+        )
+        assertEquals(
+            listOf(
+                "Tracker gh does not answer: The tracker answered 401: Bad credentials.",
+                "No issue was read. Run loop doctor to check the tracker.",
+            ),
+            onceSummaryLines(one.copy(leftOut = null, noTrackerAnswered = true), trackers, null) { it },
+        )
+    }
 }

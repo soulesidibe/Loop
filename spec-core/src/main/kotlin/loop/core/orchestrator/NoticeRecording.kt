@@ -27,8 +27,8 @@ internal class NoticeRecording(
     private val hookListener: (record: suspend (EventDefinition, Map<String, String>) -> Unit, context: () -> LogContext) -> HookListener,
 ) : NoticeRecorder {
     override suspend fun record(
-        issueId: String,
-        identifier: String,
+        issueId: String?,
+        identifier: String?,
         definition: EventDefinition,
         data: Map<String, String>,
     ) {
@@ -37,21 +37,21 @@ internal class NoticeRecording(
     }
 
     override fun hookListener(
-        issueId: String,
-        identifier: String,
+        issueId: String?,
+        identifier: String?,
     ): HookListener = hookListener({ definition, data -> record(issueId, identifier, definition, data) }, { context(issueId, identifier) })
 
     override suspend fun warn(
-        issueId: String,
-        identifier: String,
+        issueId: String?,
+        identifier: String?,
         reason: String,
     ) {
         log.log(LogLevel.WARN, NOTICE, LogOutcome.FAILED, context(issueId, identifier), reason = reason)
     }
 
     private fun context(
-        issueId: String,
-        identifier: String,
+        issueId: String?,
+        identifier: String?,
     ) = LogContext(runId = runId, projectId = projectId, issueId = issueId, issueIdentifier = identifier)
 
     private companion object {

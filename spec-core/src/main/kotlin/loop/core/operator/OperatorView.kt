@@ -132,14 +132,24 @@ data class LineCounts(
     val requests: Int,
     val usd: Double,
     val budgetUsd: Double?,
+    /** The trackers that do not answer the live run. */
+    val silentTrackers: List<SilentTrackerRow> = emptyList(),
 ) {
     /**
      * The line, as `Loop: 1 running, 2 waiting for you, $0.25 of $2.00 today`, or `no run` when none is live. [label]
-     * opens it, `Loop` for one project, `Loop, 2 projects` for the machine wide line (op-17).
+     * opens it, `Loop` for one project, `Loop, 2 projects` for the machine wide line (op-17). While a tracker does not
+     * answer, the line ends with `, tracker gh does not answer`.
      */
     fun line(label: String = "Loop"): String {
         val spend = "$" + cents(usd) + (budgetUsd?.let { " of $" + cents(it) } ?: "")
-        return "$label: ${running?.let { "$it running" } ?: "no run"}, $waiting waiting for you, $spend today"
+        val silent = silentTrackers.map { it.tracker }.distinct()
+        val outage =
+            when (silent.size) {
+                0 -> ""
+                1 -> ", tracker ${silent.single()} does not answer"
+                else -> ", trackers ${silent.joinToString(" and ")} do not answer"
+            }
+        return "$label: ${running?.let { "$it running" } ?: "no run"}, $waiting waiting for you, $spend today$outage"
     }
 
     private companion object {
@@ -154,7 +164,7 @@ data class LineCounts(
  * the ledger and says what Loop is doing, for `loop operator mcp` and since op-06 `loop status --line`. It answers four
  * reads, each a JSON object, and one line:
  *
- * - [status]: the live run, its hold, pause and drain, and the running, retrying, waiting, parked, skipped and asked issues,
+ * - [status]: the live run, its hold, pause and drain, the trackers that do not answer it, and the running, retrying, waiting, parked, skipped and asked issues,
  *   as `loop status` shows them ([runtimeSnapshot]), with how many waits and mid-run requests wait for the operator.
  * - [waits]: each wait with its reason, its pull request and whether it waits for the operator, each parked issue with
  *   its reason, each pending mid-run approval request, and apart each request denied at its deadline.
@@ -238,6 +248,18 @@ class OperatorView(
                     } ?: JsonNull,
                 )
                 put("drain", snapshot.drain?.let { drainOf(it) } ?: JsonNull)
+                put(
+                    "silent_trackers",
+                    JsonArray(
+                        snapshot.silentTrackers.map {
+                            buildJsonObject {
+                                put("tracker", it.tracker)
+                                put("since", it.since.toString())
+                                put(UNTRUSTED, buildJsonObject { put("reason", shown(it.reason)) })
+                            }
+                        },
+                    ),
+                )
                 put("running", JsonArray(snapshot.running.map(::runningOf)))
                 put("retrying", JsonArray(snapshot.retrying.map(::retryingOf)))
                 put("waiting", JsonArray(snapshot.waiting.map(::waitingOf)))
@@ -381,7 +403,8 @@ class OperatorView(
                     cost?.takeIf { it.isFinite() } ?: 0.0
                 }
             val live = run?.let { liveSpendOf(it) }.orEmpty().sumOf { it.usd ?: 0.0 }
-            LineCounts(running?.size, waits.count(::forYou) + requests, requests, finished + live, budgets.perDayUsd)
+            val silent = liveRun?.let { id -> silentTrackersOf(run.orEmpty().map { it.event }, id) }.orEmpty()
+            LineCounts(running?.size, waits.count(::forYou) + requests, requests, finished + live, budgets.perDayUsd, silent)
         }
 
     private suspend fun events(kinds: Set<String>): List<RecordedEvent> =
@@ -908,7 +931,7 @@ class OperatorView(
         val DRAIN_KINDS = setOf(RunDraining.name, RunDrained.name)
 
         /** The kinds the status line and spend today read of the live run, for its running attempts and their latest usage. */
-        val LIVE_KINDS = setOf(AttemptStarted.name, AttemptFinished.name, Usage.name)
+        val LIVE_KINDS = setOf(AttemptStarted.name, AttemptFinished.name, Usage.name) + TRACKER_OUTAGE_KINDS
 
         /**
          * The kinds the runtime snapshot reads over every run (op-15): the attempt starts, which number each issue's

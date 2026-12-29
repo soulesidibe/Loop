@@ -24,7 +24,8 @@ public interface HumanChannel {
  * One notice for a human (m4-30): the issue, by its core [issueId] and its [identifier] as Loop shows it, which is the
  * form Loop's commands take, the [event], why ([reason]), the [url] of the pull request when there is one, and when it
  * happened ([at]). Since m5-30 [request] is the id of the mid run approval request an [HumanEvent.ApprovalRequestWaiting]
- * is about, which its next command names.
+ * is about, which its next command names. A [HumanEvent.TrackerUnavailable] is about no issue: its [issueId] is the id of
+ * the tracker and its [identifier] names it, as `tracker gh`.
  */
 public data class HumanNotice(
     public val issueId: String,
@@ -47,6 +48,7 @@ public data class HumanNotice(
     public val nextCommand: String?
         get() =
             event.command?.let {
+                if (event == HumanEvent.TrackerUnavailable) return it
                 val request = request?.takeIf { event == HumanEvent.ApprovalRequestWaiting }?.let { id -> "--request $id" }
                 listOfNotNull(it, identifier, request, event.argument).joinToString(" ")
             }
@@ -61,7 +63,8 @@ public value class HumanEvent(
      * The command, without its issue, that answers this event, null for an event this Loop does not know and for
      * [ChangesRequested], which the human answers on the pull request. [ApprovedGreen] is answered by `loop approve`,
      * which merges the pull request after a new merge check, or by a merge on the provider. [ApprovalRequestWaiting] is
-     * answered by `loop approve --request`, or `loop deny --request`, with the notice's request id.
+     * answered by `loop approve --request`, or `loop deny --request`, with the notice's request id. The one of
+     * [TrackerUnavailable] takes no issue.
      */
     public val command: String?
         get() =
@@ -69,6 +72,7 @@ public value class HumanEvent(
                 Parked, AuditViolation -> "loop resume"
                 ApprovalWaiting, DeliveryFailed, ApprovedGreen, ApprovalRequestWaiting -> "loop approve"
                 Question -> "loop answer"
+                TrackerUnavailable -> "loop doctor"
                 else -> null
             }
 
@@ -114,6 +118,12 @@ public value class HumanEvent(
          */
         public val AuditViolation: HumanEvent = HumanEvent("audit_violation")
 
+        /**
+         * A tracker has not answered the polls of the run for a while, such as with an expired token or no network: none of
+         * its issues starts or moves until it does. `loop doctor` checks it. One notice for each outage.
+         */
+        public val TrackerUnavailable: HumanEvent = HumanEvent("tracker_unavailable")
+
         /** Every event this Loop knows, in this order. */
         public val KNOWN: List<HumanEvent> =
             listOf(
@@ -125,6 +135,7 @@ public value class HumanEvent(
                 ApprovedGreen,
                 ApprovalRequestWaiting,
                 AuditViolation,
+                TrackerUnavailable,
             )
     }
 }

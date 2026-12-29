@@ -745,4 +745,24 @@ class RunCommandTest {
             "loop run: warning: the prompt template never uses issue.description, " +
                 "so the agent will not see the issue body or the answers under ## Comments."
     }
+
+    @Test
+    fun `run --once exits 1 and names the tracker and the reason when no tracker answered`() {
+        UnixSockets.assumeConnect()
+        val folder = fixture.issue("t-1").parent
+        val before = Files.getPosixFilePermissions(folder)
+        Files.setPosixFilePermissions(folder, emptySet())
+        val result =
+            try {
+                fixture.loop("run", fixture.workflow.toString(), "--once")
+            } finally {
+                Files.setPosixFilePermissions(folder, before)
+            }
+
+        assertEquals(1, result.exitCode, result.toString())
+        val lines = result.stdout.trim().lines()
+        assertEquals("No issue was read. Run loop doctor to check the tracker.", lines.last(), result.toString())
+        assertTrue(lines.any { it.startsWith("Tracker default does not answer: cannot read ") }, result.toString())
+        assertEquals(0, attemptsStarted("t-1"), result.toString())
+    }
 }

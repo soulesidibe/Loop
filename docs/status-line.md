@@ -22,6 +22,7 @@ Loop: 1 running, 2 waiting for you, $0.50 of $20.00 today
 - **Running** is the number of attempts the live run runs now, counted as `loop status` counts them. With no live run the line says `no run`: waits still wait without a run.
 - **Waiting for you** counts the waits for an approval not yet decided, the questions not yet answered and the pending mid-run approval requests, a request denied at its deadline or one a guard still checks left out, as `waiting_for_you` of the operator's MCP server does. An issue with a question from the agent, `asked` in `loop status`, does not count. Its answer is on the tracker, and the line does not read the tracker. `loop status` and the `waits` tool of [`loop operator mcp`](operator-mcp.md) say which ones.
 - **Spend today** is what the project's attempts spent in the last 24 hours, in dollars, followed by `of` and `budgets.per_day_usd` when the workflow sets it: the finished attempts, and the running attempts of the live run so far, by their latest usage, as `total_usd` of `spend_today`.
+- **A tracker that does not answer** the live run ends the line, such as `, tracker gh does not answer`. `loop status` gives the reason.
 
 It only reads, like `loop operator mcp`. During a live run it prints the run's [status snapshot](#the-status-snapshot) and opens no store. Otherwise it opens the store read only, so it creates and migrates nothing: a missing store, or one of an older schema that only `loop run` migrates, fails with exit 3 and a line on stderr. It reads no tracker and needs no credential. Like `loop status`, and unlike `loop operator mcp`, it has no attempt guard: it shows nothing an agent cannot already read with `loop status`.
 
@@ -38,6 +39,7 @@ While it runs, `loop run` keeps the parts of the line in `<LOOP_HOME>/runs/<proj
 - `run_id` is the run that wrote it, `ts` when it last counted, ISO 8601 in UTC.
 - `running`, `waiting` and `spend_usd` are the three parts of the line, `approval_requests` the mid-run requests among the waits and `budget_usd` the daily budget, `null` when the workflow sets none.
 - `line` is the line itself, through the project's redactor.
+- `silent_trackers` lists the trackers that do not answer the run, each with `tracker`, `since` and `reason`. The field is absent when every tracker answers.
 
 The run counts every 2 seconds and writes the file when a count changed, or every 30 seconds when none did. It writes a temporary file and renames it in place, so a reader never sees half of one. The end of the run removes it with the run file. A snapshot whose `ts` is more than 90 seconds old is stale: the run stopped without removing it, or no longer counts.
 
