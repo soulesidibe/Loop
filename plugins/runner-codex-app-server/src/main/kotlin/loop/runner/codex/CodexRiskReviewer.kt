@@ -26,8 +26,8 @@ import kotlin.time.Duration.Companion.milliseconds
  * exec policy rules check and the env policy (of [hostEnv] the basic names, [allowedEnvNames] and the runtime's, m5-11) are the runner's. Each review asks for
  * the model of the request and runs [CodexAppServerSettings.readOnly]: the thread is on the `read-only` sandbox, every
  * command and file change approval is declined, and the holdout folder of [settings] is refused by the runner's rules.
- * Codex still runs the commands it holds as known safe (`cat`, `rg`, `git diff`, `git show`) without asking, which is
- * all a reviewer reads with; such a read of the holdout folder is not refused, the gap the Codex runner has (m3-20).
+ * Codex still runs the commands it holds as known safe (`cat`, `rg`, and with no sandbox `git diff` or `git show`)
+ * without asking, which is all a reviewer reads with; such a read of the holdout folder is not refused, the gap the Codex runner has (m3-20).
  * No Loop tool is declared, since the review's attempt env is empty. A request with no [RiskReviewRequest.tools], the
  * guard model's (Loop-361), runs [CodexAppServerSettings.noTools]: its thread has no shell, image or web search tool.
  *
@@ -42,8 +42,10 @@ import kotlin.time.Duration.Companion.milliseconds
  * login in `LOOP_HOME` ([CodexAgentHome]), read through a link, never copied; the owner's own `~/.codex` is out of the
  * profile. Codex's own `read-only` sandbox fails nested, so the thread runs on
  * `danger-full-access`, ephemeral, every approval still declined: the commands Codex holds as known safe run, and Loop's
- * profile keeps them from writing. The sandbox's denials are read through the seam, where the host records them as
- * `sandbox_denied` events of the kind `reviewer`, since a [RiskReviewer] has no event stream.
+ * profile keeps them from writing. Git finds no repository there ([CodexSandbox.NO_REPOSITORY]), so no git setting of the
+ * workspace reaches the reviewer: it reads the change in its prompt and the files with `cat` and `rg`. The sandbox's
+ * denials are read through the seam, where the host records them as `sandbox_denied` events of the kind `reviewer`, since
+ * a [RiskReviewer] has no event stream.
  */
 class CodexRiskReviewer(
     private val settings: CodexAppServerSettings,
