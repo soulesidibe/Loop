@@ -279,7 +279,7 @@ Loop's own block gives the sandboxed processes a Gradle user home of their own, 
 4. The edit, or the pull of a `main` that holds it.
 5. `loop run`. The refusals then run at start, no attempt runs under the old kind, and the `Sandbox` line of `loop status` shows `kind=seatbelt`.
 
-**The way back.** If the sandbox blocks a run, write `kind: none` in the block (the other keys can stay) and restart `loop run`: `loop drain`, or `loop stop` when an attempt is stuck, then `loop run`, so no attempt started under the old kind goes on. No reinstall is needed: the kind is a key of `WORKFLOW.md`, not of the build. The `Sandbox` line of `loop status` then shows `kind=none` with its warning. Switch back to `seatbelt` the same way once the lists are fixed.
+**The way back.** If the sandbox blocks a run, you can switch to `kind: none`. First turn off auto merge: write `policy: human` under `delivery:`. Without a sandbox, the agent runs with your access, and Loop does not refuse auto merge. If the workflow has `channel.comments: true`, remove it too, because Loop refuses it under `kind: none`. Then write `kind: none` in the `sandbox:` block. The other keys of this block can stay. Restart `loop run`: `loop drain`, or `loop stop` when an attempt is stuck, then `loop run`, so no attempt started under the old kind goes on. No reinstall is needed: the kind is a key of `WORKFLOW.md`, not of the build. The `Sandbox` line of `loop status` then shows `kind=none` with its warning. Switch back to `seatbelt` the same way once the lists are fixed.
 
 Before you switch to `seatbelt`, take gh's own token out of the login keychain, as [a token in the Keychain](#a-token-in-the-keychain) advises. See [the sandbox refusals](spec-decisions.md#the-sandbox-refusals-of-preflight-and-the-loop-status-sandbox-line-extension-m5-20) for the decisions.
 
@@ -789,9 +789,9 @@ Since m3-15 the `code` kind merges with `ci: actions`: after a passing merge che
 
 The default `auto_merge.protected_paths` also apply. A diff that touches one of these paths never merges without approval:
 
-- At the root of the repository: `WORKFLOW.md`, `scripts/`, `.github/`, `build-logic/`, `gradle/`, `.loop/`, `docs/adr/`, `CONTEXT.md` and `.mcp.json`.
+- At the root of the repository: `WORKFLOW.md`, `scripts/`, `.github/`, `build-logic/`, `gradle/`, `.loop/`, `docs/adr/` and `CONTEXT.md`.
 - The Gradle files, in any folder: `*.gradle`, `*.gradle.kts`, `gradle.properties`, `gradlew` and `gradlew.bat`.
-- The files that steer an agent or the merge risk reviewer, in any folder: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.claude/`, `.codex/`, `.gemini/`, `.agents/`, `.agent/`, `_agents/` and `_agent/`.
+- The files that steer an agent or the merge risk reviewer, in any folder: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.mcp.json`, `.claude/`, `.codex/`, `.gemini/`, `.agents/`, `.agent/`, `_agents/` and `_agent/`.
 - The files that change how git reads the repository, in any folder: `.gitattributes` and `.gitmodules`.
 
 `auto_merge.extra_protected_paths` adds paths to this list. `loop init` writes the build and test files of the project there when the user agrees to auto merge.

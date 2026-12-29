@@ -335,6 +335,11 @@ class AutoMergeTest {
     }
 
     @Test
+    fun `the MCP config of a project is protected by default at any depth`() {
+        assertHeldByDefault("**/.mcp.json", ".mcp.json", "app/.mcp.json", "app/web/.MCP.json")
+    }
+
+    @Test
     fun `the Gemini instruction file is protected by default at any depth`() {
         assertHeldByDefault("**/GEMINI.md", "GEMINI.md", "app/GEMINI.md", "app/Gemini.md")
     }

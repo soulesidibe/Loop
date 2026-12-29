@@ -279,8 +279,7 @@ internal object XcodeProject : ProjectType {
             comment = comment,
             // Without auto merge, nothing reads them.
             protectedPaths = emptyList(),
-            noAutoMerge =
-                "Auto merge is off for an Xcode project: a check that uses a simulator does not run fully in the sandbox.",
+            noAutoMerge = "Auto merge is off for this Xcode project: loop init wrote no ios_ui_test check for it.",
         )
 
     /**

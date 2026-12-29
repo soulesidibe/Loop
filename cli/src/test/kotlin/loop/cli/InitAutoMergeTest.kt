@@ -898,7 +898,7 @@ internal class InitAutoMergeTest : InitCommandFixture() {
         files("Tests/ATests.swift" to "func testA() {}\n", "check.sh" to "\n")
         gitRepository(REMOTE)
         keychainFileExists()
-        val line = "Auto merge is off for an Xcode project: a check that uses a simulator does not run fully in the sandbox.\n"
+        val line = "Auto merge is off for this Xcode project: loop init wrote no ios_ui_test check for it.\n"
 
         val runs =
             listOf(
