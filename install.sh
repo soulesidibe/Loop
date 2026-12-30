@@ -25,7 +25,11 @@ LATEST_URL="https://github.com/$REPO/releases/latest"
 PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
 # shellcheck disable=SC2016
 CSH_PATH_LINE='setenv PATH "$HOME/.local/bin:$PATH"'
+# shellcheck disable=SC2016
+FISH_PATH_LINE='fish_add_path "$HOME/.local/bin"'
 PATH_COMMENT="# Added by the Loop installer"
+# The command that puts loop on the PATH of this terminal, set by add_to_path, empty when it is there already.
+path_command=""
 
 # The temporary paths, removed on any exit.
 tmp_dir=""
@@ -220,10 +224,11 @@ switch_current() {
     [ "$(readlink "$current")" = "$target" ] || die "cannot point $current at $target"
 }
 
-# Adds ~/.local/bin to the shell profile when it is not on the PATH and the profile does not add it yet.
+# Adds ~/.local/bin to the shell profile when it is not on the PATH and the profile does not add it yet. Sets
+# path_command, which say_next prints last: a line in the middle of the output is easy to miss.
 add_to_path() {
     case ":$PATH:" in
-        *":$bin_dir:"*) return ;;
+        *":$bin_dir:"* | *":$bin_dir/:"*) return ;;
     esac
     shell_name=$(basename -- "${SHELL:-sh}")
     # A login shell's name can start with a dash, as in -zsh.
@@ -234,22 +239,24 @@ add_to_path() {
             if [ "$os_name" = macos ]; then profile="$HOME/.bash_profile"; else profile="$HOME/.bashrc"; fi
             ;;
         fish)
-            say "$bin_dir is not on your PATH. In fish, run: fish_add_path $bin_dir"
+            path_command=$FISH_PATH_LINE
+            say "$bin_dir is not on your PATH. The command below puts it there, for each new terminal too."
             return
             ;;
         csh | tcsh)
             # csh and tcsh never read ~/.profile, so nothing is written: the user adds the line to their own file.
             rc="$HOME/.cshrc"
             if [ "$shell_name" = tcsh ] && [ -f "$HOME/.tcshrc" ]; then rc="$HOME/.tcshrc"; fi
-            say "$bin_dir is not on your PATH. To use loop in this terminal, run: $CSH_PATH_LINE"
-            say "To keep it on your PATH, add that line to $rc."
+            path_command=$CSH_PATH_LINE
+            say "$bin_dir is not on your PATH. The command below puts it there for this terminal only."
+            say "For each new terminal, add the same command to $rc."
             return
             ;;
         *) profile="$HOME/.profile" ;;
     esac
+    path_command=$PATH_LINE
     if [ -f "$profile" ] && grep -Fqx "$PATH_LINE" "$profile"; then
-        say "$profile already adds $bin_dir to the PATH. Open a new terminal to use loop."
-        say "To use loop in this terminal, run: $PATH_LINE"
+        say "$profile already adds $bin_dir to the PATH of each new terminal."
         return
     fi
     # A profile whose last line has no newline gets one first, so the comment starts a line of its own.
@@ -259,8 +266,21 @@ add_to_path() {
     fi
     printf '%s%s\n%s\n' "$lead" "$PATH_COMMENT" "$PATH_LINE" >>"$profile" ||
         die "cannot write $profile. Add $bin_dir to your PATH yourself"
-    say "Added $bin_dir to the PATH in $profile. Open a new terminal to use loop."
-    say "To use loop in this terminal, run: $PATH_LINE"
+    say "Added $bin_dir to the PATH in $profile, for each new terminal."
+}
+
+# The last lines: the command for this terminal when it does not find loop yet, then the next step.
+say_next() {
+    if [ -z "$path_command" ]; then
+        say "Next, in a project folder: loop init"
+        return
+    fi
+    say ""
+    say "This terminal does not find loop $version yet. First, run this line here:"
+    say ""
+    say "    $path_command"
+    say ""
+    say "Then, in a project folder, run: loop init"
 }
 
 main() {
@@ -367,7 +387,7 @@ main() {
 
     say ""
     "$bin_link" --version </dev/null
-    say "Next, in a project folder: loop init"
+    say_next
 }
 
 main "$@"

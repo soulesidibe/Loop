@@ -81,20 +81,22 @@ class InstallScriptTest {
 
     /**
      * Runs `install.sh` for [version] from the release at [base], with `PATH` holding the stub `gh`, then the system
-     * folders only, so `~/.local/bin` is not on it. With [piped] the script reaches `sh` on its standard input through a
-     * pipe, as `curl ... | sh` gives it. [shell] is the `SHELL` the installer picks the profile from.
+     * folders only, after [pathEntry] when there is one, so `~/.local/bin` is not on it by default. With [piped] the
+     * script reaches `sh` on its standard input through a pipe, as `curl ... | sh` gives it. [shell] is the `SHELL` the
+     * installer picks the profile from.
      */
     private fun install(
         version: String,
         base: Path = release,
         piped: Boolean = false,
         shell: String = "/bin/zsh",
+        pathEntry: String? = null,
     ): LoopResult {
         val script = System.getProperty("loop.installScript") ?: fail("system property loop.installScript is not set")
         val command = if (piped) listOf("sh", "-c", "cat \"\$1\" | sh", "sh", script) else listOf("sh", script)
         val builder = ProcessBuilder(command).directory(root.toFile())
         isolate(builder.environment())
-        builder.environment()["PATH"] = "$stubBin:/usr/bin:/bin"
+        builder.environment()["PATH"] = listOfNotNull(pathEntry, "$stubBin:/usr/bin:/bin").joinToString(":")
         builder.environment()["SHELL"] = shell
         builder.environment()["LOOP_VERSION"] = version
         builder.environment()["LOOP_RELEASE_BASE_URL"] = base.toUri().toString()
@@ -149,9 +151,72 @@ class InstallScriptTest {
         assertContains(result.stdout, "Checked the build provenance attestation of ${asset(OLD)} with gh.")
         assertContains(ghLog.readText(), "attestation verify ")
         assertContains(ghLog.readText(), "--repo soulesidibe/Loop")
-        val lines = result.stdout.trimEnd().lines()
-        assertEquals(listOf("loop $OLD", "Next, in a project folder: loop init"), lines.takeLast(2), result.toString())
+        assertEndsWithPathCommand(result, PATH_LINE)
         assertTrue(noStagingLeft(), "a temporary folder was left under releases/")
+    }
+
+    @Test
+    fun `with the bin folder on the PATH it ends with the next step, names no PATH line and writes no profile`() {
+        stubGh()
+
+        for (pathEntry in listOf("${home.resolve(".local/bin")}", "${home.resolve(".local/bin")}/")) {
+            val result = install(OLD, pathEntry = pathEntry)
+
+            assertEquals(0, result.exitCode, result.toString())
+            assertTrue(
+                result.stdout.endsWith("\n\nloop $OLD\nNext, in a project folder: loop init\n"),
+                result.toString(),
+            )
+            assertFalse(result.stdout.contains("PATH"), result.toString())
+            assertFalse(result.stdout.contains("This terminal"), result.toString())
+            assertFalse(profile.exists(), "the profile was written")
+        }
+    }
+
+    @Test
+    fun `under bash it adds the PATH line to the bash profile and ends with it`() {
+        stubGh()
+
+        val result = install(OLD, shell = "/bin/bash")
+
+        val bashProfile = home.resolve(if (platform.startsWith("macos")) ".bash_profile" else ".bashrc")
+        assertEndsWithPathCommand(result, PATH_LINE)
+        assertContains(result.stdout, "to the PATH in $bashProfile, for each new terminal.\n")
+        assertEquals(
+            PATH_LINE,
+            bashProfile
+                .readText()
+                .trimEnd()
+                .lines()
+                .last(),
+        )
+        assertFalse(profile.exists(), "the zsh profile was written")
+    }
+
+    @Test
+    fun `under fish it ends with fish_add_path and writes no profile`() {
+        stubGh()
+
+        val result = install(OLD, shell = "/opt/homebrew/bin/fish")
+
+        assertEndsWithPathCommand(result, "fish_add_path \"\$HOME/.local/bin\"")
+        assertFalse(result.stdout.contains("export PATH"), result.toString())
+        assertEquals(listOf(".local"), home.listDirectoryEntries().map { it.fileName.toString() }, "a profile was written")
+    }
+
+    @Test
+    fun `the export line it prints makes a real sh find loop`() {
+        stubGh()
+        val line = pathCommandOf(install(OLD, shell = "/bin/sh"))
+
+        val builder = ProcessBuilder("/bin/sh", "-c", "$line; command -v loop").directory(root.toFile())
+        builder.environment().clear()
+        builder.environment()["HOME"] = home.toString()
+        builder.environment()["PATH"] = "/usr/bin:/bin"
+        val shell = run(builder, "sh")
+
+        assertEquals(0, shell.exitCode, shell.toString())
+        assertEquals(binLink.toString(), shell.stdout.trim())
     }
 
     @Test
@@ -193,10 +258,13 @@ class InstallScriptTest {
             listOf("alias ll='ls -l'", "# Added by the Loop installer", "export PATH=\"\$HOME/.local/bin:\$PATH\""),
             profile.readText().trimEnd().lines(),
         )
-        assertContains(first.stdout, "Added ${home.resolve(".local/bin")} to the PATH in $profile.")
-        assertContains(first.stdout, "To use loop in this terminal, run: export PATH=\"\$HOME/.local/bin:\$PATH\"")
-        assertContains(second.stdout, "$profile already adds ${home.resolve(".local/bin")} to the PATH.")
-        assertContains(second.stdout, "To use loop in this terminal, run: export PATH=\"\$HOME/.local/bin:\$PATH\"")
+        assertContains(first.stdout, "Added ${home.resolve(".local/bin")} to the PATH in $profile, for each new terminal.\n")
+        assertEndsWithPathCommand(first, PATH_LINE)
+        assertContains(
+            second.stdout,
+            "$profile already adds ${home.resolve(".local/bin")} to the PATH of each new terminal.\n",
+        )
+        assertEndsWithPathCommand(second, PATH_LINE)
         assertContains(second.stdout, "loop $OLD was already in ${loopHome.resolve("releases/$OLD")}.")
     }
 
@@ -239,9 +307,7 @@ class InstallScriptTest {
         stubGh()
         val result = install(OLD, shell = csh.toString())
         assertEquals(0, result.exitCode, result.toString())
-        val line =
-            result.stdout.lines().firstNotNullOfOrNull { it.substringAfter("this terminal, run: ", "").ifEmpty { null } }
-                ?: fail("no line to run in: ${result.stdout}")
+        val line = pathCommandOf(result)
 
         val builder = ProcessBuilder(csh.toString(), "-f", "-c", "$line; echo \"\$PATH\"").directory(root.toFile())
         builder.environment().clear()
@@ -260,9 +326,41 @@ class InstallScriptTest {
         val result = install(OLD, shell = "-zsh")
 
         assertEquals(0, result.exitCode, result.toString())
-        assertContains(result.stdout, "Added ${home.resolve(".local/bin")} to the PATH in $profile.")
+        assertContains(result.stdout, "Added ${home.resolve(".local/bin")} to the PATH in $profile, for each new terminal.\n")
         assertFalse(result.stderr.contains("basename"), result.toString())
         assertFalse(home.resolve(".profile").exists(), "the sh fallback profile was written")
+    }
+
+    /** The command [result] tells the user to run in this terminal: its one indented line. */
+    private fun pathCommandOf(result: LoopResult): String {
+        val lines = result.stdout.lines().filter { it.startsWith("    ") }
+        return lines.singleOrNull()?.trim() ?: fail("not one command to run in: ${result.stdout}")
+    }
+
+    /** [result] exited 0 and its last lines are the version, [command] for this terminal, then the next step. */
+    private fun assertEndsWithPathCommand(
+        result: LoopResult,
+        command: String,
+        version: String = OLD,
+    ) {
+        assertEquals(0, result.exitCode, result.toString())
+        assertEquals(
+            listOf(
+                "loop $version",
+                "",
+                "This terminal does not find loop $version yet. First, run this line here:",
+                "",
+                "    $command",
+                "",
+                "Then, in a project folder, run: loop init",
+            ),
+            result.stdout
+                .trimEnd()
+                .lines()
+                .takeLast(7),
+            result.toString(),
+        )
+        assertFalse(result.stdout.contains("Next, in a project folder"), result.toString())
     }
 
     /** [result] exited 0 and gave the csh advice, naming [rc], with no `export` line. */
@@ -270,12 +368,12 @@ class InstallScriptTest {
         result: LoopResult,
         rc: Path,
     ) {
-        assertEquals(0, result.exitCode, result.toString())
+        assertEndsWithPathCommand(result, CSH_LINE)
         assertContains(
             result.stdout,
-            "${home.resolve(".local/bin")} is not on your PATH. To use loop in this terminal, run: $CSH_LINE\n",
+            "${home.resolve(".local/bin")} is not on your PATH. The command below puts it there for this terminal only.\n" +
+                "For each new terminal, add the same command to $rc.\n",
         )
-        assertContains(result.stdout, "To keep it on your PATH, add that line to $rc.\n")
         assertFalse(result.stdout.contains("export PATH"), result.toString())
     }
 
@@ -290,14 +388,7 @@ class InstallScriptTest {
         assertEquals("releases/$NEW", linkOf(current))
         assertTrue(Files.isExecutable(loopHome.resolve("releases/$OLD/bin/loop")), "the older release was removed")
         assertContains(result.stdout, "Pointed $current at releases/$NEW, it pointed at releases/$OLD.")
-        assertEquals(
-            "loop $NEW",
-            result.stdout
-                .trimEnd()
-                .lines()
-                .takeLast(2)
-                .first(),
-        )
+        assertEndsWithPathCommand(result, PATH_LINE, NEW)
     }
 
     @Test
@@ -436,16 +527,8 @@ class InstallScriptTest {
         assertEquals("releases/$OLD", linkOf(current))
 
         val back = install(OLDER, base = older)
-        assertEquals(0, back.exitCode, back.toString())
+        assertEndsWithPathCommand(back, PATH_LINE, OLDER)
         assertEquals("releases/$OLDER", linkOf(current))
-        assertEquals(
-            "loop $OLDER",
-            back.stdout
-                .trimEnd()
-                .lines()
-                .takeLast(2)
-                .first(),
-        )
 
         // Neither the new launcher nor the one of current has the flag: refused, current unchanged.
         val neither = install(OLDEST, base = releaseWithoutCheck(OLDEST))
@@ -488,6 +571,7 @@ class InstallScriptTest {
         private const val SUMS = "SHA256SUMS"
         private const val OTHER_PROJECT = "0123456789abcdef"
         private const val TIMEOUT_SECONDS = 180L
+        private const val PATH_LINE = "export PATH=\"\$HOME/.local/bin:\$PATH\""
         private const val CSH_LINE = "setenv PATH \"\$HOME/.local/bin:\$PATH\""
 
         /** This machine's platform, as `install.sh` names it. */

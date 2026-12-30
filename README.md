@@ -213,7 +213,7 @@ curl -fsSL https://raw.githubusercontent.com/soulesidibe/Loop/main/install.sh | 
 
 The installer downloads the archive of your platform from the latest release. This archive has its own Java runtime. The installer checks the archive against the `SHA256SUMS` of the release. When `gh` is installed and signed in, the installer also checks the build provenance attestation of the archive. Then it installs the archive in `~/.loop/releases/<version>/`.
 
-The installer points `~/.loop/current` at that release and links `~/.local/bin/loop` to the Loop in `~/.loop/current`. When `~/.local/bin` is not on your `PATH`, the installer adds it to your shell profile. To upgrade, run the installer again. The installer keeps older releases. It refuses to upgrade while a run is live, so stop the run with `loop stop` first.
+The installer points `~/.loop/current` at that release and links `~/.local/bin/loop` to the Loop in `~/.loop/current`. When `~/.local/bin` is not on your `PATH`, the installer adds it to your shell profile. The terminal that is open does not read the profile again. So the installer ends with a command, and you run it in this terminal. To upgrade, run the installer again. The installer keeps older releases. It refuses to upgrade while a run is live, so stop the run with `loop stop` first.
 
 The installer has these settings, all optional:
 
