@@ -14,7 +14,7 @@ This page includes the results of tests with `agy` 1.5.16 on 2026-11-24. Terms f
 
 ## Runtime
 
-Gemini runs through the Antigravity CLI, `agy` (pinned 1.5.18 and refused before it; the tests on this page ran on 1.5.16). The older Gemini CLI, `gemini`, fails on a personal Google login with `IneligibleTierError` since 2026-11, whatever the model.
+Gemini runs through the Antigravity CLI, `agy` (pinned 1.5.18 and refused before it; the test results on this page are from 1.5.16). The older Gemini CLI, `gemini`, fails on a personal Google login with `IneligibleTierError` since 2026-11, whatever the model.
 
 `agy models` lists the model ids, each carrying its effort level. Loop's Gemini work uses `gemini-4-neon-high` (Gemini 4 Neon, high effort), passed explicitly:
 
