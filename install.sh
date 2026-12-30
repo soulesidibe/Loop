@@ -25,6 +25,8 @@ LATEST_URL="https://github.com/$REPO/releases/latest"
 PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
 # shellcheck disable=SC2016
 CSH_PATH_LINE='setenv PATH "$HOME/.local/bin:$PATH"'
+# shellcheck disable=SC2016
+FISH_PATH_LINE='fish_add_path "$HOME/.local/bin"'
 PATH_COMMENT="# Added by the Loop installer"
 # The command that puts loop on the PATH of this terminal, set by add_to_path, empty when it is there already.
 path_command=""
@@ -226,7 +228,7 @@ switch_current() {
 # path_command, which say_next prints last: a line in the middle of the output is easy to miss.
 add_to_path() {
     case ":$PATH:" in
-        *":$bin_dir:"*) return ;;
+        *":$bin_dir:"* | *":$bin_dir/:"*) return ;;
     esac
     shell_name=$(basename -- "${SHELL:-sh}")
     # A login shell's name can start with a dash, as in -zsh.
@@ -237,7 +239,7 @@ add_to_path() {
             if [ "$os_name" = macos ]; then profile="$HOME/.bash_profile"; else profile="$HOME/.bashrc"; fi
             ;;
         fish)
-            path_command="fish_add_path $bin_dir"
+            path_command=$FISH_PATH_LINE
             say "$bin_dir is not on your PATH. The command below puts it there, for each new terminal too."
             return
             ;;
@@ -246,7 +248,8 @@ add_to_path() {
             rc="$HOME/.cshrc"
             if [ "$shell_name" = tcsh ] && [ -f "$HOME/.tcshrc" ]; then rc="$HOME/.tcshrc"; fi
             path_command=$CSH_PATH_LINE
-            say "$bin_dir is not on your PATH. To keep it there, add this line to $rc: $CSH_PATH_LINE"
+            say "$bin_dir is not on your PATH. The command below puts it there for this terminal only."
+            say "For each new terminal, add the same command to $rc."
             return
             ;;
         *) profile="$HOME/.profile" ;;
