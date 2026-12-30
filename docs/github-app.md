@@ -6,7 +6,7 @@ With a GitHub App, Loop posts as a bot of its own, such as `loop-octocat[bot]`. 
 
 Each user makes their own App. It belongs to your account, or to your organization, and only you install it. For a new project, `loop init` makes the App and writes its settings. For a project that has a `WORKFLOW.md`, one command makes it.
 
-Written 2026-12-16 in op-07 ([#258](https://github.com/soulesidibe/Loop/issues/258)). The reference is in the [github tracker profile](plugins/tracker-github.md#posting-as-a-github-app).
+The reference is in the [github tracker profile](plugins/tracker-github.md#posting-as-a-github-app).
 
 ## Contents
 

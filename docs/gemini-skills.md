@@ -2,7 +2,7 @@
 
 Loop stays runner agnostic: it renders `WORKFLOW.md` and lets the runtime load whatever skills exist in the environment or the workspace. This page covers the setup that lives outside Loop's code when a project runs Gemini next to Claude Code and Codex: the runtime to use, sharing `SKILL.md` skills, sharing project and global instructions, adapting Claude specific skills, and where enforcement belongs.
 
-Written 2026-11-24 and updated with the Spike 0 findings of 2026-11-24 (`agy` 1.5.16). Terms follow [`CONTEXT.md`](../CONTEXT.md). Loop runs Gemini through the [`acp` runner](plugins/runner-acp.md) with `preset: agy` (signed in for Seatbelt via `loop sign-in agy`).
+This page includes the results of tests with `agy` 1.5.16 on 2026-11-24. Terms follow [`CONTEXT.md`](../CONTEXT.md). Loop runs Gemini through the [`acp` runner](plugins/runner-acp.md) with `preset: agy` (signed in for Seatbelt via `loop sign-in agy`).
 
 ## Contents
 
@@ -14,7 +14,7 @@ Written 2026-11-24 and updated with the Spike 0 findings of 2026-11-24 (`agy` 1.
 
 ## Runtime
 
-Gemini runs through the Antigravity CLI, `agy` (pinned 1.5.18 and refused before it; Spike 0 ran on 1.5.16). The older Gemini CLI, `gemini`, fails on a personal Google login with `IneligibleTierError` since 2026-11, whatever the model.
+Gemini runs through the Antigravity CLI, `agy` (pinned 1.5.18 and refused before it; the test results on this page are from 1.5.16). The older Gemini CLI, `gemini`, fails on a personal Google login with `IneligibleTierError` since 2026-11, whatever the model.
 
 `agy models` lists the model ids, each carrying its effort level. Loop's Gemini work uses `gemini-4-neon-high` (Gemini 4 Neon, high effort), passed explicitly:
 
@@ -61,7 +61,7 @@ Each rule file is capped at 24,000 bytes after includes, and always-on rules sha
 
 Skills written for Claude Code often rely on three Claude specific features that need adjusting to work on `agy` and Codex:
 
-- **Slash invocation (`/tdd`, `/issue`):** a skill can be started with `/name` in an `agy` session (Spike 0 confirmed `/tdd` expands skills in `agy acp` too). In a Loop run, the `WORKFLOW.md` prompt template names the skill instead, so the agent activates it or reads its `SKILL.md`, and Loop's `agy` preset escapes a leading `/` on every prompt so untrusted issue text never triggers a slash command.
+- **Slash invocation (`/tdd`, `/issue`):** a skill can be started with `/name` in an `agy` session (a test with `agy` 1.5.16 confirmed that `/tdd` expands skills in `agy acp` too). In a Loop run, the `WORKFLOW.md` prompt template names the skill instead, so the agent activates it or reads its `SKILL.md`, and Loop's `agy` preset escapes a leading `/` on every prompt so untrusted issue text never triggers a slash command.
 - **Hardcoded tool names:** Claude specific names (`Bash`, `Edit`, `Read`, `mcp__loop__move`) become runtime neutral phrasing, for example "use Loop's `move`, `comment` and `submit_result` MCP tools when available, else `loop tool move` and `loop tool comment`". Under `agy acp`, Loop's MCP tools use single underscores (`mcp_loop_submit_result`, `mcp_loop_move`, `mcp_loop_comment`), whereas Claude Code uses double underscores (`mcp__loop__submit_result`).
 - **Subagent delegation (`Agent` tool, `context: fork`, `SendMessage`):** skills that fan out to parallel Claude subagents (such as expert reviewers in an issue skill) do not carry over to `agy` as written. Either:
   - flatten those subagent steps into sequential single agent phases, portable across Claude Code, Codex and `agy`, or
