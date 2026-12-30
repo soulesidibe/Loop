@@ -4,14 +4,20 @@ Thanks for your interest in Loop. It is a solo project for now, built in the ope
 
 ## What is welcome today
 
-GitHub issues are the primary tracker of the project. They are also the place for anyone outside the project. The remaining legacy backlog items are still in `.loop/issues/`. This backlog only gets smaller as its items close.
+You do not need to write code to help. The most useful thing today is to run Loop on a project and say where it stopped you.
 
-- **Bug reports.** Open a GitHub issue with what you ran, what you expected and what happened. The output of `loop trace <issue>` and `loop show <attempt>` helps a lot. Before you paste this output, make sure that it holds no secret.
-- **Ideas and questions.** Open a GitHub issue. Say what you are trying to do, not only the feature you want.
+- **Feedback on your first run.** Write it in the **First run** category of [Discussions](https://github.com/soulesidibe/Loop/discussions). Say which step stopped you, and how long it took to get there.
+- **Questions.** Ask them in [Discussions](https://github.com/soulesidibe/Loop/discussions) too.
+- **Bug reports.** Open an issue with the [bug report form](https://github.com/soulesidibe/Loop/issues/new?template=bug.yml). The form asks what you ran, what happened and your version of Loop. The output of `loop doctor`, `loop trace <issue>` and `loop show <attempt>` helps a lot.
+- **Ideas.** Open an issue with the [idea form](https://github.com/soulesidibe/Loop/issues/new?template=idea.yml). Say what you are trying to do, not only the feature you want.
+
+Issues and discussions are public. Before you paste an output, remove tokens, private names and private code.
+
+A new issue gets the label `needs-triage`. The maintainer reads it, then changes the label or asks you for more information. Loop never works an issue from outside the project directly. For that work, the maintainer writes a new issue that links to yours. One person maintains Loop, so there is no fixed response time.
 
 ## Pull requests
 
-Outside pull requests are not accepted yet. Loop's design changes quickly, and Loop works its own backlog. So a pull request from outside would most likely conflict with work that is already planned. This will change when the design is stable. Until then, the best way to propose a change is an issue that describes the change.
+Outside pull requests are not accepted yet. Loop's design changes quickly, and Loop works its own backlog. So a pull request from outside would most likely conflict with work that is already planned. This will change when the design is stable. Until then, propose a change with the idea form.
 
 ## Security
 
