@@ -11,18 +11,20 @@ import loop.api.AttemptId
 import loop.api.Issue
 import loop.api.ProjectId
 import loop.api.RecordedEvent
+import loop.api.TrackerAdapter
 import loop.core.events.RunDrained
 import loop.core.events.RunDraining
 import loop.core.events.TraceText
 import loop.core.operator.storedIssueId
+import loop.core.trackers.NamespacedId
 import loop.store.StoreError
 import loop.store.StoredEvent
 import java.nio.file.Path
 
 /**
- * `loop trace <issue> [--full-ids]`: the recorded timeline of an issue (plan U1). The issue is read from the tracker,
- * or, when the tracker's secret is unset in this shell (bl-70), looked up in the store by its id or its identifier
- * (Loop-498), without its title.
+ * `loop trace <issue> [--full-ids]`: the recorded timeline of an issue (plan U1). The issue is read from the tracker by
+ * its id, or by the identifier the store recorded for it (Loop-669). When the tracker's secret is unset in this shell
+ * (bl-70), it is looked up in the store alone by its id or its identifier (Loop-498), without its title.
  */
 class TraceCommand(
     private val host: Host,
@@ -46,7 +48,7 @@ class TraceCommand(
         // m4-47: so is an extra tracker's issue, since a command reads only the primary tracker until the routed reads of m4-14.
         val secret = project.trackerSecret
         val found =
-            if (typed.tracker == workflow.trackerId && secret == null) fetch(project, typed.value) else null
+            if (typed.tracker == workflow.trackerId && secret == null) fetch(project, typed) else null
         // Loop-537: why the tracker was not read, said only when the store has nothing for the issue either.
         // The secret is the token, or the private key of a GitHub App.
         val what = if (secret?.keyPath?.endsWith("token") == false) "key" else "token"
@@ -110,16 +112,61 @@ class TraceCommand(
         echo(redact(render(heading, projectId, workflow.path, blocks)))
     }
 
-    /** The issue from the project's tracker; fails with [EXIT_ISSUE] when it cannot be read or is not there. */
+    /**
+     * The issue from the project's tracker, by the id [typed] or, since a tracker reads by id only, by the id the store
+     * recorded for the identifier [typed] (Loop-669). Fails with [EXIT_ISSUE] when it cannot be read or is not there.
+     */
     private fun fetch(
         project: OpenedProject,
-        id: String,
+        typed: NamespacedId,
     ): Issue {
-        val workflow = project.workflow
-        return runBlocking { project.tracker().fetchIssuesByIds(listOf(id)) }
-            .getOrElse { fail("cannot read \"$issue\" in ${trackerLocation(workflow)}: ${it.sentence()}", EXIT_ISSUE) }
+        val unknown = "no issue \"$issue\" in ${trackerLocation(project.workflow)}"
+        val tracker = project.tracker()
+        return read(tracker, project, typed.value)
+            ?: read(tracker, project, storedId(project, typed, unknown))
+            ?: fail(unknown, EXIT_ISSUE)
+    }
+
+    /** The issue [id] as the tracker returns it, null when it returns none. */
+    private fun read(
+        tracker: TrackerAdapter,
+        project: OpenedProject,
+        id: String,
+    ): Issue? =
+        runBlocking { tracker.fetchIssuesByIds(listOf(id)) }
+            .getOrElse { fail("cannot read \"$issue\" in ${trackerLocation(project.workflow)}: ${it.sentence()}", EXIT_ISSUE) }
             .firstOrNull()
-            ?: fail(runIdGiven(project) ?: "no issue \"$issue\" in ${trackerLocation(workflow)}", EXIT_ISSUE)
+
+    /**
+     * The id the store recorded for the identifier [typed], which the tracker did not find as an id. Fails with
+     * [EXIT_ISSUE] when there is no other id to read, so with [unknown], or with the sentence of [runIdGiven] for a run
+     * id of the project (Loop-536), and with [EXIT_STORE] when the store cannot be read.
+     */
+    private fun storedId(
+        project: OpenedProject,
+        typed: NamespacedId,
+        unknown: String,
+    ): String {
+        val store =
+            project.readOnlyStore().getOrElse {
+                if (it.cause is StoreError.NotCreated) fail(unknown, EXIT_ISSUE)
+                fail(it.sentence(), EXIT_STORE)
+            }
+        return store.use {
+            val id =
+                runBlocking { StoreReads(store).storedIssueId(project.projectId, project.ids, typed) }
+                    .getOrElse { fail("cannot read the store at ${project.storeFile}: ${it.sentence()}", EXIT_STORE) }
+            when (id) {
+                null ->
+                    fail(
+                        runIdGiven(store, project.projectId, project.ids, issue, "trace")
+                            ?: "$unknown, and the store recorded no issue with that identifier",
+                        EXIT_ISSUE,
+                    )
+                typed.value -> fail(unknown, EXIT_ISSUE)
+                else -> id
+            }
+        }
     }
 
     /** Loop-536: the sentence of [runIdGiven] when the issue given is a run id of the project, read from its store. */

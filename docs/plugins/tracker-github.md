@@ -491,7 +491,6 @@ Recorded so later issues close them.
 - **No real write run yet.** The writes are tested against responses written by hand after GitHub's documented shapes, since no agent sees a token with write access. The run against the playground repository is bl-40, done by a human.
 - **The comment author is the token's account.** GitHub sets it; the author Loop gives a comment (`agent <id>`, `loop`) is not written, so an agent's comment reads as the token owner's in GitHub and under `## Comments`, or as the App's bot when Loop [posts as a GitHub App](#posting-as-a-github-app).
 - **A human's return is not a human touch.** The ledger records a `human_touch` when an issue is dispatched again after its last attempt left it outside the active states (m2-19). An issue handed off by labels stays `open`, so restoring `ready-for-agent` is not counted.
-- **`loop trace` takes the issue number**, such as `loop trace 26`, not the identifier `Hello-World-26`: it looks the issue up by id.
 - **Blockers past 100.** The blocked_by list is read in one page of 100. An issue with more blockers stays blocked with `blocked_by <n> unreadable`.
 - **Blockers only for candidates.** An issue that is closed or lacks a required label has an empty `blocked_by`, so `blocked_by` alone does not tell an issue with no blocker from one that was not asked.
 - **Requests in a refresh are sequential**, one per running issue. With Loop's concurrency limits that is a handful of requests a tick.
