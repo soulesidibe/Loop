@@ -729,10 +729,11 @@ Loop runs until you stop it with Ctrl+C or `loop stop`. In another terminal, go 
 
 ```sh
 loop status
-loop trace demo-1
+loop trace 12       # GitHub issue 12
+loop trace demo-1   # an issue of the files tracker
 ```
 
-`demo-1` is the issue of the `files` tracker. For a GitHub issue, use its number in the commands below.
+The text below uses `demo-1`. For a GitHub issue, use its number in the commands.
 
 The agent works in `../<folder>-workspaces/demo-1/`. It creates `hello.txt`, commits it and hands the issue off. Then Loop runs the check command in the workspace. On macOS, Loop also checks the guards and runs the command of the criterion. Then the delivery decides:
 
