@@ -84,6 +84,7 @@ jobs:
               fi
             else
               highest_milestone=""
+              minor_label=""
               for sha in $commits; do
                 pulls_json=""
                 matched=""
@@ -143,17 +144,31 @@ jobs:
                     fi
                   fi
                 done <<< "$same_repo_heads"
+
+                # Only someone with triage access can label a pull request, so a labeled fork PR counts too.
+                has_minor_label=$(jq 'any(.[]; any(.labels[]; .name == "release:minor"))' <<< "$matched")
+                if [ "$has_minor_label" = "true" ]; then
+                  echo "Commit ${sha} asks for a minor release with the release:minor label"
+                  minor_label="yes"
+                fi
               done
+
+              # The next version when no milestone sets it: one minor up if a merged pull request asked for it.
+              if [ -n "$minor_label" ]; then
+                next_version="${major}.$((10#$minor + 1)).0"
+              else
+                next_version="${major}.${minor}.$((10#$patch + 1))"
+              fi
 
               if [ -n "$highest_milestone" ]; then
                 if [ "$((10#$major))" -ne 0 ] || [ "$highest_milestone" -le "$((10#$minor))" ]; then
-                  echo "::warning::Merged release/m${highest_milestone} does not advance past ${last_tag}; bumping patch instead."
-                  version="${major}.${minor}.$((10#$patch + 1))"
+                  echo "::warning::Merged release/m${highest_milestone} does not advance past ${last_tag}; using ${next_version} instead."
+                  version="$next_version"
                 else
                   version="0.${highest_milestone}.0"
                 fi
               else
-                version="${major}.${minor}.$((10#$patch + 1))"
+                version="$next_version"
               fi
             fi
           fi
