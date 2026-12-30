@@ -2,7 +2,7 @@
 
 `loop status --line` prints one short line about a project: what runs, what waits for you and what the project spent today. It is made for the status line of Claude Code, so you see Loop while you work, on the Mac that runs Loop.
 
-Written 2026-12-15 in issue op-06 (#257). Terms follow [`CONTEXT.md`](../CONTEXT.md).
+Terms follow [`CONTEXT.md`](../CONTEXT.md).
 
 ## Contents
 
@@ -64,7 +64,7 @@ Measured on 2026-12-15 on an Apple silicon Mac, seven runs each, through the ins
 
 The limit: **under 5 seconds** on a store of a million events. Reading the store adds about 0.7 s on that store: the line reads only the starts and ends of attempts, never the turns and usage that make most of a store. The rest is the startup that every command which opens the store pays, mostly loading SQLite's native library. Over SSH, add the time of the connection.
 
-Since op-15 the store has indexes for these reads, and SQLite's native library is copied once to `<LOOP_HOME>/native/` instead of being extracted at each start. In process, on a store of 20,400 events and 600 attempts over 10 runs, the line's reads take about 10 ms once the store is open. During a live run `loop status --line` reads the status snapshot and opens no store at all, so what is left is the start of the JVM. A script that reads the snapshot itself, as above, starts none.
+These times were measured before the store had indexes for these reads. The store has them now, and Loop copies SQLite's native library once to `<LOOP_HOME>/native/` instead of extracting it at each start. In process, on a store of 20,400 events and 600 attempts over 10 runs, the line's reads take about 10 ms once the store is open. During a live run `loop status --line` reads the status snapshot and opens no store at all, so what is left is the start of the JVM. A script that reads the snapshot itself, as above, starts none.
 
 A status line should print at once, so the config below prints the line saved by the last run and refreshes it in the background when it is older than 30 seconds. The line is then at most about half a minute late, and Claude Code never waits on Loop.
 

@@ -4,7 +4,7 @@
 
 For one line in the Claude Code status line, see [`loop status --line`](status-line.md).
 
-Written 2026-12-15 in issue op-05 (#256). Terms follow [`CONTEXT.md`](../CONTEXT.md).
+Terms follow [`CONTEXT.md`](../CONTEXT.md).
 
 ## Contents
 

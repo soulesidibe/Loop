@@ -348,7 +348,7 @@ On macOS, `loop init` also writes these parts:
 - **`acceptance_commands`:** Loop runs the command of each criterion that has one, such as `` - [ ] `test -f hello.txt` passes ``.
 - **`guards.protect`:** a change to `WORKFLOW.md`, `.github/workflows/` or `.github/actions/` stops the issue.
 - **`guards.deny`:** Loop refutes a result that deletes tests, skips tests or weakens assertions. `loop init` counts the tests in the files that git tracks, and names their languages in `guards.languages`. When it finds no test, `deny` and `languages` are a comment.
-- **`delivery`:** the delivery that you chose, see the next section.
+- **`delivery`:** the delivery that you chose, see [the auto merge question](#the-auto-merge-question).
 
 #### The auto merge question
 
