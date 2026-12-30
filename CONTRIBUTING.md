@@ -13,7 +13,7 @@ You do not need to write code to help. The most useful thing today is to run Loo
 
 Issues and discussions are public. Before you paste an output, remove tokens, private names and private code.
 
-A new issue gets the label `needs-triage`. The maintainer reads it, then changes the label or asks you for more information. Loop works an issue only after the maintainer adds the label `ready-for-agent`. One person maintains Loop, so there is no fixed response time.
+A new issue gets the label `needs-triage`. The maintainer reads it, then changes the label or asks you for more information. Loop never works an issue from outside the project directly. For that work, the maintainer writes a new issue that links to yours. One person maintains Loop, so there is no fixed response time.
 
 ## Pull requests
 

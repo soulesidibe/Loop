@@ -3,6 +3,3 @@ contact_links:
   - name: Question, or feedback on your first run
     url: https://github.com/soulesidibe/Loop/discussions
     about: Ask how to do something, or say where you stopped.
-  - name: Security problem
-    url: https://github.com/soulesidibe/Loop/security/advisories/new
-    about: Report it privately. Do not open a public issue.

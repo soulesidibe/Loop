@@ -1,5 +1,5 @@
 name: Bug report
-description: Loop did something wrong, or stopped you.
+description: Loop did something wrong.
 labels: [bug, needs-triage]
 body:
   - type: markdown
