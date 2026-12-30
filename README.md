@@ -285,6 +285,14 @@ See [`docs/self-hosting.md`](docs/self-hosting.md) for install options and how t
 
 ## Quick start
 
+### Before you start
+
+You need:
+
+- **Loop.** See [Install](#install).
+- **git 2.45 or later.** Check it with `git --version`. Ubuntu 24.04 has git 2.43. [Requirements](#requirements) has the command that installs a newer git.
+- **At least one agent CLI on your `PATH`:** Claude Code (`claude`), Codex (`codex`) or the Antigravity CLI (`agy`).
+
 ### 1. Sign in an agent (macOS with Seatbelt)
 
 Under `sandbox.kind: seatbelt`, each runtime uses an isolated agent home under `~/.loop` instead of your personal login. Sign in once and verify the status:
@@ -303,6 +311,8 @@ In a git repository with at least one commit, run:
 ```sh
 loop init
 ```
+
+The rest of this step explains each question and each project type. After `loop init`, continue with [step 3](#3-give-loop-a-github-token).
 
 `loop init` asks up to four questions, and one more with the `github` tracker. It skips a question when the folder leaves one choice only. For an Xcode project on macOS, it can also ask for the scheme and the UI test mode. The first three have a default that `loop init` reads from the folder.
 
@@ -417,8 +427,8 @@ For a tool that `loop init` does not know, add its build files, such as `build.z
 
 At the end, `loop init` runs `loop doctor` on the new file. Then it prints what is left to do:
 
-- On macOS, when the token is not stored yet: `loop keychain set github-token` (after `loop keychain init` the first time).
-- On Linux: the variable to export.
+- On macOS, when the token is not stored yet: `loop keychain set github-token` (after `loop keychain init` the first time), see [step 3](#3-give-loop-a-github-token).
+- On Linux: the variable to export, see [step 3](#3-give-loop-a-github-token).
 - With a GitHub App: the key to export on Linux, and the install link when the App is not installed yet. There is no token to store.
 - When the check is the placeholder: the check command to set.
 - When `loop init` does not know the tool: the parts that are not set up yet.
@@ -438,15 +448,6 @@ on       Pull request: Loop opens it on acme/widgets, into main
 ```
 
 The other lines are `Merge risk`, `CI wait`, `Auto merge`, `Branch rules` and, with the `github` tracker, `Notifications`. `loop doctor` ends with the same lines, so run it again after a change. Loop reads them from `WORKFLOW.md`, thus they are also right after you edit the file. [The parts that are on and off](docs/self-hosting.md#the-parts-that-are-on-and-off) explains each line.
-
-With the `github` tracker or a pull request, Loop needs a GitHub token, or a [GitHub App](docs/github-app.md) in its place. For a token, make a fine grained token at <https://github.com/settings/personal-access-tokens/new>. Limit it to the repository, with Issues read and write. For a pull request, with or without auto merge, also give it Contents read and write, Pull requests read and write, and Actions read. Then store it on macOS:
-
-```sh
-loop keychain init        # the first time only
-loop keychain set github-token
-```
-
-On Linux, export it in the shell that starts `loop run`: `export GITHUB_TOKEN=<token>`.
 
 #### Android projects
 
@@ -650,11 +651,52 @@ You get the placeholder when the top `CMakeLists.txt` has no `enable_testing()` 
 
 The sandbox blocks `github.com`. If your dependencies come from there, `loop init` tells you. It also writes a comment with the setting that opens `github.com`. With this setting, an agent can reach any public repository on GitHub. `loop init` writes the same comment for gems and Dart packages from GitHub.
 
-### 3. Add a sample issue and run Loop
+### 3. Give Loop a GitHub token
 
-If `loop init` wrote the placeholder check, replace it before the first run. In `WORKFLOW.md`, put the command that builds and tests your project. Otherwise, the run ends in a failed check.
+Skip this step in these two cases:
 
-With the `github` tracker, a new repository has no `ready-for-agent` label yet, and Loop does not create this label. Create it first, on the Labels page of the repository or with `gh label create ready-for-agent`. Then open your first issue. On macOS, give it a section `## Acceptance criteria`. Put the label on it. `loop doctor` warns while a label of `tracker.required_labels` is missing on the repository.
+- You made a [GitHub App](docs/github-app.md) in `loop init`. Loop uses the key of the App in place of a token. On Linux, export this key as the last lines of `loop init` say.
+- You use the `files` tracker with no pull request.
+
+Make a fine grained token at <https://github.com/settings/personal-access-tokens/new>. Limit it to the repository. Then give it these permissions:
+
+- **For the `github` tracker:** Issues read and write.
+- **For a pull request, with or without auto merge:** Contents read and write, Pull requests read and write, and Actions read.
+
+On macOS, store the token in Loop's keychain file:
+
+```sh
+loop keychain init        # the first time only
+loop keychain set github-token
+```
+
+On Linux, export the token in the terminal that starts `loop run`. Also export it in each terminal where you run `loop approve`:
+
+```sh
+export GITHUB_TOKEN=<token>
+```
+
+Then run `loop doctor` to check the setup.
+
+### 4. Add a sample issue and run Loop
+
+If `loop init` wrote the placeholder check, replace it before the first run. In `WORKFLOW.md`, put the command that builds and tests your project. Otherwise, the run ends in a failed check. After each edit of `WORKFLOW.md`, run `loop doctor` again.
+
+With the `github` tracker, Loop works only the open issues that have the label `ready-for-agent`. Loop does not create this label. Create it on the Labels page of the repository, or with `gh label create ready-for-agent`. `loop doctor` warns while the label is missing.
+
+Then open an issue with the title "Add a hello file" and this body:
+
+```markdown
+## What
+
+Create `hello.txt` with one line of text.
+
+## Acceptance criteria
+
+- [ ] `test -f hello.txt` passes
+```
+
+On macOS, Loop needs the section `## Acceptance criteria`. Put the label `ready-for-agent` on the issue. GitHub gives the issue a number, such as 12. Use this number in the commands: `loop trace 12` and `loop approve 12`. Loop shows the issue as `<repository>-12`. Its folder has this name too, and its branch is `loop/<repository>-12`.
 
 With the `files` tracker, create `.loop/issues/demo-1-hello.md`:
 
@@ -683,11 +725,14 @@ Start Loop:
 loop run
 ```
 
-Loop runs until you stop it with Ctrl+C or `loop stop`. In another terminal, look at the trace of the issue:
+Loop runs until you stop it with Ctrl+C or `loop stop`. In another terminal, go to the same folder. Then look at the project and at the trace of the issue:
 
 ```sh
+loop status
 loop trace demo-1
 ```
+
+`demo-1` is the issue of the `files` tracker. For a GitHub issue, use its number in the commands below.
 
 The agent works in `../<folder>-workspaces/demo-1/`. It creates `hello.txt`, commits it and hands the issue off. Then Loop runs the check command in the workspace. On macOS, Loop also checks the guards and runs the command of the criterion. Then the delivery decides:
 
