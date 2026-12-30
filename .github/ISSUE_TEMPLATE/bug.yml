@@ -1,0 +1,63 @@
+name: Bug report
+description: Loop did something wrong, or stopped you.
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove tokens, private names and private code from all that you paste.
+
+        For a security problem, do not use this form. [Report it privately](https://github.com/soulesidibe/Loop/security/advisories/new).
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: Also say what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you ran
+      description: The commands, in order.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Loop version
+      description: The output of `loop --version`. If the installer failed, write "installer".
+      placeholder: loop 0.5.5
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS, Apple silicon
+        - macOS, Intel
+        - Linux, arm64
+        - Linux, x64
+        - Another platform
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options:
+        - Claude Code
+        - Codex
+        - Gemini (Antigravity CLI)
+        - Another agent
+        - The problem came before an agent started
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The output of `loop doctor` helps most. For a problem with one issue, add `loop trace <issue>`.
+      render: text

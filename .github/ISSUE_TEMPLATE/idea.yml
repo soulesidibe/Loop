@@ -1,0 +1,21 @@
+name: Idea
+description: Something that Loop does not do yet.
+labels: [enhancement, needs-triage]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you are trying to do
+      description: Describe the goal and your situation, not only the feature.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: How do you do it now, with or without Loop? What is wrong with it?
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How could Loop help? You can leave this empty.
