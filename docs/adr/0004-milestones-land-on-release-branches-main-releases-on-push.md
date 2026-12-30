@@ -6,6 +6,8 @@ A milestone now lands on its own release branch, `release/<name>` (for M5, `rele
 
 Every push to `main` that changes what ships starts a release. The version is `0.<milestone>.<patch>`: the merge of a numbered milestone release branch `release/m<n>` sets the minor (`0.<n>.0`), anything else bumps the patch. Non-numbered milestones such as R1 land directly on `main` as patches until a branch naming rule is chosen for them, and `release.yml` fails closed on any unrecognized `release/*` branch name (amended 2026-12-14). The publish job waits for the owner's approval, and only then creates the tag and the release, so a push nobody approves publishes nothing.
 
+The owner can also raise the minor without a milestone (amended 2026-12-30). A merged pull request with the label `release:minor` makes the next release `0.<minor + 1>.0`. Several labeled pull requests in one release raise the minor once. If a milestone branch in the same release sets a higher minor, the milestone wins. A milestone whose number is not above the current minor does not set the minor. Its merge then counts as any other merge.
+
 ## Considered options
 
 - **One base per workflow, switched to the release branch for the length of a milestone:** no code, but backlog fixes would wait for the whole milestone, and the feature that lifts that limit would itself land on the release branch, out of reach of the running Loop, which follows `main`.
