@@ -225,6 +225,7 @@ class InstallScriptTest {
         val recorded = root.resolve("launcher.txt")
         val agent = fixture.agentScript.readText()
         fixture.agentScript.writeText(agent.replaceFirst("set -e\n", "set -e\necho \"\$LOOP_LAUNCHER\" > '$recorded'\n"))
+        fixture.agentScript.makeExecutable()
         fixture.issue("t-1")
 
         val builder =

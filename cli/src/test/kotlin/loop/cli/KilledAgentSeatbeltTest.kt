@@ -41,6 +41,7 @@ class KilledAgentSeatbeltTest {
         stallMs: Long,
     ) {
         fixture.agentScript.writeText("#!/bin/sh\nIFS= read -r line\n: > '$started'\nsleep 300\n")
+        fixture.agentScript.makeExecutable()
         PluginJars.buildSandbox(
             root.resolve("plugin-work").createDirectories(),
             fixture.loopHome.resolve("plugins").createDirectories(),

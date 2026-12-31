@@ -102,6 +102,7 @@ class AskToolTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     private fun runOnce(): LoopResult =

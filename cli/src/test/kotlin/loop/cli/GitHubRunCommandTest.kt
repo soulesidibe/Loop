@@ -287,6 +287,7 @@ class GitHubRunCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         writeWorkflow()
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once", env = mapOf("GITHUB_TOKEN" to token))

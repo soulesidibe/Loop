@@ -167,6 +167,7 @@ class LoopFixture(
             |
             """.trimMargin(),
         )
+        agentScript.makeExecutable()
     }
 
     /** How many times an agent that logs its calls to [agentCallsFile] ran. */

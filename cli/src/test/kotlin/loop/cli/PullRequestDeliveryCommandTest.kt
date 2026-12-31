@@ -915,6 +915,7 @@ class PullRequestDeliveryCommandTest {
                 "user.email=other@example.com commit-tree \"${'$'}t\" -p main -m moved) && " +
                 "git --git-dir=$bare update-ref refs/heads/main \"${'$'}c\"\n"
         fixture.agentScript.writeText(fixture.agentScript.readText().replace("mkdir -p .loop\n", moveUpstream + "mkdir -p .loop\n"))
+        fixture.agentScript.makeExecutable()
 
         runOnce()
 

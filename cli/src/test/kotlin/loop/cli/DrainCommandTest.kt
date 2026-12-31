@@ -60,6 +60,7 @@ class DrainCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     private fun started(): List<String> = (startedDir.toFile().list() ?: emptyArray()).sorted()

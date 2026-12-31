@@ -85,6 +85,7 @@ class LoopModeCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         loopMode("exit 3")
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
@@ -121,6 +122,7 @@ class LoopModeCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     /** A check that passes once `fixed.txt` exists, else prints 50 numbered lines and `boom`, then exits 7. */
@@ -197,6 +199,7 @@ class LoopModeCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         loopMode("true", extra = "      guards:\n        protect: [guarded/, WORKFLOW.md]", maxTurns = 2)
         fixture.useGitWorktrees()
 

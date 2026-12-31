@@ -74,6 +74,7 @@ class HoldoutCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     @Test
@@ -155,6 +156,7 @@ class HoldoutCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         holdoutMode(maxTurns = 3)
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
@@ -195,9 +197,11 @@ class HoldoutCommandTest {
         fixture.issue("t-1")
         val script = hiddenCheck()
         script.writeText("#!/bin/sh\necho \"${'$'}LOOP_HOLDOUT\" > \"$inputs/holdout-env.txt\"\nexit 0\n")
+        script.makeExecutable("rwx------")
         fixture.agentScript.toFile().writeText(
             "#!/bin/sh\nset -e\necho \"agent=${'$'}{LOOP_HOLDOUT-unset}\" > \"$inputs/agent-env.txt\"\nloop tool move review\n",
         )
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """
@@ -227,6 +231,7 @@ class HoldoutCommandTest {
         fixture.issue("t-1")
         val script = hiddenCheck()
         fixture.agentScript.toFile().writeText("#!/bin/sh\nset -e\ntouch fixed.txt\nloop tool move review\n")
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             sandbox = "none",
             extra =

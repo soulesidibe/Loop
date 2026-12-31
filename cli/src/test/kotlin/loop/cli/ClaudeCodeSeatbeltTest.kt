@@ -997,7 +997,7 @@ class ClaudeCodeSeatbeltTest {
         val workspace = workspaceRoot.resolve("t-1").createDirectories()
         // The stand in owner folder: what each step of the session's preparation would change through a link.
         val owner = root.resolve("owner").createDirectories()
-        owner.makeExecutable()
+        Files.setPosixFilePermissions(owner, PosixFilePermissions.fromString("rwxr-xr-x"))
         owner.resolve("CLAUDE.md").writeText("owner's notes\n")
         owner.resolve("settings.json").writeText("{\"owner\":true}\n")
         owner

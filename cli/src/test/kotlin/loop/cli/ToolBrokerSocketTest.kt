@@ -258,6 +258,7 @@ class ToolBrokerSocketTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     /** The broker values the agent wrote, once it wrote them; fails when the run ends first. */

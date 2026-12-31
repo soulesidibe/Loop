@@ -214,6 +214,7 @@ class CloneWorkspaceCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """
@@ -262,6 +263,7 @@ class CloneWorkspaceCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """

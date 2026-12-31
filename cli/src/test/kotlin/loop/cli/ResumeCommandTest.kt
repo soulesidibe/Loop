@@ -203,6 +203,7 @@ class ResumeCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(extra = "agent:\n  max_turns: 1\nretries:\n  max_continuations: 1")
         fixture.issue("t-1")
         runOnce()

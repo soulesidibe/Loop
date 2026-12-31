@@ -29,6 +29,7 @@ class CommandRunnerEnvTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         val text = fixture.workflow.readText()
         fixture.workflow.writeText(
             text
@@ -88,6 +89,7 @@ class CommandRunnerEnvTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """

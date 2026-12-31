@@ -344,7 +344,7 @@ class InstallCommandTest {
                 } finally {
                     // The copy may have recreated the locked folder in install.tmp, with the same mode.
                     root.resolve("other/install.tmp/extra").takeIf { it.exists() }?.let {
-                        it.makeExecutable("rwx------")
+                        Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwx------"))
                     }
                 }
             }

@@ -129,6 +129,7 @@ class KeychainReferenceCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
 
         val result =
             fixture.loop(

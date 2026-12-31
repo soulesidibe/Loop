@@ -58,6 +58,7 @@ class ResultFileCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     private fun run(): LoopResult =
@@ -106,6 +107,7 @@ class ResultFileCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         loopMode()
 
         val result = run()
@@ -198,6 +200,7 @@ class ResultFileCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         loopMode("no-such-command-m2-15")
 
         run()
@@ -236,6 +239,7 @@ class ResultFileCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         loopMode("true", extra = "      guards:\n        protect: [guarded/]")
         fixture.useGitWorktrees()
 
@@ -394,6 +398,7 @@ class ResultFileCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """

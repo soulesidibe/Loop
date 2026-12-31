@@ -435,6 +435,7 @@ class ResourceToolsTest {
             |
             """.trimMargin(),
         )
+        project.agentScript.makeExecutable()
     }
 
     /** The tool and the answer of each call the agent of [issue] in [project] made, in order. */

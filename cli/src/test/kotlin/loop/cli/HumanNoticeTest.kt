@@ -160,6 +160,7 @@ class HumanNoticeTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     @Test

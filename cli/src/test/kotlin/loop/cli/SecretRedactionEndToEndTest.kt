@@ -57,6 +57,7 @@ class SecretRedactionEndToEndTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.issue("t-1")
 
         val result =

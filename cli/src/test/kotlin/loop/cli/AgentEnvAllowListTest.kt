@@ -60,6 +60,7 @@ class AgentEnvAllowListTest {
         val checkDump = root.resolve("check-env.txt")
         val holdoutDump = root.resolve("holdout-env.txt")
         fixture.agentScript.writeText("#!/bin/sh\nset -e\nenv > '$agentDump'\nloop tool move review\n")
+        fixture.agentScript.makeExecutable()
         executable(fixture.loopHome.resolve("holdout/acceptance.sh"), "#!/bin/sh\nenv > '$holdoutDump'\n", mode = "rwx------")
         fixture.writeWorkflow(
             extra =

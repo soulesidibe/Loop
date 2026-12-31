@@ -99,6 +99,7 @@ class KeepAwakeRunTest {
         caffeinate.makeExecutable()
         fixture.issue("t-1")
         fixture.agentScript.writeText("#!/bin/sh\nsleep 30\n")
+        fixture.agentScript.makeExecutable()
         val running = fixture.start("run", fixture.workflow.toString(), env = mapOf("PATH" to "$bin:${System.getenv("PATH")}"))
         try {
             if (!awaitFile(argsFile)) {

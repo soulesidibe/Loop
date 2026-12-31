@@ -120,6 +120,7 @@ class InitRunCommandTest {
         fixture.agentScript.writeText(
             "#!/bin/sh\nset -e\necho \"hello from \$LOOP_ISSUE_IDENTIFIER\" > hello.txt\necho \"\$LOOP_ISSUE_ID\" >> \"${fixture.agentCallsFile}\"\n",
         )
+        fixture.agentScript.makeExecutable()
         fixture.workflow.writeText(
             written
                 .replace("    repo: octocat/Hello-World\n", "    repo: octocat/Hello-World\n    api_url: $apiUrl\n")

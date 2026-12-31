@@ -30,6 +30,7 @@ class StopCommandTest {
     /** An agent that marks its issue as started, then runs until it is stopped. */
     private fun useSlowAgent() {
         fixture.agentScript.writeText("#!/bin/sh\necho \$\$ > '$startedDir'/\"\$LOOP_ISSUE_IDENTIFIER\"\nsleep 30\n")
+        fixture.agentScript.makeExecutable()
     }
 
     private fun awaitStarted(vararg identifiers: String): Boolean {

@@ -260,6 +260,7 @@ class ExporterPluginsTest {
         fixture.issue("t-1")
         val started = root.resolve("started")
         fixture.agentScript.writeText("#!/bin/sh\ntouch '$started'\nsleep 30\n")
+        fixture.agentScript.makeExecutable()
         // A collector that takes each connection and never answers, unlike a refused port: each export waits its whole timeout.
         ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { collector ->
             val held = Collections.synchronizedList(mutableListOf<Socket>())

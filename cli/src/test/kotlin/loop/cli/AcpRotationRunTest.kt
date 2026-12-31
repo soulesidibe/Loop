@@ -145,6 +145,7 @@ class AcpRotationRunTest {
             exit 0
             """.trimIndent() + "\n",
         )
+        fakeAgy.makeExecutable()
         val modelWarn = runnerPreflight(loaded, host().rawEnv)
         assertNull(modelWarn.error)
         assertTrue(modelWarn.warnings.single().contains("was not listed by"), "${modelWarn.warnings}")
