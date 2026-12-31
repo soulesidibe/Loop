@@ -278,6 +278,7 @@ class UncaughtExceptionCommandsTest {
         fixture.issue("t-1")
         val started = root.resolve("agent-started")
         fixture.agentScript.writeText("#!/bin/sh\ntouch '$started'\nsleep 30\n")
+        fixture.agentScript.makeExecutable()
 
         // The agent process needs the host PATH, which the in-process host env does not have by default.
         val result =

@@ -1649,7 +1649,7 @@ class ClaudeCodeSeatbeltTest {
     ): Path {
         path.parent.createDirectories()
         path.writeText(text)
-        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwxr-xr-x"))
+        path.makeExecutable()
         return path
     }
 

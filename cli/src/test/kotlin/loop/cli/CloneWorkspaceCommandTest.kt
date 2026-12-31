@@ -3,7 +3,6 @@ package loop.cli
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -55,7 +54,7 @@ class CloneWorkspaceCommandTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
     }
 
     private val verify =
@@ -143,7 +142,7 @@ class CloneWorkspaceCommandTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(extra = verify)
         fixture.workflow.writeText(fixture.workflow.readText().replace("  git: hooks\n", "  git: clone\n"))
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)
@@ -215,6 +214,7 @@ class CloneWorkspaceCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """
@@ -263,6 +263,7 @@ class CloneWorkspaceCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """
@@ -347,7 +348,7 @@ class CloneWorkspaceCommandTest {
                 "case \"\$last\" in version|--version) echo 'git version $version'; exit 0;; esac\n" +
                 "exec '$real' \"\$@\"\n",
         )
-        Files.setPosixFilePermissions(stub, PosixFilePermissions.fromString("rwxr-xr-x"))
+        stub.makeExecutable()
         return dir
     }
 
@@ -410,7 +411,7 @@ class CloneWorkspaceCommandTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
         // Refuted on the first attempt, one line; verified on the next, two.
         fixture.writeWorkflow(
             extra =

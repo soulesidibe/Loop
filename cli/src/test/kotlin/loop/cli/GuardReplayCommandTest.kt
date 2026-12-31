@@ -4,9 +4,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import loop.store.SqliteEventStore
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -41,7 +39,7 @@ class GuardReplayCommandTest {
         val resultFile = root.resolve("result.json").also { it.writeText(result + "\n") }
         val script = bin.resolve("claude")
         script.writeText("#!/bin/sh\ncat >> '${root.resolve("prompts.log")}'\ncat '$resultFile'\n")
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
     }
 
     private fun env(): Map<String, String> = mapOf("PATH" to "$bin:/usr/bin:/bin")
@@ -121,7 +119,7 @@ class GuardReplayCommandTest {
         // A model name the runtime does not know: every call fails.
         val script = bin.resolve("claude")
         script.writeText("#!/bin/sh\ncat >> '${root.resolve("prompts.log")}'\necho 'unknown model' >&2\nexit 1\n")
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         val folder = replaySet()
 
         val result = fixture.inProcess("guard", "replay", folder.toString(), "--model", "claude-haiku-4-6x", env = env())

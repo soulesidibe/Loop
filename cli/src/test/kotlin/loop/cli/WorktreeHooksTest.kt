@@ -25,7 +25,6 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
 import kotlin.io.path.readText
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -712,7 +711,7 @@ class WorktreeHooksTest {
         val trap =
             root.resolve("clone-mode-trap.sh").apply {
                 writeText("#!/bin/sh\ntouch '$marker'\ncat\n")
-                toFile().setExecutable(true)
+                makeExecutable()
             }
         repo.git("checkout", "--quiet", "-b", "elsewhere", cwd = workspace.path)
         repo.git("config", "filter.trap.smudge", "sh $trap", cwd = workspace.path)
@@ -744,7 +743,7 @@ class WorktreeHooksTest {
         val trap =
             root.resolve("fallthrough-trap.sh").apply {
                 writeText("#!/bin/sh\ntouch '$marker'\ncat\n")
-                toFile().setExecutable(true)
+                makeExecutable()
             }
         repo.git("checkout", "--quiet", "--detach", "HEAD", cwd = workspace.path)
         repo.git("config", "filter.trap.smudge", "sh $trap", cwd = workspace.path)
@@ -926,16 +925,13 @@ class WorktreeHooksTest {
     fun `the hooks run no program that the clone's config names`() {
         val workspace = prepareClone()
         val marker = root.resolve("marker")
-        val executable =
-            java.nio.file.attribute.PosixFilePermissions
-                .fromString("rwx------")
         val program = root.resolve("program.sh")
         program.writeText("#!/bin/sh\ntouch \"$marker\"\n")
-        program.setPosixFilePermissions(executable)
+        program.makeExecutable("rwx------")
         val planted = root.resolve("planted-hooks").createDirectories()
         for (name in listOf("post-checkout", "reference-transaction")) {
             planted.resolve(name).writeText("#!/bin/sh\ntouch \"$marker\"\n")
-            planted.resolve(name).setPosixFilePermissions(executable)
+            planted.resolve(name).makeExecutable("rwx------")
         }
 
         fun hooks(): List<HookResult> =

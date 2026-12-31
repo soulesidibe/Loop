@@ -5,9 +5,7 @@ import loop.core.verify.WorkspaceFingerprint
 import loop.core.verify.WorkspaceFingerprinter
 import loop.core.verify.WorkspaceGit
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -50,7 +48,7 @@ class HostGitEnvWiringTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """
@@ -83,7 +81,7 @@ class HostGitEnvWiringTest {
         // With a Host HOME whose gitconfig does not ignore the untracked file, the fingerprint sees it.
         val fixture2 = LoopFixture(root.resolve("run-case-2").createDirectories())
         fixture2.agentScript.writeText(fixture.agentScript.toFile().readText())
-        Files.setPosixFilePermissions(fixture2.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture2.agentScript.makeExecutable()
         fixture2.writeWorkflow(
             extra =
                 """

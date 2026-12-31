@@ -31,7 +31,6 @@ import loop.runner.codex.CodexRiskReviewer
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
@@ -77,7 +76,7 @@ class GuardRuntimeTest {
     ): Path {
         Files.createDirectories(path.parent)
         path.writeText(text)
-        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwxr-xr-x"))
+        path.makeExecutable()
         return path
     }
 

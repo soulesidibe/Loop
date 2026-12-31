@@ -3,9 +3,7 @@ package loop.cli
 import com.github.ajalt.clikt.testing.test
 import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readLines
 import kotlin.io.path.writeText
@@ -207,7 +205,7 @@ class ClaudeCodeStalledUsageTest {
                 "",
             ).joinToString("\n"),
         )
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 

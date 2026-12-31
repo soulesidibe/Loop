@@ -78,6 +78,7 @@ class SendBackCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     private fun runOnce(): LoopResult =

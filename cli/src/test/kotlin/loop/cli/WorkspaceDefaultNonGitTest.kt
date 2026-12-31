@@ -5,7 +5,6 @@ import loop.core.workflow.WorkspaceGitMode
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -77,7 +76,7 @@ class WorkspaceDefaultNonGitTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(extra = kind, git = null)
         assertFalse("git:" in fixture.workflow.readText(), "no workspace.git line")
         val repo = TestRepo(fixture.projectDir, fixture.homeDir).init(seed = false)

@@ -93,6 +93,7 @@ class AnswerCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     private fun runOnce(): LoopResult =

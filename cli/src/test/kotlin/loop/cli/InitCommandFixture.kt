@@ -22,7 +22,6 @@ import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.readText
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -30,7 +29,6 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.seconds
-import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
 
 /**
  * What the tests of `loop init` share: a project folder, a home folder and a run of [InitCommand] on them. The `PATH` is a
@@ -71,7 +69,7 @@ internal abstract class InitCommandFixture {
                 |
                 """.trimMargin(),
             )
-            script.setPosixFilePermissions(permissions("rwx------"))
+            script.makeExecutable("rwx------")
         }
 
     protected fun keychainFileExists() {

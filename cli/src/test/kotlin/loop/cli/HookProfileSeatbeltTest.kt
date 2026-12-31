@@ -301,7 +301,7 @@ class HookProfileSeatbeltTest {
         val workspace = workflow.workspaceRoot.resolve(key.value).createDirectories()
         val command = workspace.resolve("probe.command")
         command.writeText("#!/bin/sh\ntouch '$marker'\n")
-        command.toFile().setExecutable(true)
+        command.makeExecutable()
 
         // With no mach service, open cannot reach Launch Services; with them, lsopen is denied.
         val opened: (SandboxDenial) -> Boolean = {

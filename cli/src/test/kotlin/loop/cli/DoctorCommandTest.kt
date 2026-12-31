@@ -16,14 +16,12 @@ import java.nio.file.Path
 import java.util.Collections
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createFile
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
 
 /**
  * r1-06: `loop doctor` reports, one line per check, what `loop run` needs on this machine, with the fix of each line that
@@ -72,7 +70,7 @@ class DoctorCommandTest {
                 |
                 """.trimMargin(),
             )
-            script.setPosixFilePermissions(permissions("rwx------"))
+            script.makeExecutable("rwx------")
         }
 
     private val keychainFile: Path by lazy { fixture.homeDir.resolve("Library/Keychains/${KeychainSecrets.DEFAULT_FILE_NAME}") }
@@ -324,7 +322,7 @@ class DoctorCommandTest {
         workflows.resolve("build.yml").writeText("on: pull_request\n")
         bin.resolve("claude").also {
             it.writeText("#!/bin/sh\n")
-            it.setPosixFilePermissions(permissions("rwx------"))
+            it.makeExecutable("rwx------")
         }
         val after = doctor(env = env)
 
@@ -984,7 +982,7 @@ class DoctorCommandTest {
         fixture.writeWorkflow(extra = "channel:\n  comments: true\n")
         val bin = root.resolve("bin").createDirectories()
         bin.resolve("claude").writeText("#!/bin/sh\nexit 0\n")
-        bin.resolve("claude").setPosixFilePermissions(permissions("rwxr-xr-x"))
+        bin.resolve("claude").makeExecutable()
 
         val on = doctor(env = mapOf("PATH" to "$bin:/usr/bin:/bin"))
 
@@ -1388,10 +1386,10 @@ class DoctorCommandTest {
     fun `a hung --version is cut at the limit`() {
         val hung = root.resolve("hung-tool")
         hung.writeText("#!/bin/sh\nsleep 300\n")
-        hung.setPosixFilePermissions(permissions("rwx------"))
+        hung.makeExecutable("rwx------")
         val printsThenHangs = root.resolve("slow-tool")
         printsThenHangs.writeText("#!/bin/sh\necho 'slow-tool 2.0'\nsleep 300\n")
-        printsThenHangs.setPosixFilePermissions(permissions("rwx------"))
+        printsThenHangs.makeExecutable("rwx------")
         val env = mapOf("PATH" to "/usr/bin:/bin")
 
         val started = System.nanoTime()

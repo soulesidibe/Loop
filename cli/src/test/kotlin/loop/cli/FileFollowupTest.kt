@@ -71,6 +71,7 @@ class FileFollowupTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     private fun runOnce(env: Map<String, String?> = emptyMap()): LoopResult =

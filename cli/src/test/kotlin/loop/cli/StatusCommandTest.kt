@@ -1045,7 +1045,7 @@ class StatusCommandTest {
             |
             """.trimMargin(),
         )
-        script.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+        script.makeExecutable("rwx------")
         KeychainSecrets(security = script, env = emptyMap(), file = fixture.keychainFile)
     }
 
@@ -1196,6 +1196,7 @@ class StatusCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.issue("s-run")
         fixture.issue("s-retry")
         fixture.issue("s-park")
@@ -1409,6 +1410,7 @@ class StatusCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.issue("s-run")
         val running = fixture.start("run", fixture.workflow.toString())
         try {

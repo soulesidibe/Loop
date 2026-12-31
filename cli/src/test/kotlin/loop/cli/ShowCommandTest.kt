@@ -250,6 +250,7 @@ class ShowCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     @Test

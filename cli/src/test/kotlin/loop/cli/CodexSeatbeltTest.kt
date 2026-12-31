@@ -1004,7 +1004,7 @@ class CodexSeatbeltTest {
         script.append("while IFS= read -r line; do :; done\nexit 0\n")
         val file = dir.resolve("codex")
         file.writeText(script.toString())
-        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"))
+        file.makeExecutable()
         return file
     }
 
@@ -1121,7 +1121,7 @@ class CodexSeatbeltTest {
     ): Path {
         path.parent.createDirectories()
         path.writeText(text)
-        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwxr-xr-x"))
+        path.makeExecutable()
         return path
     }
 

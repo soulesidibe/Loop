@@ -285,6 +285,7 @@ class MergeGitHubCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """

@@ -12,9 +12,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.readLines
 import kotlin.io.path.readText
@@ -104,7 +102,7 @@ class InitRunCommandTest {
         fixture.issuesDir.deleteIfExists()
         project.resolve("settings.gradle.kts").writeText("rootProject.name = \"hello-world\"\n")
         project.resolve("gradlew").writeText("#!/bin/sh\nexit 0\n")
-        Files.setPosixFilePermissions(project.resolve("gradlew"), PosixFilePermissions.fromString("rwxr-xr-x"))
+        project.resolve("gradlew").makeExecutable()
         val repo = TestRepo(project, fixture.homeDir).init(seed = false)
         repo.git("remote", "add", "origin", "git@github.com:octocat/Hello-World.git")
         val env = repo.env + mapOf("PATH" to (System.getenv("PATH") ?: "/usr/bin:/bin"), "LOOP_HOME" to fixture.loopHome.toString())
@@ -122,6 +120,7 @@ class InitRunCommandTest {
         fixture.agentScript.writeText(
             "#!/bin/sh\nset -e\necho \"hello from \$LOOP_ISSUE_IDENTIFIER\" > hello.txt\necho \"\$LOOP_ISSUE_ID\" >> \"${fixture.agentCallsFile}\"\n",
         )
+        fixture.agentScript.makeExecutable()
         fixture.workflow.writeText(
             written
                 .replace("    repo: octocat/Hello-World\n", "    repo: octocat/Hello-World\n    api_url: $apiUrl\n")

@@ -16,7 +16,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.Collections
 import java.util.zip.GZIPInputStream
 import kotlin.io.path.exists
@@ -249,7 +248,7 @@ class PullRequestDeliveryCommandTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
     }
 
     /**
@@ -523,7 +522,7 @@ class PullRequestDeliveryCommandTest {
             "#!/bin/sh\n[ \"${'$'}1\" = unlock-keychain ] && exit 0\necho \"${'$'}*\" >> \"$calls\"\n" +
                 "[ \"${'$'}3\" = loop-m513-pr ] && printf '%s\\n' \"$token\" && exit 0\nexit 44\n",
         )
-        Files.setPosixFilePermissions(security, PosixFilePermissions.fromString("rwx------"))
+        security.makeExecutable("rwx------")
         val repo = setUp("human", token = "keychain:loop-m513-pr")
         val noToken = env - "LOOP_PR_TOKEN"
         val properties = mapOf(Host.SECURITY_PROPERTY to security.toString())
@@ -609,7 +608,7 @@ class PullRequestDeliveryCommandTest {
         val seenEnv = root.resolve("remote-check-env.txt")
         val git = root.resolve("bin").also { Files.createDirectories(it) }.resolve("git")
         git.writeText("#!/bin/sh\nenv > '$seenEnv'\nexec git \"$@\"\n")
-        Files.setPosixFilePermissions(git, PosixFilePermissions.fromString("rwxr-xr-x"))
+        git.makeExecutable()
         val host =
             mapOf(
                 "PATH" to (System.getenv("PATH") ?: "/usr/bin:/bin"),
@@ -730,7 +729,7 @@ class PullRequestDeliveryCommandTest {
             )
         val reviewer = root.resolve("fake-claude")
         reviewer.writeText("#!/bin/sh\ncat > /dev/null\ncat <<'ANSWER'\n$result\nANSWER\n")
-        Files.setPosixFilePermissions(reviewer, PosixFilePermissions.fromString("rwxr-xr-x"))
+        reviewer.makeExecutable()
         val repo = setUp("auto", merge = true)
         fixture.issue("t-1", criteria = criteria)
         fixture.workflow.writeText(
@@ -916,6 +915,7 @@ class PullRequestDeliveryCommandTest {
                 "user.email=other@example.com commit-tree \"${'$'}t\" -p main -m moved) && " +
                 "git --git-dir=$bare update-ref refs/heads/main \"${'$'}c\"\n"
         fixture.agentScript.writeText(fixture.agentScript.readText().replace("mkdir -p .loop\n", moveUpstream + "mkdir -p .loop\n"))
+        fixture.agentScript.makeExecutable()
 
         runOnce()
 

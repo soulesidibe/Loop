@@ -152,6 +152,7 @@ class ToolMcpCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         loopMode()
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once", timeoutSeconds = 120)
@@ -586,6 +587,7 @@ class ToolMcpCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once", timeoutSeconds = 120)
 
@@ -628,6 +630,7 @@ class ToolMcpCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         loopMode()
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once", timeoutSeconds = 180)

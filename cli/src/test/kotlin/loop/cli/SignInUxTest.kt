@@ -121,7 +121,7 @@ class SignInUxTest {
     ): Path {
         path.parent.createDirectories()
         path.writeText(body)
-        path.toFile().setExecutable(true)
+        path.makeExecutable()
         return path
     }
 

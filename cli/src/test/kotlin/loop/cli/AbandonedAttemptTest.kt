@@ -35,6 +35,7 @@ class AbandonedAttemptTest {
         fixture.issue("t-1")
         val firstPid = root.resolve("agent-1.pid")
         fixture.agentScript.writeText("#!/bin/sh\necho \$\$ > '$firstPid'\nexec sleep 60\n")
+        fixture.agentScript.makeExecutable()
         val first = fixture.start("run", fixture.workflow.toString())
         val secondPid = root.resolve("agent-2.pid")
         var second: LoopFixture.RunningLoop? = null
@@ -53,6 +54,7 @@ class AbandonedAttemptTest {
             assertTrue(header(before.stdout, 1).endsWith("running"), before.toString())
 
             fixture.agentScript.writeText("#!/bin/sh\necho \$\$ > '$secondPid'\nexec sleep 60\n")
+            fixture.agentScript.makeExecutable()
             second = fixture.start("run", fixture.workflow.toString())
             awaitPid(secondPid) ?: fail("the restarted run started no attempt\n${second.await(30)}")
             val newRun =

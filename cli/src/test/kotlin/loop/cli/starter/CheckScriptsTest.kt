@@ -1,18 +1,17 @@
 package loop.cli.starter
 
 import loop.cli.InitCommandFixture
+import loop.cli.makeExecutable
 import loop.core.verify.ProtectedPaths
 import org.junit.jupiter.api.BeforeEach
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createSymbolicLinkPointingTo
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
 
 /** The protected paths of a check command that the user types: those of the type, and the scripts the command runs. */
 internal class CheckScriptsTest : InitCommandFixture() {
@@ -28,7 +27,7 @@ internal class CheckScriptsTest : InitCommandFixture() {
         project.resolve(path).also {
             it.parent.createDirectories()
             it.writeText("\n")
-            if (executable) it.setPosixFilePermissions(permissions("rwxr-xr-x"))
+            if (executable) it.makeExecutable()
         }
 
     private fun folder() = ProjectFolder(project, host(MAC)) { null }

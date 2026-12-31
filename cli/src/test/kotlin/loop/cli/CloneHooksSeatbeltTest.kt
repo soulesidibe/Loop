@@ -31,7 +31,6 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.extension.ExtendWith
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.ServiceLoader
 import java.util.UUID
 import kotlin.io.path.createDirectories
@@ -167,7 +166,7 @@ class CloneHooksSeatbeltTest {
                     "cp '${repo.dir.resolve(".env")}' \"\$1/.git/stolen\" 2>/dev/null\n" +
                     "cat\n",
             )
-            Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+            script.makeExecutable()
         }
         return script
     }

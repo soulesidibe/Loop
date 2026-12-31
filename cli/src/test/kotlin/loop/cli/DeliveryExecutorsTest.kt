@@ -14,7 +14,6 @@ import loop.tracker.github.GitHubResponse
 import loop.tracker.github.GitHubTransport
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createFile
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.readText
@@ -231,7 +230,7 @@ class DeliveryExecutorsTest {
             security.writeText(
                 "#!/bin/sh\n[ \"${'$'}1\" = unlock-keychain ] && exit 0\n[ \"${'$'}3\" = loop-m513-pr ] && printf '%s\\n' \"$value\" && exit 0\nexit 44\n",
             )
-            Files.setPosixFilePermissions(security, PosixFilePermissions.fromString("rwx------"))
+            security.makeExecutable("rwx------")
             val file = Files.createDirectories(root.resolve("keychain")).resolve("WORKFLOW.md")
             file.writeText(
                 """
@@ -338,7 +337,7 @@ class DeliveryExecutorsTest {
                 "#!/bin/sh\n{ echo \"ARGS \$*\"; echo \"PWD \$(pwd)\"; } >> '$log'\ncat > /dev/null\n" +
                     "echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"{}\"}'\n",
             )
-            Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwxr-xr-x"))
+            it.makeExecutable()
         }
     }
 
@@ -421,7 +420,7 @@ class DeliveryExecutorsTest {
         val log = dir.resolve("codex.log")
         return dir.resolve("codex").also {
             it.writeText("#!/bin/sh\n{ echo \"ARGS \$*\"; echo \"PWD \$(pwd)\"; } >> '$log'\nexit 1\n")
-            Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwxr-xr-x"))
+            it.makeExecutable()
         }
     }
 
@@ -492,7 +491,7 @@ class DeliveryExecutorsTest {
         val log = dir.resolve("agy.log")
         return dir.resolve("agy").also {
             it.writeText("#!/bin/sh\n{ echo \"ARGS \$*\"; echo \"PWD \$(pwd)\"; } >> '$log'\nexit 1\n")
-            Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwxr-xr-x"))
+            it.makeExecutable()
         }
     }
 

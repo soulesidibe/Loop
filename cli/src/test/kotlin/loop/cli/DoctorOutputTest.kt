@@ -18,9 +18,7 @@ import loop.tracker.github.BranchRules
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -326,7 +324,7 @@ class DoctorOutputTest {
         val security =
             root.resolve("security").also {
                 it.writeText("#!/bin/sh\n[ \"$1\" = unlock-keychain ] || echo '$SECRET'\n")
-                it.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+                it.makeExecutable("rwx------")
             }
         Files.createFile(root.resolve("no-keychain"))
         val runners = RunnerPlugins.of(listOf(RunnerPlugins.Found(SayingProvider("it said $SECRET"), "saying.jar")))

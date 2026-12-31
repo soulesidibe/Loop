@@ -322,6 +322,7 @@ class ApproveCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         loopMode()
 
         runOnce()

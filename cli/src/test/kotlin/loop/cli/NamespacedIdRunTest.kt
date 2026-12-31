@@ -49,6 +49,7 @@ class NamespacedIdRunTest {
                 |
                 """.trimMargin(),
             )
+            f.agentScript.makeExecutable()
         }
     }
 

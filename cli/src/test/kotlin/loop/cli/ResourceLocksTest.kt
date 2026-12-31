@@ -123,6 +123,7 @@ class ResourceLocksTest {
         assertEquals(1, fixture.query("SELECT 1 FROM resource_locks WHERE attempt_id = '$attempt'").size)
 
         fixture.agentScript.writeText("#!/bin/sh\nloop tool move review\n")
+        fixture.agentScript.makeExecutable()
         val restarted = fixture.inProcess("run", "--once", fixture.workflow.toString())
 
         assertEquals(0, restarted.exitCode, restarted.toString())
@@ -157,6 +158,7 @@ class ResourceLocksTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     /**

@@ -4,7 +4,6 @@ import loop.core.verify.VerifyFindings
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.zip.GZIPInputStream
 import kotlin.io.path.createDirectories
 import kotlin.io.path.listDirectoryEntries
@@ -56,7 +55,7 @@ class HoldoutCommandTest {
     private fun hiddenCheck(loopHome: Path = fixture.loopHome): Path {
         val script = loopHome.resolve("holdout").createDirectories().resolve("acceptance.sh")
         script.writeText("#!/bin/sh\n# $scriptMarker\ntest -f fixed.txt && exit 0\necho \"$secret\"\nexit 1\n")
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwx------"))
+        script.makeExecutable("rwx------")
         return script
     }
 
@@ -75,6 +74,7 @@ class HoldoutCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
     }
 
     @Test
@@ -156,6 +156,7 @@ class HoldoutCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
         holdoutMode(maxTurns = 3)
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
@@ -196,9 +197,11 @@ class HoldoutCommandTest {
         fixture.issue("t-1")
         val script = hiddenCheck()
         script.writeText("#!/bin/sh\necho \"${'$'}LOOP_HOLDOUT\" > \"$inputs/holdout-env.txt\"\nexit 0\n")
+        script.makeExecutable("rwx------")
         fixture.agentScript.toFile().writeText(
             "#!/bin/sh\nset -e\necho \"agent=${'$'}{LOOP_HOLDOUT-unset}\" > \"$inputs/agent-env.txt\"\nloop tool move review\n",
         )
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """
@@ -228,6 +231,7 @@ class HoldoutCommandTest {
         fixture.issue("t-1")
         val script = hiddenCheck()
         fixture.agentScript.toFile().writeText("#!/bin/sh\nset -e\ntouch fixed.txt\nloop tool move review\n")
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             sandbox = "none",
             extra =

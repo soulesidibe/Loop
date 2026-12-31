@@ -85,6 +85,7 @@ class RunCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
 
         val first = fixture.loop("run", fixture.workflow.toString(), "--once")
 
@@ -154,6 +155,7 @@ class RunCommandTest {
         fixture.issue("t-1")
         fixture.writeWorkflow(extra = "agent:\n  max_turns: 3\ncontext:\n  max_rotations: 1")
         fixture.agentScript.writeText("#!/bin/sh\necho working\n")
+        fixture.agentScript.makeExecutable()
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
 
@@ -213,6 +215,7 @@ class RunCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
 
         val first = fixture.loop("run", fixture.workflow.toString(), "--once")
 
@@ -342,6 +345,7 @@ class RunCommandTest {
     fun `Loop-512 an attempt that ends with no handoff is not counted as succeeded, its line says it is tried again`() {
         fixture.issue("t-1")
         fixture.agentScript.writeText("#!/bin/sh\necho working\n")
+        fixture.agentScript.makeExecutable()
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
 
@@ -361,6 +365,7 @@ class RunCommandTest {
         fixture.issue("t-1")
         fixture.writeWorkflow(extra = "retries:\n  max_continuations: 1")
         fixture.agentScript.writeText("#!/bin/sh\necho working\n")
+        fixture.agentScript.makeExecutable()
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
 
@@ -586,6 +591,7 @@ class RunCommandTest {
         val pidFile = root.resolve("agent-child.pid")
         // The agent leaves a background child and keeps the attempt running until loop run is stopped.
         fixture.agentScript.writeText("#!/bin/sh\nsleep 68 &\necho \$! > '$pidFile'\nsleep 30\n")
+        fixture.agentScript.makeExecutable()
         val running = fixture.start("run", fixture.workflow.toString())
         try {
             val pid =
@@ -612,6 +618,7 @@ class RunCommandTest {
         fixture.issue("t-1")
         val pidFile = root.resolve("agent.pid")
         fixture.agentScript.writeText("#!/bin/sh\necho \$\$ > '$pidFile'\nsleep 30\n")
+        fixture.agentScript.makeExecutable()
         val running = fixture.start("run", fixture.workflow.toString())
         try {
             val pid =
@@ -637,6 +644,7 @@ class RunCommandTest {
         fixture.issue("t-1")
         val pidFile = root.resolve("agent.pid")
         fixture.agentScript.writeText("#!/bin/sh\necho \$\$ > '$pidFile'\nsleep 30\n")
+        fixture.agentScript.makeExecutable()
         val running = fixture.start("run", fixture.workflow.toString(), "--once")
         try {
             val pid =
@@ -688,6 +696,7 @@ class RunCommandTest {
             |
             """.trimMargin(),
         )
+        fixture.agentScript.makeExecutable()
 
         val result = fixture.loop("run", fixture.workflow.toString(), "--once")
 

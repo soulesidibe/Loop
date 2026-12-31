@@ -30,6 +30,7 @@ class ReconciliationCommandTest {
     /** An agent that marks its issue as started, then runs until it is stopped. */
     private fun useSlowAgent() {
         fixture.agentScript.writeText("#!/bin/sh\necho \$\$ > '$startedDir'/\"\$LOOP_ISSUE_IDENTIFIER\"\nsleep 60\n")
+        fixture.agentScript.makeExecutable()
     }
 
     /** Starts `loop run` with the slow agent and waits until the agent of [identifier] runs. */

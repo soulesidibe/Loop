@@ -4,11 +4,9 @@ import com.github.ajalt.clikt.core.CliktCommand
 import loop.core.secrets.KeychainSecrets
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createFile
 import kotlin.io.path.readLines
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -134,7 +132,7 @@ class MainFallbackTest {
         security.writeText(
             "#!/bin/sh\n[ \"${'$'}1\" = unlock-keychain ] && exit 0\necho \"${'$'}*\" >> \"$calls\"\nprintf '%s\\n' \"$value\"\n",
         )
-        security.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+        security.makeExecutable("rwx------")
         val workflow = root.resolve("WORKFLOW.md")
         workflow.writeText(
             "---\ntracker:\n  kind: files\n  provider:\n    token: keychain:loop-m513-token\n" +

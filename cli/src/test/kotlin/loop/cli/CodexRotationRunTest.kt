@@ -8,9 +8,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readLines
@@ -224,7 +222,7 @@ class CodexRotationRunTest {
                 )
         val file = dir.resolve("codex")
         file.writeText(script.joinToString("\n"))
-        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"))
+        file.makeExecutable()
         return file
     }
 

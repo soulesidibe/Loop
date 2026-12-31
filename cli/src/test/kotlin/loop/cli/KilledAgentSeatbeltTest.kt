@@ -41,6 +41,7 @@ class KilledAgentSeatbeltTest {
         stallMs: Long,
     ) {
         fixture.agentScript.writeText("#!/bin/sh\nIFS= read -r line\n: > '$started'\nsleep 300\n")
+        fixture.agentScript.makeExecutable()
         PluginJars.buildSandbox(
             root.resolve("plugin-work").createDirectories(),
             fixture.loopHome.resolve("plugins").createDirectories(),
@@ -86,7 +87,7 @@ class KilledAgentSeatbeltTest {
         val bin = root.resolve("stand-in").createDirectories()
         bin.resolve("xcrun").also {
             it.writeText("#!/bin/sh\necho '{\"devices\":{}}'\n")
-            it.toFile().setExecutable(true)
+            it.makeExecutable()
         }
         return fixture.start(
             "run",
@@ -109,7 +110,7 @@ class KilledAgentSeatbeltTest {
             "#!/bin/sh\nexec '$java' --enable-native-access=ALL-UNNAMED -XX:TieredStopAtLevel=1 -Dloop.launcher='$path' " +
                 "-cp '$classpath' loop.cli.MainKt \"$@\"\n",
         )
-        path.toFile().setExecutable(true)
+        path.makeExecutable()
         return path
     }
 

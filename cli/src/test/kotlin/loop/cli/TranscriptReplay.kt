@@ -16,7 +16,6 @@ import java.io.BufferedReader
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.readLines
 import kotlin.io.path.readText
@@ -121,7 +120,7 @@ object TranscriptReplay {
         script.writeText(
             "#!/bin/sh\nexec '$java' -cp '$classpath' loop.cli.TranscriptReplayKt '$transcript' '$record' \"$@\"\n",
         )
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 

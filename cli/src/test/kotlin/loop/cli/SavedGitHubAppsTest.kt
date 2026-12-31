@@ -7,7 +7,6 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readText
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -67,7 +66,7 @@ class SavedGitHubAppsTest {
         val bin = root.resolve("bin").createDirectories()
         bin.resolve("gh").also {
             it.writeText("#!/bin/sh\n$body\n")
-            it.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+            it.makeExecutable("rwx------")
         }
         val env = mapOf("PATH" to "$bin:/usr/bin:/bin", "HOME" to root.toString())
         return ghLogin(Host(env, launcherProperty = null, userHome = root.toString(), workingDir = root))

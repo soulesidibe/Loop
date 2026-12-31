@@ -256,6 +256,7 @@ class StatusLineCommandTest {
         UnixSockets.assumeConnect()
         fixture.writeWorkflow()
         fixture.agentScript.toFile().writeText("#!/bin/sh\nsleep 60\n")
+        fixture.agentScript.makeExecutable()
         fixture.issue("s-run")
         val statusFile = RunFiles(fixture.loopHome, project).statusFile
         val running = fixture.start("run", fixture.workflow.toString())
