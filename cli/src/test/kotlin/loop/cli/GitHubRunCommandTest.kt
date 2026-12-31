@@ -15,7 +15,6 @@ import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.Collections
 import kotlin.io.path.exists
@@ -180,7 +179,7 @@ class GitHubRunCommandTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
     }
 
     private fun writeWorkflow(
@@ -305,7 +304,7 @@ class GitHubRunCommandTest {
             "#!/bin/sh\nset -e\necho \"\${GITHUB_TOKEN:-unset}\" >> \"${fixture.agentCallsFile}\"\n" +
                 calls.joinToString("") { "$it\n" },
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
     }
 
     @Test

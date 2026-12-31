@@ -40,6 +40,7 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.io.path.createDirectories
+import kotlin.io.path.createFile
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -1309,13 +1310,27 @@ class ClaudeCodeRunnerTest {
 
     @Test
     fun `every stdout line is kept as output, a malformed one included`() {
-        val claude = FakeClaude(bin, fixture = "malformed_line", before = "echo oops >&2")
+        // The two streams have a reader each and the turn ends at the result line on stdout. So the fake writes the init line,
+        // which the runner waits for, and the rest only once the runner has given the stderr line.
+        val transcript = Fixtures.path("malformed_line")
+        val untilHeard = "while [ ! -e heard ]; do sleep 0.05; done"
+        val replay = "head -n 1 '$transcript'; $untilHeard; tail -n +2 '$transcript'"
+        val claude = FakeClaude(bin, fixture = null, before = "echo oops >&2", after = replay)
+        val oops = RunnerEvent.Output(RunnerEvent.Output.Stream.Stderr, "oops")
 
-        val events = run(runner(claude))
+        val events =
+            runBlocking {
+                withTimeout(20.seconds) {
+                    runner(claude)
+                        .run(context(emptyMap()), "Work on t-1")
+                        .onEach { if (it == oops) workspace.resolve("heard").createFile() }
+                        .toList()
+                }
+            }
 
         val stdout = events.filterIsInstance<RunnerEvent.Output>().filter { it.stream == RunnerEvent.Output.Stream.Stdout }
         assertEquals(Fixtures.lines("malformed_line"), stdout.map { it.line })
-        assertTrue(RunnerEvent.Output(RunnerEvent.Output.Stream.Stderr, "oops") in events)
+        assertTrue(oops in events)
         assertIs<RunnerEvent.TurnCompleted>(events.last())
     }
 

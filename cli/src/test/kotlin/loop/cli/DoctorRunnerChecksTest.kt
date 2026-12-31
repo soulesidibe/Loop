@@ -26,14 +26,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readText
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
 
 /**
  * r1-10: `loop doctor` prints the CLI, version and sign in lines of the workflow's runner, from the runner plugin's
@@ -75,7 +73,7 @@ class DoctorRunnerChecksTest {
                     "*) echo \"unexpected call\" >&2; exit 64;;\n" +
                     "esac\n",
             )
-            setPosixFilePermissions(permissions("rwx------"))
+            makeExecutable("rwx------")
         }
     }
 
@@ -368,7 +366,7 @@ class DoctorRunnerChecksTest {
         val launcher =
             launcherBin.resolve("loop").apply {
                 writeText("#!/bin/sh\nexit 0\n")
-                setPosixFilePermissions(permissions("rwx------"))
+                makeExecutable("rwx------")
             }
         fakeClaude()
         Files.move(bin.resolve("claude"), launcherBin.resolve("claude"))
@@ -511,7 +509,7 @@ class DoctorRunnerChecksTest {
         val launcher = root.resolve("install/bin").createDirectories().resolve("loop")
         val runs = { script: String ->
             launcher.writeText("#!/bin/sh\n$script\n")
-            launcher.toFile().setExecutable(true)
+            launcher.makeExecutable()
             doctor(launcher = launcher, runnerSandbox = StubRunnerSandbox(fixture.loopHome, runs = true))
         }
 
@@ -533,7 +531,7 @@ class DoctorRunnerChecksTest {
         fakeCodex()
         val launcher = root.resolve("install/bin").createDirectories().resolve("loop")
         launcher.writeText("#!/bin/sh\necho loop 1.2.3\n")
-        launcher.toFile().setExecutable(true)
+        launcher.makeExecutable()
         val sandbox = StubRunnerSandbox(fixture.loopHome, runs = true)
 
         val piped = doctor(launcher = launcher, runnerSandbox = sandbox)
@@ -562,7 +560,7 @@ class DoctorRunnerChecksTest {
         fakeCodex()
         val launcher = root.resolve("install/bin").createDirectories().resolve("loop")
         launcher.writeText("#!/bin/sh\n")
-        launcher.toFile().setExecutable(true)
+        launcher.makeExecutable()
 
         val result =
             doctor(
@@ -590,7 +588,7 @@ class DoctorRunnerChecksTest {
         workflow("codex-app-server", "codex: {}")
         val launcher = root.resolve("install/bin").createDirectories().resolve("loop")
         launcher.writeText("#!/bin/sh\n")
-        launcher.toFile().setExecutable(true)
+        launcher.makeExecutable()
         val noSandbox = doctor(launcher = launcher)
         assertFalse("agent tools" in noSandbox.stdout, noSandbox.stdout)
     }

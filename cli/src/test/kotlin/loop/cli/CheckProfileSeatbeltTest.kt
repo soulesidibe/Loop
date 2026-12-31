@@ -201,7 +201,7 @@ class CheckProfileSeatbeltTest {
         val bin = root.resolve("bin").createDirectories()
         bin.resolve("ruby").apply {
             writeText("#!/bin/sh\necho 'the ruby of the user'\n")
-            assertTrue(toFile().setExecutable(true))
+            makeExecutable()
         }
         val path = "$bin:/usr/bin:/bin"
 

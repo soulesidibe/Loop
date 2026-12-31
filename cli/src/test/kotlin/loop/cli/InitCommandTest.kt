@@ -13,7 +13,6 @@ import java.nio.file.Path
 import java.time.Duration
 import kotlin.io.path.createDirectories
 import kotlin.io.path.isDirectory
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -23,7 +22,6 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.seconds
-import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
 
 /**
  * r1-08: `loop init` writes a commented starter `WORKFLOW.md` from what it finds in the folder, the git remote, the agent
@@ -652,7 +650,7 @@ internal class InitCommandTest : InitCommandFixture() {
                 |
                 """.trimMargin(),
             )
-            script.setPosixFilePermissions(permissions("rwx------"))
+            script.makeExecutable("rwx------")
         }
         return bin
     }
@@ -683,7 +681,7 @@ internal class InitCommandTest : InitCommandFixture() {
         val bin = root.resolve("stub-git-hangs").createDirectories()
         bin.resolve("git").also { script ->
             script.writeText("#!/bin/sh\nsleep 600 &\nwait\n")
-            script.setPosixFilePermissions(permissions("rwx------"))
+            script.makeExecutable("rwx------")
         }
 
         val result =

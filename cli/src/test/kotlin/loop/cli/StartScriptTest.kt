@@ -3,7 +3,6 @@ package loop.cli
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.Path
 import kotlin.io.path.absolutePathString
@@ -32,7 +31,7 @@ class StartScriptTest {
     }
 
     private fun executable(file: Path) {
-        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"))
+        file.makeExecutable()
     }
 
     /** A fake `java` at [file] that prints [label] and the JAVA_HOME it inherited. */

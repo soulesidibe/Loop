@@ -4,7 +4,6 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -39,7 +38,7 @@ class LoopFixtureTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(extra = "agent:\n  env_allow: [TEST_TMPDIR_OUT]\n")
         fixture.issue("t-1")
 

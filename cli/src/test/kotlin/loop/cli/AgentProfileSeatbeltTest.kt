@@ -158,7 +158,7 @@ class AgentProfileSeatbeltTest {
         // A gh on the agent's PATH that is a link to a file also named gh: both paths are denied literals.
         val tools = root.resolve("tools").createDirectories()
         val fakeGh = tools.resolve("gh").also { it.writeText("#!/bin/sh\necho fake gh ran\n") }
-        fakeGh.toFile().setExecutable(true)
+        fakeGh.makeExecutable()
         Files.createSymbolicLink(bin.resolve("gh"), fakeGh)
         // A gh behind a version manager: a link on the PATH to a launcher of another name, which runs the real gh.
         shims = root.resolve("shims").createDirectories()
@@ -166,7 +166,7 @@ class AgentProfileSeatbeltTest {
         installedGh.writeText("#!/bin/sh\necho real gh ran\ncat \"${'$'}HOME/.config/gh/hosts.yml\"\n")
         val launcher = root.resolve("launcher").createDirectories().resolve("mise")
         launcher.writeText("#!/bin/sh\nexec '$installedGh' \"${'$'}@\"\n")
-        listOf(installedGh, launcher).forEach { it.toFile().setExecutable(true) }
+        listOf(installedGh, launcher).forEach { it.makeExecutable() }
         Files.createSymbolicLink(shims.resolve("gh"), launcher)
         home
             .resolve(".config/gh")
@@ -202,7 +202,7 @@ class AgentProfileSeatbeltTest {
         val kegGit = keg.resolve("bin").createDirectories().resolve("git")
         // The profile only reads where the keg's git is, the probe never runs it.
         kegGit.writeText("#!/bin/sh\nexit 1\n")
-        kegGit.toFile().setExecutable(true)
+        kegGit.makeExecutable()
         Files.copy(osxkeychain.toRealPath(), keg.resolve("bin/git-credential-osxkeychain"))
         Files.createSymbolicLink(
             keg.resolve("libexec/git-core").createDirectories().resolve("git-credential-osxkeychain"),
@@ -680,7 +680,7 @@ class AgentProfileSeatbeltTest {
         val marker = outside.resolve("opened")
         val command = workspace.resolve("probe.command")
         command.writeText("#!/bin/sh\ntouch '$marker'\n")
-        command.toFile().setExecutable(true)
+        command.makeExecutable()
         val run = probe("open '$command'")
 
         // With no mach service, open cannot reach Launch Services; with them, lsopen is denied.

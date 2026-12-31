@@ -3,7 +3,6 @@ package loop.cli
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
@@ -44,7 +43,7 @@ class ContentKindRunTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
         fixture.writeWorkflow(
             extra =
                 """

@@ -19,7 +19,6 @@ import loop.runner.codex.CodexRiskReviewer
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -85,7 +84,7 @@ class RiskReviewerWarningTest {
     private fun executable(path: Path): Path {
         Files.createDirectories(path.parent)
         path.writeText("#!/bin/sh\nexit 0\n")
-        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwxr-xr-x"))
+        path.makeExecutable()
         return path
     }
 

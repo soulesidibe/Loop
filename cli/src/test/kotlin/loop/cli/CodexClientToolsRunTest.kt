@@ -12,9 +12,7 @@ import kotlinx.serialization.json.putJsonObject
 import loop.runner.claudecode.PreflightResult
 import loop.runner.codex.LoopClientTools
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.readLines
@@ -393,7 +391,7 @@ class CodexClientToolsRunTest {
         script.append("while IFS= read -r line; do printf '%s\\n' \"\$line\" >> '$dir'/received-\$\$.jsonl; done\nexit 0\n")
         val file = dir.resolve("codex")
         file.writeText(script.toString())
-        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"))
+        file.makeExecutable()
         return file
     }
 

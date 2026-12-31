@@ -269,7 +269,7 @@ class AgentLoopToolsSeatbeltTest {
             |
             """.trimMargin(),
         )
-        launcher.toFile().setExecutable(true)
+        launcher.makeExecutable()
         return folder
     }
 

@@ -13,9 +13,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readLines
@@ -131,7 +129,7 @@ class AcpRotationRunTest {
             exit 0
             """.trimIndent() + "\n",
         )
-        Files.setPosixFilePermissions(fakeAgy, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fakeAgy.makeExecutable()
         fixture.workflow.writeText(workflow(fakeAgy))
         val loaded = host().workflowLoader().load(fixture.workflow).getOrThrow()
 
@@ -231,7 +229,7 @@ class AcpRotationRunTest {
             )
         val file = dir.resolve("agy")
         file.writeText(script.joinToString("\n"))
-        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"))
+        file.makeExecutable()
         return file
     }
 
@@ -319,7 +317,7 @@ class AcpRotationRunTest {
                 )
         val file = dir.resolve("agy")
         file.writeText(script.joinToString("\n"))
-        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"))
+        file.makeExecutable()
         return file
     }
 

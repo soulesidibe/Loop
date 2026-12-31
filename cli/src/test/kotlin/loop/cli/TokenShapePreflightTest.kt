@@ -7,7 +7,6 @@ import loop.core.workflow.Preflight
 import loop.core.workflow.PreflightResult
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -15,7 +14,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
-import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
 
 /**
  * m5-14, story 157: the preflight refuses a tracker or pull request token that is neither fine grained (`github_pat_`)
@@ -158,7 +156,7 @@ class TokenShapePreflightTest {
                 script.writeText(
                     "#!/bin/sh\n[ \"\$1\" = unlock-keychain ] && exit 0\nif [ \"\$3\" = loop-m514-pr ]; then printf '%s\\n' '$cliToken'; exit 0; fi\nexit 44\n",
                 )
-                script.setPosixFilePermissions(permissions("rwx------"))
+                script.makeExecutable("rwx------")
             }
 
         val keychain = KeychainSecrets(security = security, env = emptyMap(), file = fixture.keychainFile)

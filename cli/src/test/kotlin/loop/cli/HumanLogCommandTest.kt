@@ -154,7 +154,7 @@ class HumanLogCommandTest {
                 .plus(listOf("loop tool move review > /dev/null", "echo '$done'", "echo '$result'", ""))
                 .joinToString("\n"),
         )
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 

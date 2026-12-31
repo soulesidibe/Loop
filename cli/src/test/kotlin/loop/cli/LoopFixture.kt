@@ -37,7 +37,6 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.sql.DriverManager
@@ -103,7 +102,7 @@ class LoopFixture(
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        agentScript.makeExecutable()
         writeWorkflow()
     }
 

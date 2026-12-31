@@ -5,9 +5,7 @@ import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -98,7 +96,7 @@ class KeepAwakeRunTest {
                 "echo \"\$@\" > \"$argsFile\"\n" +
                 "while :; do sleep 1; done\n",
         )
-        Files.setPosixFilePermissions(caffeinate, PosixFilePermissions.fromString("rwxr-xr-x"))
+        caffeinate.makeExecutable()
         fixture.issue("t-1")
         fixture.agentScript.writeText("#!/bin/sh\nsleep 30\n")
         val running = fixture.start("run", fixture.workflow.toString(), env = mapOf("PATH" to "$bin:${System.getenv("PATH")}"))

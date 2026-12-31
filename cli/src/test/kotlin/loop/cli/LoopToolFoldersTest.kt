@@ -34,7 +34,7 @@ class LoopToolFoldersTest {
 
     private fun executable(file: Path): Path {
         file.writeText("#!/bin/sh\n")
-        file.toFile().setExecutable(true)
+        file.makeExecutable()
         return file
     }
 

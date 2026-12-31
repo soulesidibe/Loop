@@ -8,9 +8,7 @@ import loop.core.workflow.WorkflowLoader
 import loop.runner.claudecode.ClaudeCodeRiskReviewer
 import loop.runner.codex.CodexRiskReviewer
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readLines
 import kotlin.io.path.readText
@@ -52,7 +50,7 @@ class AgentEnvAllowListTest {
         path.also {
             it.parent.createDirectories()
             it.writeText(text)
-            Files.setPosixFilePermissions(it, PosixFilePermissions.fromString(mode))
+            it.makeExecutable(mode)
         }
 
     @Test

@@ -8,7 +8,6 @@ import loop.runner.claudecode.PreflightResult
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readLines
 import kotlin.io.path.readText
@@ -411,7 +410,7 @@ class ClaudeCodeRunCommandTest {
                 "",
             ).joinToString("\n"),
         )
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 
@@ -444,7 +443,7 @@ class ClaudeCodeRunCommandTest {
             "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '$version (Claude Code)'; exit 0; fi\n" +
                 "echo run >> '$calls'\nexec '$agent' \"$@\"\n",
         )
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 
@@ -662,7 +661,7 @@ class ClaudeCodeRunCommandTest {
                 .plus(listOf("loop tool move review > /dev/null", "echo '$result'", ""))
                 .joinToString("\n"),
         )
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 
@@ -676,7 +675,7 @@ class ClaudeCodeRunCommandTest {
                 """"total_cost_usd":$cost,"usage":{"input_tokens":1000,"output_tokens":200,""" +
                 """"cache_read_input_tokens":50000,"cache_creation_input_tokens":3000},"permission_denials":[]}"""
         script.writeText(listOf("#!/bin/sh", "set -e", "read -r line", "echo '$init'", "echo '$result'", "").joinToString("\n"))
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 
@@ -696,7 +695,7 @@ class ClaudeCodeRunCommandTest {
                 """"cache_read_input_tokens":50000,"cache_creation_input_tokens":3000},""" +
                 """"model_usage_since_last_result":{"claude-opus-5-5":{$opus},"claude-sonnet-5-5":{$sonnet}},"permission_denials":[]}"""
         script.writeText(listOf("#!/bin/sh", "set -e", "read -r line", "echo '$init'", "echo '$result'", "").joinToString("\n"))
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 
@@ -734,7 +733,7 @@ class ClaudeCodeRunCommandTest {
                 .plus(listOf("read -r line", "loop tool move review > /dev/null", "echo '$third'", ""))
                 .joinToString("\n"),
         )
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 
@@ -787,7 +786,7 @@ class ClaudeCodeRunCommandTest {
                     listOf("fi", "while read -r more; do :; done", "")
             ).joinToString("\n"),
         )
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 
@@ -818,7 +817,7 @@ class ClaudeCodeRunCommandTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+        script.makeExecutable()
         return script
     }
 }

@@ -13,9 +13,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.Collections
 import kotlin.io.path.exists
 import kotlin.io.path.readLines
@@ -273,7 +271,7 @@ class GitHubAcceptanceCommandsTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
         writeWorkflow()
 
         val first = fixture.loop("run", fixture.workflow.toString(), "--once", env = env)

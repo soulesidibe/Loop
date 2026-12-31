@@ -18,7 +18,6 @@ import org.junit.jupiter.api.extension.ExtendWith
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.ServiceLoader
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.createDirectories
@@ -106,7 +105,7 @@ class WorkspaceGitSeatbeltTest {
                     "case \"\$2\" in merge|process) exit 0 ;; esac\n" +
                     "cat\n",
             )
-            Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+            script.makeExecutable()
         }
         return script
     }

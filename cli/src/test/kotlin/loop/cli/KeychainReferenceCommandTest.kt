@@ -23,7 +23,6 @@ import kotlin.io.path.exists
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readBytes
 import kotlin.io.path.readText
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -32,7 +31,6 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
-import java.nio.file.attribute.PosixFilePermissions.fromString as permissions
 
 /**
  * m5-13, stories 147 and 148: a token written `keychain:<service>` in `WORKFLOW.md` is read by Loop host side, through
@@ -81,7 +79,7 @@ class KeychainReferenceCommandTest {
                 |
                 """.trimMargin(),
             )
-            script.setPosixFilePermissions(permissions("rwx------"))
+            script.makeExecutable("rwx------")
         }
     }
 

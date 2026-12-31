@@ -13,11 +13,9 @@ import loop.core.verify.CoreCheckRunner
 import loop.core.workflow.CheckConfig
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.ServiceLoader
 import java.util.UUID
 import kotlin.io.path.createDirectories
-import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -71,7 +69,7 @@ internal class IosCheckProbe private constructor(
         home.resolve("Library/Preferences").createDirectories()
         xcrun.apply {
             writeText(FAKE_XCRUN)
-            setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
+            makeExecutable()
         }
         val hostEnv = mapOf("HOME" to home.toString(), "PATH" to "/usr/bin:/bin:/usr/sbin:/sbin")
         val host = hostPaths(hostEnv, home, home.resolve("Library/Keychains/loop.keychain-db")).getOrThrow()

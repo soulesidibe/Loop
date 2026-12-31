@@ -1,9 +1,7 @@
 package loop.cli
 
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.exists
 import kotlin.io.path.readText
@@ -160,7 +158,7 @@ class RestartStateTest {
 
     private fun writeAgent(script: String) {
         fixture.agentScript.writeText(script)
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
     }
 
     private fun awaitAgentCalls(count: Int): Int? {

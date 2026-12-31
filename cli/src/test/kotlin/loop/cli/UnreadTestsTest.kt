@@ -5,9 +5,7 @@ import com.github.ajalt.clikt.testing.test
 import loop.cli.starter.TestLanguageFinder
 import loop.core.verify.WorkspaceGit
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -391,7 +389,7 @@ class UnreadTestsTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(git, PosixFilePermissions.fromString("rwxr-xr-x"))
+        git.makeExecutable()
 
         val (found, took) = measureTimedValue { warnings(limit = 4.seconds, git = git.toString()) }
 

@@ -1045,7 +1045,7 @@ class StatusCommandTest {
             |
             """.trimMargin(),
         )
-        script.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+        script.makeExecutable("rwx------")
         KeychainSecrets(security = script, env = emptyMap(), file = fixture.keychainFile)
     }
 

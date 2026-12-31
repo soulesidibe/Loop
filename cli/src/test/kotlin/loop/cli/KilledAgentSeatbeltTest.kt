@@ -86,7 +86,7 @@ class KilledAgentSeatbeltTest {
         val bin = root.resolve("stand-in").createDirectories()
         bin.resolve("xcrun").also {
             it.writeText("#!/bin/sh\necho '{\"devices\":{}}'\n")
-            it.toFile().setExecutable(true)
+            it.makeExecutable()
         }
         return fixture.start(
             "run",
@@ -109,7 +109,7 @@ class KilledAgentSeatbeltTest {
             "#!/bin/sh\nexec '$java' --enable-native-access=ALL-UNNAMED -XX:TieredStopAtLevel=1 -Dloop.launcher='$path' " +
                 "-cp '$classpath' loop.cli.MainKt \"$@\"\n",
         )
-        path.toFile().setExecutable(true)
+        path.makeExecutable()
         return path
     }
 

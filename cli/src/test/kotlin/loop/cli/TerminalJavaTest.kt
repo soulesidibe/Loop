@@ -5,9 +5,7 @@ import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import org.opentest4j.TestAbortedException
 import java.io.File
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.writeText
 import kotlin.test.Test
@@ -72,7 +70,7 @@ class TerminalJavaTest {
     ) {
         // The /usr/bin/python3 of a Mac without the command line tools: executable, but it only exits non zero.
         val stub = root.resolve("python3").apply { writeText("#!/bin/sh\nexit 1\n") }
-        Files.setPosixFilePermissions(stub, PosixFilePermissions.fromString("rwxr-xr-x"))
+        stub.makeExecutable()
 
         assertNull(workingPython(listOf(stub.toString(), root.resolve("missing").toString())))
     }

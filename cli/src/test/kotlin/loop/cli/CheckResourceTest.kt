@@ -13,9 +13,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.Collections
 import java.util.UUID
 import kotlin.concurrent.thread
@@ -467,7 +465,7 @@ class CheckResourceTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(fixture.agentScript, PosixFilePermissions.fromString("rwxr-xr-x"))
+        fixture.agentScript.makeExecutable()
         val check = root.resolve("merge-check.sh")
         check.writeText("$checkRun\n")
         fixture.writeWorkflow(

@@ -7,7 +7,6 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPOutputStream
@@ -67,7 +66,7 @@ class InstallScriptTest {
             |
             """.trimMargin(),
         )
-        Files.setPosixFilePermissions(gh, PosixFilePermissions.fromString("rwxr-xr-x"))
+        gh.makeExecutable()
     }
 
     /**
@@ -548,7 +547,7 @@ class InstallScriptTest {
         stubGh()
         val uname = stubBin.resolve("uname")
         uname.writeText("#!/bin/sh\ncase \"${'$'}1\" in\n    -m) echo amd64 ;;\n    *) echo FreeBSD ;;\nesac\n")
-        Files.setPosixFilePermissions(uname, PosixFilePermissions.fromString("rwxr-xr-x"))
+        uname.makeExecutable()
 
         val result = install(OLD)
 
